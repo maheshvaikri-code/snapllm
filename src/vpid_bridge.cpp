@@ -227,299 +227,6 @@ bool VPIDBridge::ensure_vram_space(size_t needed_mb) {
         total_vram_used_, needed_mb, configured_vram_budget_mb_);
 }
 
-bool VPIDBridge::load_model_with_vpid_tensors(
-    const std::string& model_name,
-    const std::string& gguf_path,
-    const ModelInfo* model_info,
-    std::shared_ptr<DequantCache> cache)
-{
-    std::cout << "  [Custom Loader] Loading GGUF structure (no tensor data)..." << std::endl;
-
-    if (!cache) {
-        std::cerr << "Error: Cache pointer is null" << std::endl;
-        return false;
-    }
-
-    const auto checked_size = model_lifecycle::checked_model_size_mb(gguf_path);
-    if (!checked_size) {
-        std::cerr << "  [GPU Memory] Failed to determine model file size" << std::endl;
-        return false;
-    }
-    const size_t model_size_for_vram = *checked_size;
-    {
-        std::lock_guard<std::mutex> lock(models_mutex_);
-        if (loaded_models_.find(model_name) == loaded_models_.end() &&
-            !ensure_vram_space(model_size_for_vram)) {
-            std::cerr << "  [GPU Memory] Model exceeds configured VRAM budget" << std::endl;
-            return false;
-        }
-    }
-
-    // Initialize llama.cpp backend (only once)
-    {
-        std::lock_guard<std::mutex> lock(backend_mutex_);
-        if (!backend_initialized_) {
-            llama_backend_init();
-            backend_initialized_ = true;
-            std::cout << "  [Backend] llama.cpp backend initialized" << std::endl;
-        }
-    }
-
-    // Load model using llama.cpp with external tensors support
-    llama_model_params model_params = llama_model_default_params();
-    // model_params.use_external_tensors = true;  // DISABLED - set later based on GPU mode
-                                                 // This skips buffer allocation and data loading
-                                                 // Model structure created, tensors injected via API
-
-    llama_model* model = llama_model_load_from_file(gguf_path.c_str(), model_params);
-    if (!model) {
-        std::cerr << "Failed to load model structure with llama.cpp" << std::endl;
-        return false;
-    }
-
-    std::cout << "  [Custom Loader] Model structure loaded" << std::endl;
-    std::cout << "  [Phase 2C] Controlled HOT/WARM Caching: Selective RAM + mmap" << std::endl;
-    std::cout << "  [Strategy] HOT=Critical tensors in RAM, WARM=All others in mmap (OS paging)" << std::endl;
-
-    // PHASE 2C: Selective HOT cache + WARM mmap
-    // HOT: Only critical tensors (controlled RAM budget)
-    // WARM: All others stay in mmap (OS manages paging on demand)
-    // NO aggressive prefetch - let OS page cache work naturally
-
-    size_t hot_count = 0;
-    size_t hot_bytes = 0;
-
-    std::cout << "  [HOT Cache] Loading critical tensors into RAM..." << std::endl;
-    std::cout << "    Budget: " << (hot_cache_->get_max_size() / (1024.0 * 1024.0)) << " MB" << std::endl;
-
-    // PHASE 2C: Only load truly critical tensors into HOT cache
-    // This keeps RAM usage controlled while providing fast access to hot path
-    std::vector<std::string> hot_tensor_patterns = {
-        "token_embd.weight",     // Input embeddings (~500MB) - used every forward pass
-        "output.weight",         // Output embeddings (~500MB) - used every token
-    };
-
-    for (const auto& tensor_pair : model->tensors_by_name) {
-        const std::string& tensor_name = tensor_pair.first;
-
-        bool is_hot = false;
-        for (const auto& pattern : hot_tensor_patterns) {
-            if (tensor_name == pattern) {
-                is_hot = true;
-                break;
-            }
-        }
-
-        if (is_hot) {
-            const TensorInfo* info = cache->get_tensor_info(model_name, tensor_name);
-            if (tensor_name == "token_embd.weight") {
-                std::cout << "  [DEBUG] Testing get_tensor_info for HOT tensor:" << std::endl;
-                std::cout << "    model_name: " << model_name << std::endl;
-                std::cout << "    tensor_name: " << tensor_name << std::endl;
-                std::cout << "    Found: " << (info != nullptr ? "YES" : "NO") << std::endl;
-                // Check if model is registered
-                const ModelInfo* minfo = cache->get_model_info(model_name);
-                std::cout << "    Model registered: " << (minfo != nullptr ? "YES" : "NO") << std::endl;
-                if (minfo) {
-                    std::cout << "    Model has " << minfo->tensors.size() << " tensors" << std::endl;
-                }
-            }
-            if (info) {
-                const float* disk_ptr = cache->get_tensor(model_name, tensor_name);
-
-                // VALIDATION STAGE 3: Post-vPID Read (before HOT cache prefetch)
-                if (disk_ptr && validator_.is_enabled() && validator_.get_config().validate_vpid_read) {
-                    auto stats = validator_.validate(disk_ptr, info->num_elements, tensor_name, "Post-vPID Read (HOT prefetch)");
-                    if (!stats.is_valid) {
-                        std::cerr << "    [VALIDATION FAILED] " << tensor_name << ": " << stats.error_message << std::endl;
-                    }
-                }
-
-                if (disk_ptr && hot_cache_->prefetch(model_name, tensor_name, disk_ptr, info->num_elements)) {
-                    hot_bytes += info->byte_size;
-                    hot_count++;
-                    std::cout << "    ✓ " << tensor_name << " ("
-                              << (info->byte_size / (1024.0 * 1024.0)) << " MB)" << std::endl;
-                }
-            }
-        }
-    }
-
-    std::cout << "  [HOT Cache] Loaded " << hot_count << " tensors, "
-              << (hot_bytes / (1024.0 * 1024.0)) << " MB" << std::endl;
-    std::cout << "  [WARM Cache] " << (model->tensors_by_name.size() - hot_count)
-              << " tensors remain in mmap (zero-copy, OS paging on demand)" << std::endl;
-
-    std::cout << "  [Custom Loader] Wiring vPID tensors to llama.cpp..." << std::endl;
-
-    // Now replace tensor data pointers with vPID pointers
-    size_t tensors_wired = 0;
-    size_t tensors_hot = 0;   // Tensors in HOT cache (RAM)
-    size_t tensors_warm = 0;  // Tensors in WARM (mmap with OS page cache)
-    size_t tensors_not_found = 0;
-
-    for (const auto& tensor_pair : model->tensors_by_name) {
-        const std::string& tensor_name = tensor_pair.first;
-        struct ggml_tensor* tensor = tensor_pair.second;
-
-        if (!tensor) continue;
-
-        // PHASE 2C: Try HOT cache first (RAM), then fall back to WARM (mmap)
-        const float* tensor_data = hot_cache_->get_if_cached(model_name, tensor_name);
-        bool from_hot = (tensor_data != nullptr);
-
-        // DEBUG: First tensor in this call
-        if (tensors_wired == 0) {
-            std::cout << "\n[DEBUG First Tensor: " << tensor_name << "]" << std::endl;
-            std::cout << "  HOT cache result: " << (from_hot ? "HIT" : "MISS") << std::endl;
-            std::cout << "  Cache pointer valid: " << (cache ? "YES" : "NO") << std::endl;
-            std::cout << "  About to call cache->get_tensor with:" << std::endl;
-            std::cout << "    model_name: '" << model_name << "'" << std::endl;
-            std::cout << "    tensor_name: '" << tensor_name << "'" << std::endl;
-        }
-
-        if (!from_hot) {
-            // Not in HOT cache, get from WARM tier (mmap, zero-copy)
-            tensor_data = cache->get_tensor(model_name, tensor_name);
-            if (tensors_wired == 0) {
-                std::cout << "  cache->get_tensor returned: " << (tensor_data ? "VALID POINTER" : "NULLPTR") << std::endl;
-            }
-        }
-
-        if (tensor_data) {
-            // Use official external tensor API
-            // This properly sets data pointer, type, strides, and nullifies buffer
-            bool success = llama_model_set_external_tensor(
-                model,
-                tensor_name.c_str(),
-                const_cast<float*>(tensor_data),
-                GGML_TYPE_F32
-            );
-
-            if (success) {
-                // VALIDATION STAGE 4: Post-Tensor Wiring (verify pointer is correct)
-                if (validator_.is_enabled() && validator_.get_config().validate_tensor_wiring) {
-                    // Verify the tensor pointer was set correctly by reading from model
-                    if (tensor && tensor->data == tensor_data) {
-                        // Validate a small sample of the data to ensure it's accessible
-                        const TensorInfo* info = cache->get_tensor_info(model_name, tensor_name);
-                        if (info) {
-                            size_t sample_size = (info->num_elements < 100) ? info->num_elements : 100;
-                            auto stats = validator_.validate(tensor_data, sample_size, tensor_name,
-                                                           "Post-Tensor Wiring (sample)");
-                            if (!stats.is_valid) {
-                                std::cerr << "  [VALIDATION FAILED] " << tensor_name
-                                         << ": Tensor data invalid after wiring!" << std::endl;
-                            }
-                        }
-                    } else {
-                        std::cerr << "  [VALIDATION WARNING] " << tensor_name
-                                 << ": Tensor pointer mismatch after wiring!" << std::endl;
-                    }
-                }
-
-                tensors_wired++;
-                if (from_hot) {
-                    tensors_hot++;
-                } else {
-                    tensors_warm++;
-                }
-            } else {
-                std::cerr << "  Warning: Failed to set external tensor '" << tensor_name << "'" << std::endl;
-                tensors_not_found++;
-                continue;
-            }
-
-            if (tensors_wired % 50 == 0) {
-                std::cout << "  [Custom Loader] Wired " << tensors_wired << " tensors..." << std::endl;
-            }
-        } else {
-            std::cerr << "  Warning: Tensor '" << tensor_name << "' not found in vPID cache!" << std::endl;
-            tensors_not_found++;
-        }
-    }
-
-    std::cout << "  [Custom Loader] Complete!" << std::endl;
-    std::cout << "    Total tensors: " << tensors_wired << std::endl;
-    std::cout << "    ⚡ HOT (RAM):  " << tensors_hot << " tensors" << std::endl;
-    std::cout << "    💾 WARM (mmap):  " << tensors_warm << " tensors (OS page cache)" << std::endl;
-    std::cout << "    ❌ Not found:  " << tensors_not_found << std::endl;
-
-    if (tensors_not_found > 0) {
-        std::cerr << "  [Custom Loader] Failed: Not all tensors found in vPID!" << std::endl;
-        llama_model_free(model);
-        llama_backend_free();
-        return false;
-    }
-
-    // Store the model for inference (Phase 4)
-    {
-        std::lock_guard<std::mutex> lock(models_mutex_);
-
-        // Free old model if exists
-        auto it = loaded_models_.find(model_name);
-        if (it != loaded_models_.end()) {
-            std::cout << "  [Custom Loader] Freeing old model instance..." << std::endl;
-            llama_model_free(it->second);
-            auto old_vram_it = model_vram_usage_.find(model_name);
-            if (old_vram_it != model_vram_usage_.end()) {
-                total_vram_used_ = model_lifecycle::subtract_saturating(
-                    total_vram_used_, old_vram_it->second);
-            }
-        }
-
-        loaded_models_[model_name] = model;
-        model_access_times_[model_name] = std::chrono::steady_clock::now();
-        model_vram_usage_[model_name] = model_size_for_vram;
-        total_vram_used_ += model_size_for_vram;
-    }
-
-    // Register tensors for layer-aware eviction
-    std::string extracted_model_name = model_name.substr(0, model_name.find("/"));
-    std::string quant_type = "Q8_0";  // TODO: Extract from model_name
-    std::string vdpe_cache_dir = workspace_root_ + "/" + extracted_model_name + "/" + quant_type + "/vdpe_cache";
-    std::string manifest_path = vdpe_cache_dir + "/workspace_manifest.bin";
-    std::cout << "  [Layer Tracking] Attempting to open manifest: " << manifest_path << std::endl;
-    std::ifstream manifest_file(manifest_path, std::ios::binary);
-    if (manifest_file.is_open()) {
-        auto workspace = cache->get_vpid();
-        
-        // Read number of entries (uint64_t in manifest format)
-        uint64_t num_entries = 0;
-        manifest_file.read(reinterpret_cast<char*>(&num_entries), sizeof(num_entries));
-
-        std::cout << "  [Layer Tracking] SKIPPING registration (disabled for testing)..." << std::endl;
-        std::cout << "  [Layer Tracking] Would register " << num_entries << " tensors" << std::endl;
-
-        if (false) { // DISABLED for testing
-        for (uint32_t i = 0; i < num_entries; i++) {
-            uint32_t name_len = 0;
-            manifest_file.read(reinterpret_cast<char*>(&name_len), sizeof(name_len));
-            std::string tensor_name(name_len, '\0');
-            manifest_file.read(&tensor_name[0], name_len);
-
-            size_t offset = 0, size = 0;
-            manifest_file.read(reinterpret_cast<char*>(&offset), sizeof(offset));
-            manifest_file.read(reinterpret_cast<char*>(&size), sizeof(size));
-
-            int64_t dims[4];
-            manifest_file.read(reinterpret_cast<char*>(dims), sizeof(dims));
-
-            workspace->register_tensor_layer(tensor_name, offset, size);
-        }
-        } // end if (false)
-
-        manifest_file.close();
-        std::cout << "  [Layer Tracking] ✓ Registration complete!" << std::endl;
-    } else {
-        std::cout << "  [Layer Tracking] No manifest present; layer tracking is unavailable for this load mode" << std::endl;
-    }
-
-    std::cout << "  [Custom Loader] Model stored and ready for inference!" << std::endl;
-
-    return true;
-}
-
 bool VPIDBridge::load_and_dequantize_model(
     const std::string& model_name,
     const std::string& gguf_path,
@@ -575,82 +282,6 @@ bool VPIDBridge::load_and_dequantize_model(
     std::cout << "  Detected model name: " << extracted_model_name << std::endl;
     std::cout << "  Detected quant type: " << quant_type << std::endl;
 
-    // Check if model exists in persistent workspace
-    if (!force_reload && workspace_metadata_->model_exists(extracted_model_name, quant_type)) {
-        std::cout << "  Found model in persistent workspace!" << std::endl;
-        std::cout << "  Loading from D:\\SnapLLM_Workspace\\" << extracted_model_name << "\\" << quant_type << std::endl;
-
-        // Load metadata from workspace
-        ModelMetadata ws_metadata = workspace_metadata_->get_model_metadata(extracted_model_name, quant_type);
-
-        if (ws_metadata.gguf_hash != *gguf_hash) {
-            std::cerr << "  Workspace metadata does not match model SHA-256; "
-                         "falling back to full dequantization" << std::endl;
-        } else if (!ws_metadata.tensors.empty()) {
-            std::cout << "  ✓ Workspace metadata loaded!" << std::endl;
-            std::cout << "    Tensors: " << ws_metadata.tensor_count << std::endl;
-            std::cout << "    Total size: " << (ws_metadata.total_size_bytes / (1024.0 * 1024.0 * 1024.0)) << " GB" << std::endl;
-            std::cout << "    Architecture: " << ws_metadata.architecture << std::endl;
-
-            // Convert WorkspaceMetadata to ModelInfo format for cache registration
-            ModelInfo model_info;
-            model_info.name = model_name;
-            model_info.architecture = ws_metadata.architecture;
-            model_info.vocab_size = ws_metadata.vocab_size;
-            model_info.context_length = ws_metadata.context_length;
-            model_info.embedding_length = ws_metadata.embedding_length;
-            model_info.num_layers = ws_metadata.layer_count;
-
-            // Convert TensorLocation to TensorInfo
-            for (const auto& tensor_loc : ws_metadata.tensors) {
-                TensorInfo tensor_info;
-                tensor_info.name = tensor_loc.name;
-                tensor_info.num_elements = tensor_loc.element_count;
-                tensor_info.byte_size = tensor_loc.size_bytes;
-                tensor_info.vpid_offset = tensor_loc.vpid_offset;
-                tensor_info.access_count = 0;
-
-                model_info.tensors.push_back(tensor_info);
-                model_info.tensor_index[tensor_info.name] = model_info.tensors.size() - 1;
-            }
-
-            // Register model with cache
-            if (cache->register_model_with_metadata(model_info)) {
-                std::cout << "  ✓ Model registered with cache" << std::endl;
-
-                // Load model structure with llama.cpp, wire it to vPID tensors
-                std::cout << "  Loading model structure from GGUF (for inference)..." << std::endl;
-                std::cout << "  This will use vPID tensors from workspace instead of quantized data" << std::endl;
-
-                return load_model_with_vpid_tensors(model_name, gguf_path, &model_info, cache);
-            }
-        }
-
-        std::cout << "  Workspace metadata load failed, falling back to full dequantization" << std::endl;
-    } else {
-        if (force_reload) {
-            std::cout << "  Force reload requested, skipping workspace check" << std::endl;
-        } else {
-            std::cout << "  Model not found in persistent workspace, will dequantize" << std::endl;
-        }
-    }
-
-    // Check if vDPE manifest exists (indicates second load with progressive loading capability)
-    static std::string vdpe_cache_dir;
-    vdpe_cache_dir = workspace_root_ + "/" + extracted_model_name + "/" + quant_type + "/vdpe_cache";
-    std::string vdpe_manifest_file = vdpe_cache_dir + "/workspace_manifest.bin";
-
-    bool vdpe_manifest_exists = false;
-    std::ifstream manifest_check(vdpe_manifest_file, std::ios::binary);
-    if (manifest_check.good()) {
-        manifest_check.close();
-        vdpe_manifest_exists = true;
-        std::cout << "  ✓ vDPE manifest found - will use progressive loading (external tensors)" << std::endl;
-    } else {
-        std::cout << "  [vDPE Architecture] First load: llama.cpp will save F32 cache" << std::endl;
-        std::cout << "  [vDPE Architecture] Subsequent loads will use cached F32 tensors" << std::endl;
-    }
-
     // Initialize llama.cpp backend (only once)
     {
         std::lock_guard<std::mutex> lock(backend_mutex_);
@@ -659,25 +290,6 @@ bool VPIDBridge::load_and_dequantize_model(
             backend_initialized_ = true;
             std::cout << "  [Backend] llama.cpp backend initialized" << std::endl;
         }
-    }
-
-    std::cout << "  [vDPE Cache] Directory: " << vdpe_cache_dir << std::endl;
-
-    // Check if workspace has memory mapping available for external tensor wiring
-    bool has_mmap = cache->get_vpid()->has_memory_mapping();
-
-    // IMPORTANT: External tensors in host RAM don't work with GPU inference!
-    // GPU backend needs tensor data in VRAM, not host memory-mapped RAM.
-    // For GPU mode (n_gpu_layers > 0), we MUST use the standard GGUF loading path.
-    bool using_gpu = true;  // We always use GPU (n_gpu_layers=999)
-    bool use_external = false;  // DISABLED for GPU mode - external tensors are in host RAM
-
-    if (vdpe_manifest_exists && has_mmap && !using_gpu) {
-        use_external = true;  // Would work for CPU-only inference
-        std::cout << "  [vDPE] Using external tensors from memory-mapped workspace" << std::endl;
-    } else if (vdpe_manifest_exists) {
-        std::cout << "  [vDPE] Manifest exists but external tensors disabled for GPU mode" << std::endl;
-        std::cout << "  [vDPE] Loading from GGUF (OS file cache makes this fast)" << std::endl;
     }
 
     // GPU memory management: Smart VRAM-based eviction
@@ -708,13 +320,9 @@ bool VPIDBridge::load_and_dequantize_model(
         }
     }
 
-    // Load model using llama.cpp with vDPE caching enabled
+    // Load model using llama.cpp
     llama_model_params model_params = llama_model_default_params();
-    model_params.use_mmap = true;                                     // Enable mmap: OS page cache speeds up reloads of evicted models
-    model_params.use_external_tensors = use_external;                 // ✅ Only if manifest exists AND mmap available
-    model_params.vdpe_enable = false;  // Disabled: F32 cache not useful for GPU mode                                  // ✅ vDPE: Enable F32 cache save/load
-    model_params.vdpe_cache_path = vdpe_cache_dir.c_str();            // vDPE cache directory
-    model_params.vpid_workspace = cache->get_vpid().get();            // ✅ vDPE: VPIDWorkspace for memory-mapped storage
+    model_params.load_mode = LLAMA_LOAD_MODE_MMAP;  // OS page cache speeds up reloads of evicted models
 
     // GPU LAYER ALLOCATION: Smart mode based on model size and VRAM
     // Get model size to determine optimal GPU offload ratio
@@ -768,9 +376,6 @@ bool VPIDBridge::load_and_dequantize_model(
     }
     
     model_params.n_gpu_layers = n_gpu_layers;
-    std::cout << "  [DEBUG] vpid_workspace pointer set to: " << model_params.vpid_workspace << std::endl;
-    std::cout << "  [DEBUG] has_memory_mapping = " << (has_mmap ? "true" : "false") << std::endl;
-    std::cout << "  [DEBUG] use_external_tensors = " << (use_external ? "true" : "false") << std::endl;
 
     llama_model* model = llama_model_load_from_file(gguf_path.c_str(), model_params);
     if (!model) {
@@ -779,54 +384,9 @@ bool VPIDBridge::load_and_dequantize_model(
     }
 
     std::cout << "  ✅ Model loaded successfully!" << std::endl;
-    std::cout << "  [vDPE] F32 cache ready for next load" << std::endl;
-
-    // Register tensors for layer-aware eviction
-    std::string manifest_path = vdpe_cache_dir + "/workspace_manifest.bin";
-    std::cout << "  [Layer Tracking] Attempting to open manifest: " << manifest_path << std::endl;
-    std::ifstream manifest_file(manifest_path, std::ios::binary);
-    if (manifest_file.is_open()) {
-        auto workspace = cache->get_vpid();
-        
-        // Read number of entries (uint64_t in manifest format)
-        uint64_t num_entries = 0;
-        manifest_file.read(reinterpret_cast<char*>(&num_entries), sizeof(num_entries));
-
-        std::cout << "  [Layer Tracking] SKIPPING registration (disabled for testing)..." << std::endl;
-        std::cout << "  [Layer Tracking] Would register " << num_entries << " tensors" << std::endl;
-
-        if (false) { // DISABLED for testing
-        for (uint32_t i = 0; i < num_entries; i++) {
-            // Read tensor name
-            uint32_t name_len = 0;
-            manifest_file.read(reinterpret_cast<char*>(&name_len), sizeof(name_len));
-            std::string tensor_name(name_len, '\0');
-            manifest_file.read(&tensor_name[0], name_len);
-
-            // Read offset and size
-            size_t offset = 0, size = 0;
-            manifest_file.read(reinterpret_cast<char*>(&offset), sizeof(offset));
-            manifest_file.read(reinterpret_cast<char*>(&size), sizeof(size));
-
-            // Skip dimensions (GGML_MAX_DIMS * int64_t)
-            int64_t dims[4];
-            manifest_file.read(reinterpret_cast<char*>(dims), sizeof(dims));
-
-            // Register with workspace
-            workspace->register_tensor_layer(tensor_name, offset, size);
-        }
-        } // end if (false)
-
-        manifest_file.close();
-        std::cout << "  [Layer Tracking] ✓ Registration complete!" << std::endl;
-    } else if (vdpe_manifest_exists) {
-        std::cerr << "  [Layer Tracking] ERROR: Manifest disappeared during model load: " << manifest_path << std::endl;
-    } else {
-        std::cout << "  [Layer Tracking] No manifest present; layer tracking is unavailable for this load mode" << std::endl;
-    }
 
     // Register model in DequantCache so inference can find it
-    size_t num_tensors = 291;  // Known from vDPE cache manifest
+    size_t num_tensors = model->tensors_by_name.size();
     uint64_t total_size = llama_model_size(model);
 
     std::cout << "  Registering model in cache (tensors: " << num_tensors << ", size: "
@@ -836,7 +396,6 @@ bool VPIDBridge::load_and_dequantize_model(
         std::cerr << "  Warning: Failed to register model in cache" << std::endl;
     }
 
-    // vDPE Architecture: llama.cpp has handled all F32 caching
     // Store model pointer for inference
     {
         std::lock_guard<std::mutex> lock(models_mutex_);
@@ -864,271 +423,9 @@ bool VPIDBridge::load_and_dequantize_model(
                   << " MB" << std::endl;
     }
 
-    std::cout << "  [vDPE Complete] Model ready for inference!" << std::endl;
+    std::cout << "  Model ready for inference!" << std::endl;
 
     return true;
-
-    // OLD CODE BELOW - No longer needed with vDPE architecture
-    #if 0
-    std::cout << "  Model loaded, extracting tensors..." << std::endl;
-
-    // TODO: Get model metadata using llama.cpp v3 API
-    // Note: llama.cpp API changes frequently. For this proof-of-concept,
-    // we'll use placeholder values. Full implementation would use:
-    // - llama_model_meta_val_str() for architecture
-    // - llama_model_params() for configuration
-    // - Proper tensor iteration through model internals
-
-    std::cout << "  Extracting and dequantizing tensors from llama.cpp..." << std::endl;
-
-    // Access the tensors_by_name vector from llama_model
-    // This contains all tensors in the model with their names
-    size_t total_tensors = model->tensors_by_name.size();
-    std::cout << "  Found " << total_tensors << " tensors in model" << std::endl;
-
-    // Build model metadata
-    snapllm::ModelInfo model_info;
-    model_info.name = model_name;
-    model_info.architecture = "llama";  // TODO: Extract from model metadata
-    model_info.vocab_size = 32000;      // TODO: Extract from model
-    model_info.context_length = 4096;   // TODO: Extract from model
-    model_info.embedding_length = 4096; // TODO: Extract from model
-    model_info.num_layers = 32;         // TODO: Extract from model
-    model_info.num_heads = 32;          // TODO: Extract from model
-    model_info.num_kv_heads = 32;       // TODO: Extract from model
-
-    size_t total_dequant_size = 0;
-    size_t tensors_processed = 0;
-
-    // PHASE 2D: Multi-threaded dequantization
-    // Convert map to vector for parallel processing
-    std::vector<std::pair<std::string, struct ggml_tensor*>> tensor_vec;
-    tensor_vec.reserve(model->tensors_by_name.size());
-    for (const auto& pair : model->tensors_by_name) {
-        tensor_vec.push_back(pair);
-    }
-
-    // Determine number of threads
-    int num_threads = 1;
-#ifdef _OPENMP
-    num_threads = omp_get_max_threads();
-#endif
-    std::cout << "  [Multi-threading] Using " << num_threads << " CPU cores for parallel F32 extraction..." << std::endl;
-
-    // Thread-safe storage for tensor info
-    std::vector<snapllm::TensorInfo> tensor_infos(tensor_vec.size());
-    std::atomic<size_t> processed_count{0};
-
-    // Parallel dequantization loop
-    #pragma omp parallel for schedule(dynamic)
-    for (int64_t i = 0; i < static_cast<int64_t>(tensor_vec.size()); i++) {
-        const std::string& tensor_name = tensor_vec[i].first;
-        struct ggml_tensor* tensor = tensor_vec[i].second;
-
-        if (!tensor) {
-            #pragma omp critical
-            {
-                std::cerr << "  Warning: null tensor '" << tensor_name << "', skipping" << std::endl;
-            }
-            continue;
-        }
-
-        // Get tensor properties
-        const char* name = ggml_get_name(tensor);
-        enum ggml_type type = tensor->type;
-        int64_t num_elements = ggml_nelements(tensor);
-
-        // CRITICAL FIX: Use backend API to get tensor data
-        // ggml_get_data() returns a pointer but with backends, the actual data
-        // is in backend buffers. We must use ggml_backend_tensor_get() to copy data.
-        size_t tensor_bytes = ggml_nbytes(tensor);
-        std::vector<uint8_t> tensor_data(tensor_bytes);
-        ggml_backend_tensor_get(tensor, tensor_data.data(), 0, tensor_bytes);
-        void* data = tensor_data.data();
-
-        // Create tensor info for metadata
-        snapllm::TensorInfo tensor_info;
-        tensor_info.name = name;
-        tensor_info.num_elements = num_elements;
-        tensor_info.byte_size = num_elements * sizeof(float);  // Always F32 after dequant
-
-        // Get tensor shape
-        for (int j = 0; j < GGML_MAX_DIMS; j++) {
-            if (tensor->ne[j] > 1 || j == 0) {
-                tensor_info.shape.push_back(tensor->ne[j]);
-            }
-        }
-
-        // ✅ vDPE Architecture: llama.cpp has already dequantized to F32
-        // All tensors are now F32 after pre_dequantize_all
-        // Simply extract F32 data and store to disk
-
-        #pragma omp critical
-        {
-            std::cout << "  [Thread " << omp_get_thread_num() << "] Extracting F32 tensor '" << name
-                      << "' (" << num_elements << " elements)" << std::endl;
-        }
-
-        // Verify tensor is F32 (should always be true after pre_dequantize_all)
-        if (type != GGML_TYPE_F32) {
-            #pragma omp critical
-            {
-                std::cerr << "  [ERROR] Tensor '" << name << "' is type " << type << ", expected F32 after pre_dequantize_all!" << std::endl;
-            }
-            processed_count++;
-            continue;
-        }
-
-        // Extract F32 data from llama.cpp (already dequantized)
-        std::vector<float> f32_data(num_elements);
-
-        // Get F32 data from backend buffer (no dequantization needed!)
-        // data pointer from tensor_data vector already contains F32
-        memcpy(f32_data.data(), data, tensor_info.byte_size);
-
-        // VALIDATION STAGE 1: Post-Extraction
-        if (validator_.is_enabled() && validator_.get_config().validate_dequantization) {
-            #pragma omp critical
-            {
-                auto stats = validator_.validate(f32_data.data(), f32_data.size(), name, "Post-F32-Extraction");
-                if (!stats.is_valid) {
-                    std::cerr << "  [VALIDATION FAILED] " << name << ": " << stats.error_message << std::endl;
-                }
-            }
-        }
-
-        // Store F32 in vPID workspace (allocate() is already thread-safe)
-        auto alloc = cache->get_vpid()->allocate(tensor_info.byte_size, name);
-        cache->get_vpid()->write_direct(alloc.offset, f32_data.data(), tensor_info.byte_size);
-
-        // SnapLLM: Register tensor layer for memory-based eviction
-        cache->get_vpid()->register_tensor_layer(name, alloc.offset, tensor_info.byte_size);
-
-        // VALIDATION STAGE 2: Post-vPID Write (simplified - just validate write succeeded)
-        // Full validation will happen during Stage 3 when reading for inference
-        if (validator_.is_enabled() && validator_.get_config().validate_vpid_write) {
-            #pragma omp critical
-            {
-                // Basic validation: check allocation succeeded
-                if (alloc.size != tensor_info.byte_size) {
-                    std::cerr << "  [VALIDATION FAILED] " << name << ": vPID allocation size mismatch!" << std::endl;
-                }
-            }
-        }
-
-        tensor_info.vpid_offset = alloc.offset;
-        tensor_info.vpid_alloc = alloc;
-        tensor_infos[i] = tensor_info;
-
-        // Thread-safe progress reporting
-        size_t count = ++processed_count;
-        if (count % 10 == 0) {
-            #pragma omp critical
-            {
-                std::cout << "  Progress: " << count << "/" << total_tensors << " tensors" << std::endl;
-            }
-        }
-    }
-
-    // Consolidate parallel results into model_info
-    std::cout << "  Consolidating parallel results..." << std::endl;
-    for (size_t i = 0; i < tensor_infos.size(); i++) {
-        if (!tensor_infos[i].name.empty()) {
-            model_info.tensors.push_back(tensor_infos[i]);
-            total_dequant_size += tensor_infos[i].byte_size;
-            tensors_processed++;
-        }
-    }
-
-    std::cout << "  Dequantization complete!" << std::endl;
-    std::cout << "  Total tensors: " << tensors_processed << std::endl;
-    std::cout << "  Total dequantized size: " << (total_dequant_size / (1024.0 * 1024.0 * 1024.0)) << " GB" << std::endl;
-
-    // Register model in cache with full metadata
-    std::cout << "  [DEBUG] Registering model with cache..." << std::endl;
-    std::cout << "    Model name in metadata: " << model_info.name << std::endl;
-    std::cout << "    Number of tensors: " << model_info.tensors.size() << std::endl;
-    bool success = cache->register_model_with_metadata(model_info);
-    std::cout << "  [DEBUG] Registration result: " << (success ? "SUCCESS" : "FAILED") << std::endl;
-
-    // Save metadata to persistent workspace for future sessions
-    if (success) {
-        std::cout << "  Saving metadata to persistent workspace..." << std::endl;
-
-        // Build WorkspaceMetadata::ModelMetadata from model_info
-        ModelMetadata ws_metadata;
-        ws_metadata.name = extracted_model_name;
-        ws_metadata.gguf_path = gguf_path;
-        ws_metadata.gguf_hash = *gguf_hash;
-        ws_metadata.quant_type = quant_type;
-        ws_metadata.architecture = model_info.architecture;
-        ws_metadata.tensor_count = model_info.tensors.size();
-        ws_metadata.total_size_bytes = total_dequant_size;
-        ws_metadata.vocab_size = model_info.vocab_size;
-        ws_metadata.context_length = model_info.context_length;
-        ws_metadata.embedding_length = model_info.embedding_length;
-        ws_metadata.layer_count = model_info.num_layers;
-
-        // Get current timestamp
-        auto now = std::chrono::system_clock::now();
-        auto time_t_now = std::chrono::system_clock::to_time_t(now);
-        std::stringstream ss;
-        ss << std::put_time(std::localtime(&time_t_now), "%Y-%m-%d %H:%M:%S");
-        ws_metadata.loaded_timestamp = ss.str();
-
-        // Convert TensorInfo to TensorLocation
-        for (const auto& tensor_info : model_info.tensors) {
-            TensorLocation tensor_loc;
-            tensor_loc.name = tensor_info.name;
-            tensor_loc.vpid_offset = tensor_info.vpid_offset;
-            tensor_loc.size_bytes = tensor_info.byte_size;
-            tensor_loc.element_count = tensor_info.num_elements;
-            tensor_loc.original_type = "quantized";  // TODO: Store actual type
-            tensor_loc.dequant_type = "f32";
-
-            ws_metadata.tensors.push_back(tensor_loc);
-        }
-
-        if (workspace_metadata_->save_model_metadata(ws_metadata)) {
-            std::cout << "  ✓ Metadata saved to D:\\SnapLLM_Workspace\\" << extracted_model_name << "\\" << quant_type << std::endl;
-            std::cout << "    Model can be reloaded from its cached workspace." << std::endl;
-        } else {
-            std::cerr << "  Warning: Failed to save workspace metadata" << std::endl;
-        }
-    }
-
-    // Clean up temporary llama.cpp model (we've copied the data to vPID)
-    llama_model_free(model);
-    // DON'T free backend yet - we need it for reload!
-
-    if (!success) {
-        llama_backend_free();
-        return false;
-    }
-
-    std::cout << "  Model successfully loaded into vPID cache!" << std::endl;
-    std::cout << "  All tensors dequantized and available for zero-copy access" << std::endl;
-
-    // Now reload the model with vPID tensors for inference
-    std::cout << "\n=== Phase 2E: Reloading model for inference with vPID tensors ===" << std::endl;
-    const ModelInfo* cached_info = cache->get_model_info(model_name);
-    if (!cached_info) {
-        std::cerr << "Failed to get model info after dequantization" << std::endl;
-        llama_backend_free();
-        return false;
-    }
-
-    // Skip backend init in load_model_with_vpid_tensors since we're already initialized
-    // Pass cache directly to ensure we use the exact same instance that was populated
-    bool reload_success = load_model_with_vpid_tensors(model_name, gguf_path, cached_info, cache);
-    if (reload_success) {
-        std::cout << "  Model ready for inference!" << std::endl;
-    } else {
-        llama_backend_free();
-    }
-
-    return reload_success;
-    #endif  // End of old extraction code - no longer needed with vDPE
 }
 
 std::vector<float> VPIDBridge::dequantize_tensor(
@@ -1554,7 +851,7 @@ std::string VPIDBridge::generate_text(
 
     // Add penalties (repeat, frequency, presence) to prevent repetition
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        max_tokens,      // penalty_last_n
+        llama_vocab_n_tokens(vocab), max_tokens,      // penalty_last_n
         repeat_penalty,  // penalty_repeat - from API parameter
         0.0f,            // penalty_freq
         0.0f             // penalty_present
@@ -1581,7 +878,7 @@ std::string VPIDBridge::generate_text(
 
     while (n_gen < max_tokens) {
         // DIAGNOSTIC: Get logits before sampling
-        const int n_vocab = llama_n_vocab(vocab);
+        const int n_vocab = llama_vocab_n_tokens(vocab);
         const float* logits = llama_get_logits_ith(ctx, -1);
 
         if (false && n_gen < 5 && logits) { // Disabled for performance
@@ -1920,7 +1217,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             seqs[s].smpl = llama_sampler_chain_init(sparams);
 
             llama_sampler_chain_add(seqs[s].smpl, llama_sampler_init_penalties(
-                seqs[s].max_tokens, rp, 0.0f, 0.0f));
+                llama_vocab_n_tokens(vocab), seqs[s].max_tokens, rp, 0.0f, 0.0f));
             llama_sampler_chain_add(seqs[s].smpl, llama_sampler_init_top_k(tk));
             llama_sampler_chain_add(seqs[s].smpl, llama_sampler_init_top_p(tp, 1));
             llama_sampler_chain_add(seqs[s].smpl, llama_sampler_init_min_p(0.05f, 1));
@@ -2258,7 +1555,7 @@ size_t VPIDBridge::generate_text_streaming(
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
     
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        max_tokens, repeat_penalty, 0.0f, 0.0f
+        llama_vocab_n_tokens(vocab), max_tokens, repeat_penalty, 0.0f, 0.0f
     ));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
@@ -2442,7 +1739,7 @@ std::string VPIDBridge::generate_with_injected_kv(
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
 
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        max_tokens, repeat_penalty, 0.0f, 0.0f
+        llama_vocab_n_tokens(vocab), max_tokens, repeat_penalty, 0.0f, 0.0f
     ));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
@@ -2640,7 +1937,7 @@ size_t VPIDBridge::generate_streaming_with_injected_kv(
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
 
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        max_tokens, repeat_penalty, 0.0f, 0.0f
+        llama_vocab_n_tokens(vocab), max_tokens, repeat_penalty, 0.0f, 0.0f
     ));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
