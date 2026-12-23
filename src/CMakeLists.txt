@@ -27,7 +27,6 @@ set(SNAPLLM_SOURCES
     unified_model_manager.cpp
     server_limits.cpp
     server.cpp
-    ${CMAKE_SOURCE_DIR}/external/llama.cpp/examples/gguf-hash/deps/sha256/sha256.c
 )
 
 # Security policy helpers are isolated so their unit tests do not need the
@@ -57,8 +56,7 @@ endif()
 add_library(snapllm STATIC ${SNAPLLM_SOURCES})
 set_target_properties(snapllm PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(snapllm PRIVATE
-    ${CMAKE_SOURCE_DIR}/external/llama.cpp/examples/gguf-hash/deps/sha256
-    ${CMAKE_SOURCE_DIR}/external/llama.cpp/examples/gguf-hash/deps
+    ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
 )
 
 # Link core dependencies
@@ -67,6 +65,7 @@ target_link_libraries(snapllm
         llama
     PRIVATE
         snapllm_server_security
+        vendor::hash
 )
 
 # Add diffusion library if enabled
@@ -106,6 +105,7 @@ target_include_directories(snapllm
         ${CMAKE_SOURCE_DIR}/external/llama.cpp/ggml/src
         ${CMAKE_SOURCE_DIR}/external/llama.cpp/src
         ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor
+        ${CMAKE_SOURCE_DIR}/external
         ${CMAKE_SOURCE_DIR}/external/nlohmann
 )
 
@@ -123,7 +123,7 @@ if(SNAPLLM_HAS_MULTIMODAL)
     target_include_directories(snapllm
         PUBLIC
             ${CMAKE_SOURCE_DIR}/external/llama.cpp/tools/mtmd
-            ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/stb
+            ${CMAKE_SOURCE_DIR}/external/stb
     )
 endif()
 
@@ -272,7 +272,7 @@ if(BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/tests/benchmark_throughput.cpp
     )
     target_include_directories(snapllm_benchmark_throughput PRIVATE
-        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/cpp-httplib
+        ${CMAKE_SOURCE_DIR}/external/cpp-httplib
     )
 
     add_executable(snapllm_benchmark_switching

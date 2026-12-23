@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Update llama.cpp from b6859 (October 2025) to December 2026 (b13666 + 5
+  commits). On newer Apple GPUs, long prompts are read about 2.7x faster; many
+  newer model types can be loaded. Writing speed is unchanged.
+- Remove the unused loader for FP32 tensors stored in a workspace. Models are
+  always loaded from their GGUF file.
 - Keep a chat loaded between messages and read only the new text. Before, every
   message re-read the whole conversation, so replies started later as it grew.
 - Add context compaction: older messages of a long chat are summarized after the
