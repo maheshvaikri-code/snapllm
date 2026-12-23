@@ -99,6 +99,10 @@ public:
                                         float temperature = 0.8f, float top_p = 0.95f,
                                         int top_k = 40, float repeat_penalty = 1.1f);
 
+    /** Continue a chat with an explicit model. See VPIDBridge::generate_chat. */
+    void chat(const std::string& model_name, const std::vector<ChatMessageData>& messages,
+              const TokenCallback& callback, const ChatOptions& options, ChatStats& stats);
+
     // Reserved compatibility surface; throws because cache-only inference is
     // not implemented.
     std::string run_inference_from_cache(const std::string& model_name,

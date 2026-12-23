@@ -92,6 +92,9 @@ struct ServerConfig {
     bool enable_gpu = true;                  ///< UI hint for GPU availability
     std::string ui_dir = "";                 ///< Web UI static files directory (auto-detected)
     CachePrecision cache_precision = CachePrecision::FP8; ///< KV cache storage precision
+    int chat_context_size = 8192;            ///< Tokens a conversation may use
+    bool context_compaction = true;          ///< Summarise older messages of long chats
+    int compaction_percent = 75;             ///< Context use that triggers compaction
     std::string api_key_path = "";           ///< File holding the generated API key
     bool api_key_from_environment = false;   ///< Key is owned by SNAPLLM_API_KEY; do not rotate it
     std::string deployment_workspace_root = ""; ///< SNAPLLM_WORKSPACE_ROOT, when set
@@ -214,12 +217,14 @@ private:
         uint64_t requests = 0;
         uint64_t tokens_generated = 0;
         double total_latency_ms = 0.0;
+        double last_tokens_per_second = 0.0;  ///< Writing speed of the latest chat reply
         uint32_t in_flight = 0;
     };
     std::unordered_map<std::string, ModelRuntimeMetrics> model_metrics_;
     std::mutex model_metrics_mutex_;
     std::atomic<uint64_t> routing_cursor_{0};
 
+    void record_chat_metrics(const std::string& model_id, const ChatStats& stats);
     void record_model_metrics(const std::string& model_id, uint64_t tokens_generated,
                               double latency_ms, uint64_t request_count = 1);
     void model_request_started(const std::string& model_id);

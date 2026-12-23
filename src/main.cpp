@@ -481,6 +481,9 @@ int main(int argc, char** argv) {
     std::string default_strategy = "balanced";
     bool enable_gpu = true;
     CachePrecision cache_precision = CachePrecision::FP8;
+    int chat_context_size = 8192;
+    bool context_compaction = true;
+    int compaction_percent = 75;
     std::vector<std::string> launch_managed_fields;
     std::string ui_dir = "";
     std::string config_path = get_default_config_path();
@@ -571,6 +574,17 @@ int main(int argc, char** argv) {
         std::string config_precision;
         if (try_get_string(persisted_config, "runtime", "cache_precision", config_precision)) {
             cache_precision = parse_cache_precision(config_precision).value_or(cache_precision);
+        }
+        int config_context = chat_context_size;
+        if (try_get_int(persisted_config, "runtime", "chat_context_size", config_context) &&
+            config_context >= 2048 && config_context <= 32768) {
+            chat_context_size = config_context;
+        }
+        try_get_bool(persisted_config, "runtime", "context_compaction", context_compaction);
+        int config_percent = compaction_percent;
+        if (try_get_int(persisted_config, "runtime", "compaction_percent", config_percent) &&
+            config_percent >= 50 && config_percent <= 90) {
+            compaction_percent = config_percent;
         }
     } else if (!config_error.empty()) {
         std::cerr << "[Config] Warning: " << config_error << std::endl;
@@ -711,6 +725,9 @@ int main(int argc, char** argv) {
         }
         else if ((arg == "--seed" || arg == "--gen-seed") && i + 1 < argc) {
             gen_seed = std::stoi(argv[++i]);
+#ifdef SNAPLLM_HAS_DIFFUSION
+            seed = gen_seed;  // Image and video generation
+#endif
         }
         else if (arg == "--stop" && i + 1 < argc) {
             stop_sequences.push_back(argv[++i]);
@@ -773,9 +790,6 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--cfg-scale" && i + 1 < argc) {
             cfg_scale = std::stof(argv[++i]);
-        }
-        else if (arg == "--seed" && i + 1 < argc) {
-            seed = std::stoll(argv[++i]);
         }
         else if (arg == "--negative" && i + 1 < argc) {
             negative_prompt = argv[++i];
@@ -951,6 +965,9 @@ int main(int argc, char** argv) {
         config.api_key = server_api_key;
         config.allowed_origins = allowed_origins;
         config.cache_precision = cache_precision;
+        config.chat_context_size = chat_context_size;
+        config.context_compaction = context_compaction;
+        config.compaction_percent = compaction_percent;
         config.api_key_path = api_key_path.string();
         config.api_key_from_environment = api_key_from_environment;
         config.deployment_workspace_root = deployment_workspace_root;

@@ -674,7 +674,10 @@ export default function Chat() {
         isOpenChat ? 'OpenChat' : isVicuna ? 'Vicuna' : isOrcaMini ? 'Orca' : 'Generic');
 
       // Build messages array for context caching (server needs this for vPID L2)
-      const streamMessages = chatMessages.map(m => ({
+      // The server keeps the conversation loaded and shortens long ones itself.
+      // Trimming here would change earlier messages and force a full re-read.
+      const MAX_STREAM_MESSAGES = 200; // The server accepts 256
+      const streamMessages = [...messages, userMessage].slice(-MAX_STREAM_MESSAGES).map(m => ({
         role: m.role as 'user' | 'assistant' | 'system',
         content: m.content,
       }));
@@ -715,8 +718,12 @@ export default function Chat() {
           setStreamingText(filterCoT ? filterChainOfThought(rawText) : rawText);
 
           // Update metrics (both state and ref)
+          // Speed is measured from the first token, without the wait before it
+          if (streamingMetricsRef.current.tokenCount === 0) {
+            streamingMetricsRef.current.startTime = Date.now();
+          }
           streamingMetricsRef.current.tokenCount++;
-          const elapsed = (Date.now() - streamStartTime) / 1000;
+          const elapsed = (Date.now() - streamingMetricsRef.current.startTime) / 1000;
           const tps = elapsed > 0 ? streamingMetricsRef.current.tokenCount / elapsed : 0;
           setStreamingMetrics({
             startTime: streamStartTime,
@@ -750,7 +757,8 @@ export default function Chat() {
           const currentText = streamingTextRef.current;
           const tokenCount = streamingMetricsRef.current.tokenCount;
           const finalElapsed = Date.now() - streamStartTime;
-          const finalTps = finalElapsed > 0 ? (tokenCount / (finalElapsed / 1000)) : 0;
+          const generationMs = Date.now() - streamingMetricsRef.current.startTime;
+          const finalTps = tokenCount > 0 && generationMs > 0 ? (tokenCount / (generationMs / 1000)) : 0;
 
           console.log('[Chat] Streaming complete:', {
             textLength: currentText.length,

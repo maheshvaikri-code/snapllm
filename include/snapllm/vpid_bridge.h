@@ -12,6 +12,7 @@
 
 #include "vpid_workspace.h"
 #include "cache_precision.h"
+#include "chat_session.h"
 #include "dequant_cache.h"
 #include "vpid_hot_cache.h"
 #include "validation.h"
@@ -69,6 +70,7 @@ struct ggml_context;
 namespace snapllm {
 
 class KVCacheExtractor;
+struct ChatSession;
 
 namespace model_lifecycle {
 
@@ -472,8 +474,41 @@ public:
         float repeat_penalty = 1.1f
     );
 
+    /**
+     * Continue a chat. Only text that is not loaded from the previous request is
+     * read. `stats` is updated before the first callback.
+     */
+    void generate_chat(
+        const std::string& model_name, const std::vector<ChatMessageData>& messages,
+        const TokenCallback& callback, const ChatOptions& options, ChatStats& stats);
+
+    /**
+     * Replace older messages by a summary if the conversation is nearly full.
+     * Call after the reply was delivered. Returns true if a summary was made.
+     */
+    bool compact_chat(
+        const std::string& model_name, std::vector<ChatMessageData> messages,
+        const std::string& reply, const ChatOptions& options);
+
+    /** Free the memory of conversations that are kept loaded. */
+    void release_chat_sessions();
+
 private:
     friend class KVCacheExtractor;
+
+    static constexpr size_t kMaxChatSessions = 2;
+    struct ChatSlot;
+    std::shared_ptr<ChatSession> take_chat_session(
+        const std::string& model_name, const ChatOptions& options);
+    void return_chat_session(const std::string& model_name, std::shared_ptr<ChatSession> session);
+
+    // Sessions lease their model, so they must be released before waiting for a
+    // model to become unused. A request in progress owns its session, and the
+    // epoch tells it to free that session instead of returning it.
+    std::mutex chat_sessions_mutex_;
+    std::unordered_map<std::string, std::shared_ptr<ChatSession>> chat_sessions_;
+    uint64_t chat_session_epoch_ = 0;
+    chat::CompactionStore compactions_;
 
     // Raw llama.cpp pointers are internal-only. The lease keeps model storage
     // alive for every context created by KVCacheExtractor.

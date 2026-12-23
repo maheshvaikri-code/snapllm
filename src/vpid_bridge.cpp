@@ -4,6 +4,7 @@
  */
 
 #include "snapllm/vpid_bridge.h"
+#include "snapllm/gpu_offload.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -127,6 +128,7 @@ VPIDBridge::VPIDBridge(const std::string& workspace_root)
 VPIDBridge::~VPIDBridge() {
     // Clean up all loaded models
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_all();
     std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -187,6 +189,7 @@ std::string VPIDBridge::evict_lru_model() {
 
     auto it = loaded_models_.find(lru_model);
     if (it != loaded_models_.end()) {
+        release_chat_sessions();
         context_lifetimes_.wait_for_zero(lru_model);
         llama_model_free(it->second);
         loaded_models_.erase(it);
@@ -528,6 +531,7 @@ bool VPIDBridge::load_and_dequantize_model(
         return false;
     }
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_zero(model_name);
     if (gpu_config.vram_budget_mb > 0) {
         std::lock_guard<std::mutex> lock(models_mutex_);
@@ -726,6 +730,9 @@ bool VPIDBridge::load_and_dequantize_model(
     // GPU layer configuration - supports manual override or auto-detect
     const size_t VRAM_MB = gpu_config.vram_budget_mb > 0 ? gpu_config.vram_budget_mb : 7000;  // Default RTX 4060 Laptop
     int n_gpu_layers;
+    // An explicit VRAM budget still wins over the detected memory
+    const GpuMemory apple_gpu =
+        gpu_config.vram_budget_mb == 0 ? detect_apple_gpu_memory() : GpuMemory{};
     
     if (gpu_config.n_gpu_layers >= 0) {
         // Manual override - user specified exact layers
@@ -734,6 +741,14 @@ bool VPIDBridge::load_and_dequantize_model(
         if (n_gpu_layers == 0) {
             std::cout << "  [GPU] CPU-only mode requested" << std::endl;
         }
+    } else if (apple_gpu.total_mb > 0) {
+        n_gpu_layers = layers_that_fit(
+            model_size_mb, apple_gpu.free_mb, gguf_layer_count(gguf_path));
+        std::cout << "  [GPU] Apple GPU: model " << model_size_mb << " MB, "
+                  << apple_gpu.free_mb << " of " << apple_gpu.total_mb << " MB free, "
+                  << (n_gpu_layers == kAllGpuLayers
+                          ? std::string("all") : std::to_string(n_gpu_layers))
+                  << " layers on GPU" << std::endl;
     } else if (model_size_mb < VRAM_MB * 0.8) {
         // Auto: Model fits comfortably in VRAM - use all layers
         n_gpu_layers = 999;
@@ -1343,6 +1358,7 @@ const TensorInfo* VPIDBridge::get_tensor_info(
 
 void VPIDBridge::unload_model(const std::string& model_name) {
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_zero(model_name);
     std::lock_guard<std::mutex> lock(models_mutex_);
 

@@ -182,6 +182,11 @@ chmod +x start_server.sh
 ./start_server.sh
 ```
 
+On Apple Silicon, chat models and SD 1.x/SDXL image models run on the GPU through
+Metal. SnapLLM checks how much GPU memory is free and keeps part of a chat model
+on the CPU if it does not fit. Run it natively for this: Docker on macOS cannot
+use the Apple GPU.
+
 ### Docker
 
 The Compose service binds inside its container on `0.0.0.0`, publishes only to
@@ -824,7 +829,7 @@ Options:
 ### Changing Settings from the UI
 
 Server Settings saves to the config file. These take effect immediately: the
-models path, cache precision, inference slots, and the API key. Host, port,
+models path, cache precision, chat context, inference slots, and the API key. Host, port,
 workspace root, timeout, CORS, and HTTP workers need **Restart Server**, which
 releases loaded models and ingested contexts.
 
@@ -833,6 +838,12 @@ releases loaded models and ingested contexts.
   saved path is kept until `SNAPLLM_MODELS_PATH` itself changes.
 - **Cache precision:** `fp8` (default), `fp16`, or `fp4` for the memory each
   conversation uses. Model weights keep the precision of their GGUF file.
+- **Conversation size:** how many tokens of a chat the model can see (default
+  8192). The latest chat of up to two models stays in memory, so replies start
+  without reading it again.
+- **Context compaction:** summarizes older messages once a streamed chat is 75%
+  full (adjustable). This runs after the reply; a message sent at once waits for
+  it. When off, or if a chat fills up anyway, the oldest messages are left out.
 - **API key:** can be changed in Settings unless `SNAPLLM_API_KEY` sets it.
   Loopback-only servers do not use a key.
 - Options given on the server command line, such as `--port`, are read-only.

@@ -305,6 +305,16 @@ public:
             return false;
         }
 
+#ifdef SD_USE_METAL
+        // SnapLLM: ggml aborts the process on an operation without a Metal kernel,
+        // so only model families tested on Metal use it. Others run on the CPU.
+        if (!sd_version_is_sd1(version) && !sd_version_is_sdxl(version) && !ggml_backend_is_cpu(backend)) {
+            LOG_INFO("%s: not tested on Metal, using CPU backend", model_version_to_str[version]);
+            ggml_backend_free(backend);
+            backend = ggml_backend_cpu_init();
+        }
+#endif
+
         auto& tensor_storage_map = model_loader.get_tensor_storage_map();
         for (auto& [name, tensor_storage] : tensor_storage_map) {
             if (contains(name, "llm") &&
@@ -393,6 +403,9 @@ public:
         }
 
         bool clip_on_cpu = sd_ctx_params->keep_clip_on_cpu;
+#ifdef SD_USE_METAL
+        clip_on_cpu = true;  // SnapLLM: DIAG_MASK_INF has no Metal kernel
+#endif
 
         {
             clip_backend = backend;

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Keep a chat loaded between messages and read only the new text. Before, every
+  message re-read the whole conversation, so replies started later as it grew.
+- Add context compaction: older messages of a long chat are summarized after the
+  reply is sent. Settings has an on/off switch, the conversation size (default
+  8192 tokens, before 2048 or 4096) and when to start. API requests can set
+  `context_compaction`.
+- Use the model's own chat format for the whole conversation. Buffered replies no
+  longer repeat the question, and streamed ones no longer end with `<|im_end|>`.
+- Report `finish_reason: "length"` for replies that reach a limit, and an error
+  for messages that do not fit.
+- Show the real writing speed in the UI, and the real system memory in Settings
+  on macOS and Linux.
+- On Apple Silicon, size GPU offload from the memory Metal reports instead of
+  assuming 7 GB, so larger models can run fully on the GPU.
+- On Apple Silicon, generate SD 1.x and SDXL images on the GPU. Other image and
+  video models still use the CPU. Build with `-DSNAPLLM_DIFFUSION_METAL=OFF` to
+  use the CPU for all of them.
+- Fix `--seed` being ignored for command-line image and video generation.
 - Stop reserving 6x the model size (at least 10 GB) per model for an unused
   FP32 workspace file. Existing files shrink to 1 MiB when their model is next
   loaded; any FP32 data left in them by older releases is discarded.
