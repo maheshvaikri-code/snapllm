@@ -35,6 +35,7 @@
 #include "snapllm/server.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/server_security.h"
+#include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
 #include "snapllm/workspace_paths.h"
@@ -500,6 +501,12 @@ static std::optional<std::string> resolve_settings_directory(
         return std::nullopt;
     }
     return path.lexically_normal().string();
+}
+
+// Generated text can end mid-character (a token limit can split an emoji), and
+// the default dump() throws on that. Responses replace such bytes instead.
+static std::string dump_response(const json& payload) {
+    return payload.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 static bool write_config_file(const std::string& path, const json& payload, std::string& error) {
@@ -1233,7 +1240,7 @@ void SnapLLMServer::setup_routes() {
                 {"diffusion", "/api/v1/diffusion/generate"}
             }}
         };
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
     });
 
     // Root path - serve Web UI index.html if available, otherwise API info
@@ -1268,7 +1275,7 @@ void SnapLLMServer::setup_routes() {
                 {"diffusion", "/api/v1/diffusion/generate"}
             }}
         };
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
     });
     svr_->Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, false)) return;
@@ -1326,7 +1333,7 @@ void SnapLLMServer::setup_routes() {
                 {"video", false}
             }}
         });
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
     });
 
     // Docker's loopback-only port publishing still binds 0.0.0.0 inside the
@@ -1378,7 +1385,7 @@ void SnapLLMServer::setup_routes() {
             {"total_ram_gb", total_ram_mb / 1024.0},
             {"max_concurrent_models", max_concurrent}
         };
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
     });
     // Server metrics endpoint for Dashboard
     svr_->Get("/api/v1/server/metrics", [this](const httplib::Request& req, httplib::Response& res) {
@@ -1546,7 +1553,7 @@ void SnapLLMServer::setup_routes() {
                 {"model_type", model_type},
                 {"current_model", manager_->get_current_model()}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
         } else {
             send_error(res, "Model not found: " + name, "not_found", 404);
         }
@@ -1601,7 +1608,7 @@ void SnapLLMServer::handle_health(const httplib::Request&, httplib::Response& re
         {"timestamp", timestamp_iso}
     };
 
-    send_json(res, response.dump());
+    send_json(res, dump_response(response));
 }
 
 // ============================================================================
@@ -1628,7 +1635,7 @@ void SnapLLMServer::handle_models_openai(const httplib::Request&, httplib::Respo
         {"data", data}
     };
 
-    send_json(res, response.dump());
+    send_json(res, dump_response(response));
 }
 
 void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib::Response& res) {
@@ -1720,7 +1727,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
         {"current_model", current.empty() ? nullptr : json(current)}
     };
 
-    send_json(res, response.dump());
+    send_json(res, dump_response(response));
 }
 
 // ============================================================================
@@ -1965,19 +1972,27 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                      completion_id, created, current_model](size_t /*offset*/, httplib::DataSink& sink) {
 
                         auto stream_start = std::chrono::high_resolution_clock::now();
+                        Utf8StreamBuffer utf8;
                         size_t streamed_tokens = context_manager_->query_streaming(
                             context_handle,
                             "User: " + query_text + "\n\nAssistant:",
-                            [&sink, &completion_id, &created, &current_model, enable_thinking](
+                            [&sink, &utf8, &completion_id, &created, &current_model, enable_thinking](
                                 const std::string& token, int /*token_id*/, bool is_done) {
 
                                 if (!sink.is_writable()) {
                                     return false;  // Client disconnected
                                 }
 
+                                std::string text = utf8.push(token);
+                                if (is_done) {
+                                    text += utf8.finish();
+                                } else if (text.empty()) {
+                                    return true;  // Wait for the rest of the character
+                                }
+
                                 // Build chunk
                                 const std::string visible_token = enable_thinking
-                                    ? token : strip_empty_think_shell(token);
+                                    ? text : strip_empty_think_shell(text);
                                 json chunk = {
                                     {"id", completion_id},
                                     {"object", "chat.completion.chunk"},
@@ -1993,7 +2008,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                                     {"x_mcb_cache_hit", true}  // MCB indicator
                                 };
 
-                                std::string data = "data: " + chunk.dump() + "\n\n";
+                                std::string data = "data: " + dump_response(chunk) + "\n\n";
                                 sink.write(data.data(), data.size());
                                 return sink.is_writable();
                             },
@@ -2006,6 +2021,11 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         record_model_metrics(current_model, streamed_tokens, latency_ms);
 
                         // Send final chunk with finish_reason
+                        json final_delta = json::object();
+                        const std::string leftover = utf8.finish();
+                        if (!leftover.empty()) {
+                            final_delta["content"] = leftover;
+                        }
                         json final_chunk = {
                             {"id", completion_id},
                             {"object", "chat.completion.chunk"},
@@ -2014,13 +2034,13 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             {"choices", json::array({
                                 {
                                     {"index", 0},
-                                    {"delta", json::object()},
+                                    {"delta", final_delta},
                                     {"finish_reason", "stop"}
                                 }
                             })}
                         };
 
-                        std::string final_data = "data: " + final_chunk.dump() + "\n\n";
+                        std::string final_data = "data: " + dump_response(final_chunk) + "\n\n";
                         sink.write(final_data.data(), final_data.size());
 
                         // Send [DONE] terminator
@@ -2041,17 +2061,25 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     [this, full_prompt, max_tokens, temperature, top_p, top_k, repeat_penalty, enable_thinking,
                      completion_id, created, current_model](size_t /*offset*/, httplib::DataSink& sink) {
                         auto stream_start = std::chrono::high_resolution_clock::now();
+                        Utf8StreamBuffer utf8;
                         size_t streamed_tokens = manager_->generate_streaming_for_model(
                             current_model, full_prompt,
-                            [&sink, &completion_id, &created, &current_model, enable_thinking](
+                            [&sink, &utf8, &completion_id, &created, &current_model, enable_thinking](
                                 const std::string& token, int /*token_id*/, bool is_eos) -> bool {
 
                                 if (!sink.is_writable()) {
                                     return false;
                                 }
 
+                                std::string text = utf8.push(token);
+                                if (is_eos) {
+                                    text += utf8.finish();
+                                } else if (text.empty()) {
+                                    return true;  // Wait for the rest of the character
+                                }
+
                                 const std::string visible_token = enable_thinking
-                                    ? token : strip_empty_think_shell(token);
+                                    ? text : strip_empty_think_shell(text);
                                 json chunk = {
                                     {"id", completion_id},
                                     {"object", "chat.completion.chunk"},
@@ -2066,7 +2094,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                                     })}
                                 };
 
-                                std::string data = "data: " + chunk.dump() + "\n\n";
+                                std::string data = "data: " + dump_response(chunk) + "\n\n";
                                 sink.write(data.data(), data.size());
 
                                 return !is_eos;
@@ -2080,6 +2108,11 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         total_tokens_ += streamed_tokens;
                         record_model_metrics(current_model, streamed_tokens, latency_ms);
 
+                        json final_delta = json::object();
+                        const std::string leftover = utf8.finish();
+                        if (!leftover.empty()) {
+                            final_delta["content"] = leftover;
+                        }
                         json final_chunk = {
                             {"id", completion_id},
                             {"object", "chat.completion.chunk"},
@@ -2088,13 +2121,13 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             {"choices", json::array({
                                 {
                                     {"index", 0},
-                                    {"delta", json::object()},
+                                    {"delta", final_delta},
                                     {"finish_reason", "stop"}
                                 }
                             })}
                         };
 
-                        std::string final_data = "data: " + final_chunk.dump() + "\n\n";
+                        std::string final_data = "data: " + dump_response(final_chunk) + "\n\n";
                         sink.write(final_data.data(), final_data.size());
 
                         std::string done = "data: [DONE]\n\n";
@@ -2198,7 +2231,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 }}
             };
 
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
         }
 
     } catch (const json::exception&) {
@@ -2226,7 +2259,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             }}
         };
         res.status = 529;  // Anthropic overloaded status
-        res.set_content(error.dump(), MIMETYPE_JSON);
+        res.set_content(dump_response(error), MIMETYPE_JSON);
         return;
     }
     InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
@@ -2463,7 +2496,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }}
             };
             res.status = 400;
-            res.set_content(error.dump(), MIMETYPE_JSON);
+            res.set_content(dump_response(error), MIMETYPE_JSON);
             return;
         }
 
@@ -2482,14 +2515,14 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }}
             };
             res.status = 400;
-            res.set_content(error.dump(), MIMETYPE_JSON);
+            res.set_content(dump_response(error), MIMETYPE_JSON);
             return;
         }
         if (!manager_->is_loaded(current_model)) {
             json error = {{"type", "error"}, {"error", {{"type", "not_found_error"},
                 {"message", "Model not loaded: " + current_model}}}};
             res.status = 404;
-            res.set_content(error.dump(), MIMETYPE_JSON);
+            res.set_content(dump_response(error), MIMETYPE_JSON);
             return;
         }
 
@@ -2523,7 +2556,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             }}
                         }}
                     };
-                    std::string start_data = "event: message_start\ndata: " + message_start.dump() + "\n\n";
+                    std::string start_data = "event: message_start\ndata: " + dump_response(message_start) + "\n\n";
                     sink.write(start_data.data(), start_data.size());
 
                     // Send content_block_start
@@ -2535,15 +2568,28 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             {"text", ""}
                         }}
                     };
-                    std::string block_start_data = "event: content_block_start\ndata: " + block_start.dump() + "\n\n";
+                    std::string block_start_data = "event: content_block_start\ndata: " + dump_response(block_start) + "\n\n";
                     sink.write(block_start_data.data(), block_start_data.size());
 
                     // Generate with streaming callback
                     int output_tokens = 0;
+                    Utf8StreamBuffer utf8;
+                    const auto send_text = [&sink](const std::string& text) {
+                        json delta = {
+                            {"type", "content_block_delta"},
+                            {"index", 0},
+                            {"delta", {
+                                {"type", "text_delta"},
+                                {"text", text}
+                            }}
+                        };
+                        std::string delta_data = "event: content_block_delta\ndata: " + dump_response(delta) + "\n\n";
+                        sink.write(delta_data.data(), delta_data.size());
+                    };
                     auto stream_start = std::chrono::high_resolution_clock::now();
                     manager_->generate_streaming_for_model(
                         current_model, prompt,
-                        [&sink, &output_tokens](
+                        [&sink, &utf8, &send_text, &output_tokens](
                             const std::string& token, int /*token_id*/, bool is_eos) -> bool {
 
                             if (!sink.is_writable()) {
@@ -2552,18 +2598,11 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
                             output_tokens++;
 
-                            // Send content_block_delta
-                            json delta = {
-                                {"type", "content_block_delta"},
-                                {"index", 0},
-                                {"delta", {
-                                    {"type", "text_delta"},
-                                    {"text", token}
-                                }}
-                            };
-
-                            std::string delta_data = "event: content_block_delta\ndata: " + delta.dump() + "\n\n";
-                            sink.write(delta_data.data(), delta_data.size());
+                            // Send content_block_delta once a whole character is ready
+                            const std::string text = utf8.push(token);
+                            if (!text.empty()) {
+                                send_text(text);
+                            }
 
                             return !is_eos;  // Continue if not end of sequence
                         },
@@ -2576,12 +2615,17 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     total_tokens_ += output_tokens;
                     record_model_metrics(current_model, static_cast<uint64_t>(output_tokens), latency_ms);
 
+                    const std::string leftover = utf8.finish();
+                    if (!leftover.empty()) {
+                        send_text(leftover);
+                    }
+
                     // Send content_block_stop
                     json block_stop = {
                         {"type", "content_block_stop"},
                         {"index", 0}
                     };
-                    std::string block_stop_data = "event: content_block_stop\ndata: " + block_stop.dump() + "\n\n";
+                    std::string block_stop_data = "event: content_block_stop\ndata: " + dump_response(block_stop) + "\n\n";
                     sink.write(block_stop_data.data(), block_stop_data.size());
 
                     // Send message_delta with final usage
@@ -2595,12 +2639,12 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             {"output_tokens", output_tokens}
                         }}
                     };
-                    std::string delta_final = "event: message_delta\ndata: " + message_delta.dump() + "\n\n";
+                    std::string delta_final = "event: message_delta\ndata: " + dump_response(message_delta) + "\n\n";
                     sink.write(delta_final.data(), delta_final.size());
 
                     // Send message_stop
                     json message_stop = {{"type", "message_stop"}};
-                    std::string stop_data = "event: message_stop\ndata: " + message_stop.dump() + "\n\n";
+                    std::string stop_data = "event: message_stop\ndata: " + dump_response(message_stop) + "\n\n";
                     sink.write(stop_data.data(), stop_data.size());
 
                     sink.done();
@@ -2771,7 +2815,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }}
             };
 
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
 
             std::cout << "[Server] Anthropic Messages API: Generated " << output_tokens
                       << " tokens in " << generation_time << "s" << std::endl;
@@ -2786,7 +2830,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             }}
         };
         res.status = 400;
-        res.set_content(error.dump(), MIMETYPE_JSON);
+        res.set_content(dump_response(error), MIMETYPE_JSON);
     } catch (const std::exception& e) {
         std::cerr << "[SnapLLM Server] messages request failed: "
                   << e.what() << std::endl;
@@ -2798,7 +2842,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             }}
         };
         res.status = 500;
-        res.set_content(error.dump(), MIMETYPE_JSON);
+        res.set_content(dump_response(error), MIMETYPE_JSON);
     }
 }
 
@@ -3027,7 +3071,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             {"restart_required_fields", restart_required},
             {"config_path", config_.config_path}
         };
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body", "invalid_request_error", 400);
     } catch (const std::exception& e) {
@@ -3462,7 +3506,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 {"n_gpu_layers", requested_gpu_layers},
                 {"active", active}
             };
-            send_json(res, response.dump(), 201);
+            send_json(res, dump_response(response), 201);
             std::cout << "[Server] Model '" << name << "' loaded in " << load_time_ms << "ms" << std::endl;
         } else {
             if (detected_type == ModelType::MULTIMODAL_VL && !mmproj_path.empty()) {
@@ -3524,7 +3568,7 @@ void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Re
                 {"model", name},
                 {"switch_time_ms", switch_time_ms}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
             std::cout << "[Server] Switched to '" << name << "' in " << switch_time_ms << "ms" << std::endl;
         } else {
             send_error(res, "Model not found: " + name, "not_found", 404);
@@ -3591,7 +3635,7 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
                 {"model_type", model_type},
                 {"current_model", manager_->get_current_model()}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
         } else {
             send_error(res, "Model not found: " + name, "not_found", 404);
         }
@@ -3717,7 +3761,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             {"models", models}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
         std::cout << "[Server] Found " << models.size() << " models in " << path << std::endl;
 
     } catch (const json::exception&) {
@@ -3864,7 +3908,7 @@ void SnapLLMServer::handle_cache_stats(const httplib::Request&, httplib::Respons
         }}
     };
 
-    send_json(res, response.dump());
+    send_json(res, dump_response(response));
 }
 
 void SnapLLMServer::handle_cache_clear(const httplib::Request&, httplib::Response& res) {
@@ -3937,7 +3981,7 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
         {"models", models_array}
     };
 
-    send_json(res, response.dump());
+    send_json(res, dump_response(response));
 }
 
 // ============================================================================
@@ -4050,7 +4094,7 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
             {"tokens_per_second", tokens_per_second}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -4299,7 +4343,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             {"parallel_sequences", (std::min)(static_cast<int>(items.size()), 8)}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -4460,7 +4504,7 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
         };
 
         record_model_metrics(model, 0, generation_time * 1000.0);
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -4651,7 +4695,7 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
         record_model_metrics(multimodal_bridge->get_model_name(),
                              static_cast<uint64_t>(result.tokens_generated),
                              generation_time * 1000.0);
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -4683,7 +4727,7 @@ void SnapLLMServer::send_error(httplib::Response& res, const std::string& messag
         }}
     };
     res.status = status;
-    res.set_content(error.dump(), MIMETYPE_JSON);
+    res.set_content(dump_response(error), MIMETYPE_JSON);
 }
 
 void SnapLLMServer::send_internal_error(
@@ -4736,7 +4780,7 @@ void SnapLLMServer::handle_websocket_upgrade(const httplib::Request& req, httpli
             {"stream", true}
         }}
     };
-    send_json(res, response.dump(), 426);
+    send_json(res, dump_response(response), 426);
 }
 
 // ============================================================================
@@ -4852,7 +4896,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
             {"message", "Context ingested successfully. KV cache pre-computed for reuse."}
         };
 
-        send_json(res, response.dump(), 201);
+        send_json(res, dump_response(response), 201);
         std::cout << "[Server] Context '" << handle.id << "' ingested in " << ingest_time_ms << "ms" << std::endl;
 
     } catch (const json::exception&) {
@@ -4902,7 +4946,7 @@ void SnapLLMServer::handle_context_list(const httplib::Request& req, httplib::Re
             {"total_memory_mb", context_manager_->memory_usage() / (1024.0 * 1024.0)}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const std::exception& e) {
         send_internal_error(res, "request", e);
@@ -4949,7 +4993,7 @@ void SnapLLMServer::handle_context_get(const httplib::Request& req, httplib::Res
             }}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const std::exception& e) {
         send_internal_error(res, "request", e);
@@ -5049,7 +5093,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             {"speedup", result.cache_hit ? "indexed cache lookup" : "uncached"}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
         std::cout << "[Server] Query completed in " << total_time_ms << "ms"
                   << (result.cache_hit ? " (cache hit)" : "") << std::endl;
@@ -5082,7 +5126,7 @@ void SnapLLMServer::handle_context_delete(const httplib::Request& req, httplib::
                 {"message", "Context deleted: " + context_id},
                 {"remaining_contexts", context_manager_->count()}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
             std::cout << "[Server] Context '" << context_id << "' deleted" << std::endl;
         } else {
             send_error(res, "Failed to delete context: " + context_id, "delete_failed", 500);
@@ -5120,7 +5164,7 @@ void SnapLLMServer::handle_context_promote(const httplib::Request& req, httplib:
                 {"current_tier", status.tier},
                 {"memory_mb", status.memory_bytes / (1024.0 * 1024.0)}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
             std::cout << "[Server] Context '" << context_id << "' promoted to " << target_tier << " tier" << std::endl;
         } else {
             send_error(res, "Failed to promote context (invalid tier transition)", "promote_failed", 400);
@@ -5160,7 +5204,7 @@ void SnapLLMServer::handle_context_demote(const httplib::Request& req, httplib::
                 {"current_tier", status.tier},
                 {"is_loaded", context_manager_->is_loaded(handle)}
             };
-            send_json(res, response.dump());
+            send_json(res, dump_response(response));
             std::cout << "[Server] Context '" << context_id << "' demoted to " << target_tier << " tier" << std::endl;
         } else {
             send_error(res, "Failed to demote context (invalid tier transition)", "demote_failed", 400);
@@ -5213,7 +5257,7 @@ void SnapLLMServer::handle_context_stats(const httplib::Request& req, httplib::R
             }}
         };
 
-        send_json(res, response.dump());
+        send_json(res, dump_response(response));
 
     } catch (const std::exception& e) {
         send_internal_error(res, "request", e);

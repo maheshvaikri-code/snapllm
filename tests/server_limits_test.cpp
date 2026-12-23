@@ -1,5 +1,6 @@
 #include "snapllm/model_types.h"
 #include "snapllm/server_limits.h"
+#include "snapllm/utf8_stream.h"
 
 #include <chrono>
 #include <filesystem>
@@ -178,6 +179,38 @@ void test_bounded_regular_file(TestRunner& runner) {
                         temporary.path() / "missing.png", 100).has_value());
 }
 
+void test_utf8_stream_buffer(TestRunner& runner) {
+    const std::string replacement = "\xEF\xBF\xBD";
+    const std::string text = "Hi \xF0\x9F\x98\x80 caf\xC3\xA9 \xE4\xBD\xA0!";
+
+    // Any split of valid text must come back unchanged, in whole characters
+    for (std::size_t size = 1; size <= text.size(); ++size) {
+        snapllm::Utf8StreamBuffer buffer;
+        std::string output;
+        for (std::size_t pos = 0; pos < text.size(); pos += size) {
+            output += buffer.push(text.substr(pos, size));
+        }
+        EXPECT(runner, output == text);
+        EXPECT(runner, buffer.finish().empty());
+    }
+
+    snapllm::Utf8StreamBuffer split;
+    EXPECT(runner, split.push("a\xF0\x9F") == "a");
+    EXPECT(runner, split.push("\x98").empty());
+    EXPECT(runner, split.push("\x80""b") == "\xF0\x9F\x98\x80""b");
+
+    snapllm::Utf8StreamBuffer truncated;
+    EXPECT(runner, truncated.push("\xF0\x9F").empty());
+    EXPECT(runner, truncated.finish() == replacement);
+    EXPECT(runner, truncated.finish().empty());
+
+    snapllm::Utf8StreamBuffer invalid;
+    EXPECT(runner, invalid.push("\xF0\x9F""a") == replacement + "a");
+    EXPECT(runner, invalid.push("\xFF") == replacement);
+    EXPECT(runner, invalid.push("\xC0\x80") == replacement + replacement);
+    EXPECT(runner, invalid.push("\xED\xA0\x80") == replacement + replacement + replacement);
+}
+
 }  // namespace
 
 int main() {
@@ -187,5 +220,6 @@ int main() {
     test_last_role_index(runner);
     test_path_confinement(runner);
     test_bounded_regular_file(runner);
+    test_utf8_stream_buffer(runner);
     return runner.finish();
 }

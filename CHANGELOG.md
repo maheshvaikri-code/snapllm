@@ -15,6 +15,8 @@
 - Add real API key changes (`POST /api/v1/auth/key`), report a missing or wrong
   key as such instead of "Server offline", and store the key file owner-only.
 - Offer the automatic API key bootstrap only to requests using a loopback host.
+- Fix a server crash when a streamed reply contained an emoji or other
+  character split across tokens.
 - Stop Settings from saving half-typed values and old drafts.
 
 ## 1.17.46
