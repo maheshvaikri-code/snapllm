@@ -144,8 +144,14 @@ jobs:
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu -j 3
+      - name: Verify minimum macOS version
+        run: |
+          otool -l build_cpu/bin/snapllm | grep -A 4 LC_BUILD_VERSION
+          otool -l build_cpu/bin/snapllm | grep -qE '^ +minos 14\.0$'
       - name: C++ regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke Test
@@ -241,3 +247,22 @@ jobs:
           import snapllm_bindings
           print('bindings_ok')
           PY
+
+  docker-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - name: Build image
+        run: docker build -t snapllm:ci .
+      - name: Smoke Test
+        run: |
+          docker run -d --name snapllm --read-only --tmpfs /tmp --tmpfs /app/.config --cap-drop ALL \
+            -e SNAPLLM_API_KEY=ci-only-0123456789abcdef0123456789abcdef snapllm:ci
+          for _ in $(seq 1 30); do
+            docker exec snapllm wget -qO- http://127.0.0.1:6930/health && exit 0
+            sleep 1
+          done
+          docker logs snapllm
+          exit 1
