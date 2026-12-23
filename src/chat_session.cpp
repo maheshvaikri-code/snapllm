@@ -349,7 +349,7 @@ bool run_chat(ChatSession& session, const std::vector<int32_t>& prompt,
     const llama_vocab* vocab = llama_model_get_vocab(llama_get_model(session.context));
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_penalties(
-        options.max_tokens, options.repeat_penalty, 0.0f, 0.0f));
+        llama_vocab_n_tokens(vocab), options.max_tokens, options.repeat_penalty, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(options.top_k));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(options.top_p, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_min_p(0.05f, 1));

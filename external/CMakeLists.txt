@@ -76,6 +76,8 @@ if(SNAPLLM_ENABLE_MULTIMODAL)
 
         # Use llama.cpp's built-in mtmd library instead of building separately
         # This ensures ABI compatibility with the rest of llama.cpp
+        # Video input would run external ffmpeg programs; SnapLLM does not use it.
+        set(MTMD_VIDEO OFF CACHE BOOL "Disable mtmd video input" FORCE)
         add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/tools/mtmd mtmd_build)
 
         set(SNAPLLM_HAS_MULTIMODAL ON CACHE INTERNAL "Multimodal support available")

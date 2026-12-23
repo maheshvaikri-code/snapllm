@@ -603,27 +603,6 @@ private:
     );
 
     /**
-     * @brief Load model with llama.cpp structure but wire tensors to vPID
-     *
-     * This is the custom loader that:
-     * 1. Loads GGUF with llama.cpp (gets model structure)
-     * 2. Replaces tensor data pointers with vPID pointers
-     * 3. Enables fast reload without re-dequantization
-     *
-     * @param model_name Model name
-     * @param gguf_path Path to GGUF file
-     * @param model_info Metadata with vPID offsets
-     * @param cache DequantCache instance containing the tensors
-     * @return true if successful
-     */
-    bool load_model_with_vpid_tensors(
-        const std::string& model_name,
-        const std::string& gguf_path,
-        const ModelInfo* model_info,
-        std::shared_ptr<DequantCache> cache
-    );
-
-    /**
      * @brief Get or create DequantCache for a specific model
      *
      * Creates workspace at: D:\SnapLLM_Workspace\<model_name>\<quant_type>\workspace.bin

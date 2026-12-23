@@ -975,13 +975,13 @@ __STATIC_INLINE__ struct ggml_tensor* ggml_ext_linear(struct ggml_context* ctx,
         x           = ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1] * x->ne[2] * x->ne[3]);
         x           = ggml_mul_mat(ctx, w, x);
         if (force_prec_f32) {
-            ggml_mul_mat_set_prec(x, GGML_PREC_F32);
+            ggml_prec_set_acc(x, GGML_PREC_F32);
         }
         x = ggml_reshape_4d(ctx, x, x->ne[0], x->ne[1] / ne2 / ne3, ne2, ne3);
     } else {
         x = ggml_mul_mat(ctx, w, x);
         if (force_prec_f32) {
-            ggml_mul_mat_set_prec(x, GGML_PREC_F32);
+            ggml_prec_set_acc(x, GGML_PREC_F32);
         }
     }
     if (scale != 1.f) {
@@ -1161,6 +1161,15 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_cast_f32(ggml_context* ctx, ggml_tensor*
     return out;
 }
 
+// SnapLLM: replaces ggml_diag_mask_inf, which newer ggml no longer has.
+// Hides every later token by adding -INF above the diagonal.
+__STATIC_INLINE__ struct ggml_tensor* ggml_ext_causal_mask(struct ggml_context* ctx,
+                                                           struct ggml_tensor* kq) {
+    auto mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kq->ne[0], kq->ne[1]);
+    mask      = ggml_tri(ctx, ggml_fill(ctx, mask, -INFINITY), GGML_TRI_TYPE_UPPER);
+    return ggml_add_inplace(ctx, kq, mask);
+}
+
 // q: [N * n_head, n_token, d_head]
 // k: [N * n_head, n_k, d_head]
 // v: [N * n_head, d_head, n_k]
@@ -1177,7 +1186,7 @@ __STATIC_INLINE__ struct ggml_tensor* ggml_ext_attention(struct ggml_context* ct
     struct ggml_tensor* kq = ggml_mul_mat(ctx, k, q);  // [N * n_head, n_token, n_k]
     kq                     = ggml_scale_inplace(ctx, kq, 1.0f / sqrt(d_head));
     if (mask) {
-        kq = ggml_diag_mask_inf_inplace(ctx, kq, 0);
+        kq = ggml_ext_causal_mask(ctx, kq);
     }
     kq                      = ggml_soft_max_inplace(ctx, kq);
     struct ggml_tensor* kqv = ggml_mul_mat(ctx, v, kq);  // [N * n_head, n_token, d_head]
@@ -1268,18 +1277,11 @@ __STATIC_INLINE__ struct ggml_tensor* ggml_ext_attention_ext(struct ggml_context
         }
 
         if (mask_in != nullptr) {
-            int mask_pad = 0;
-            if (mask_in->ne[1] % GGML_KQ_MASK_PAD != 0) {
-                mask_pad = GGML_PAD(L_q, GGML_KQ_MASK_PAD) - mask_in->ne[1];
-            }
-            if (mask_pad > 0) {
-                mask_in = ggml_pad(ctx, mask_in, 0, mask_pad, 0, 0);
-            }
             mask_in = ggml_cast(ctx, mask_in, GGML_TYPE_F16);
         }
 
         auto out = ggml_flash_attn_ext(ctx, q_in, k_in, v_in, mask_in, scale / kv_scale, 0, 0);
-        ggml_flash_attn_ext_set_prec(out, GGML_PREC_F32);
+        ggml_prec_set_acc(out, GGML_PREC_F32);
         if (kv_scale != 1.0f) {
             out = ggml_scale(ctx, out, 1.0f / kv_scale);
         }
@@ -1321,7 +1323,7 @@ __STATIC_INLINE__ struct ggml_tensor* ggml_ext_attention_ext(struct ggml_context
             kq = ggml_add_inplace(ctx, kq, mask);
         }
         if (diag_mask_inf) {
-            kq = ggml_diag_mask_inf_inplace(ctx, kq, 0);
+            kq = ggml_ext_causal_mask(ctx, kq);
         }
         kq = ggml_soft_max_inplace(ctx, kq);
 

@@ -119,7 +119,6 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     mtmd_context_params mtmd_params = mtmd_context_params_default();
     mtmd_params.use_gpu = config.use_gpu;
     mtmd_params.n_threads = config.n_threads;
-    mtmd_params.verbosity = GGML_LOG_LEVEL_INFO;
 
     std::cout << "[MultimodalBridge] Initializing mtmd context..." << std::endl;
 
@@ -317,8 +316,9 @@ MultimodalResult MultimodalBridge::generate(
 
     std::cout << "[MultimodalBridge] Tokenizing prompt ("
               << formatted_prompt.size() << " bytes)" << std::endl;
-    mtmd_input_text input_text;
+    mtmd_input_text input_text{};
     input_text.text = formatted_prompt.c_str();
+    input_text.text_len = formatted_prompt.size();
     input_text.add_special = true;
     input_text.parse_special = true;
 
@@ -414,6 +414,7 @@ MultimodalResult MultimodalBridge::generate(
     sparams.no_perf = false;
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
+        llama_vocab_n_tokens(vocab),
         max_tokens,
         sampling.repeat_penalty,
         0.0f,
