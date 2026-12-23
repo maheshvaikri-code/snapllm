@@ -58,7 +58,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { listLLMModels, sendChatMessage, StreamingClient, StreamToken } from '../lib/api';
-import { resolveLoadedModelId } from '../lib/modelRouting';
+import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { filterChainOfThought, extractChainOfThought, hasChainOfThought } from '../utils/chainOfThought';
 import { useModelStore, useChatStore, useAppStore } from '../store';
 import { Button, IconButton, Badge, Avatar, Card, Tooltip, Toggle, Slider, Textarea } from '../components/ui';
@@ -329,7 +329,7 @@ export default function Chat() {
     refetchInterval: 5000,
   });
 
-  const loadedModels = modelsResponse?.models?.filter((m: any) => m.status === 'loaded') || [];
+  const loadedModels = loadedTextModels(modelsResponse?.models);
   // Snapshot the server-authoritative loaded ids. A conversation can outlive a
   // model unload/switch performed in another tab, so never route a request with
   // an id that is absent from the latest snapshot.
@@ -339,6 +339,8 @@ export default function Chat() {
   // tab remains open. Never send a stale model id: the server correctly
   // rejects explicit routes for models that are no longer loaded (422).
   useEffect(() => {
+    // No answer yet is not "nothing loaded": keep the restored selection.
+    if (!modelsResponse) return;
     const loadedIds = new Set(loadedModels.map((model: any) => model.id));
     if (loadedIds.size === 0) {
       if (selectedModel) setSelectedModel('');
@@ -352,7 +354,7 @@ export default function Chat() {
       setSelectedModel(nextModel);
       setActiveModel(nextModel);
     }
-  }, [loadedModels, selectedModel, activeModelId, setActiveModel]);
+  }, [modelsResponse, loadedModels, selectedModel, activeModelId, setActiveModel]);
 
   // Chat mutation
   const chatMutation = useMutation({
@@ -702,15 +704,15 @@ export default function Chat() {
           use_context_cache: settings.use_context_cache,
         },
         (token: StreamToken) => {
-          // Update text (both state and ref for reliable access)
-          setStreamingText(prev => {
-            const newText = prev + token.token;
-            streamingTextRef.current = newText;  // Keep ref in sync
-            // Keep reasoning out of the live transcript when filtering is enabled.
-            // The raw buffer remains intact so the final response can still retain
-            // reasoning metadata when the user explicitly enables it.
-            return filterCoT ? filterChainOfThought(newText) : newText;
-          });
+          // Append to the ref here, not inside a state updater: React may defer
+          // updaters until after onComplete, which would then see no text and
+          // drop a reply that arrived in one burst.
+          streamingTextRef.current += token.token;
+          const rawText = streamingTextRef.current;
+          // Keep reasoning out of the live transcript when filtering is enabled.
+          // The raw buffer remains intact so the final response can still retain
+          // reasoning metadata when the user explicitly enables it.
+          setStreamingText(filterCoT ? filterChainOfThought(rawText) : rawText);
 
           // Update metrics (both state and ref)
           streamingMetricsRef.current.tokenCount++;

@@ -737,8 +737,8 @@ export default function Metrics() {
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <Badge variant={model.device === 'CUDA' ? 'brand' : 'default'} size="sm">
-                        {model.device === 'CUDA' && <Zap className="w-3 h-3" />}
+                      <Badge variant={model.device === 'gpu' ? 'brand' : 'default'} size="sm">
+                        {model.device === 'gpu' && <Zap className="w-3 h-3" />}
                         {model.device}
                       </Badge>
                     </td>

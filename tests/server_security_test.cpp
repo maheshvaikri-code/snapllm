@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <system_error>
@@ -133,6 +134,34 @@ void test_browser_origins(TestRunner& runner) {
                        "http://trusted.example/path", malformed_allowlist));
 }
 
+void test_api_key_file(TestRunner& runner) {
+    using namespace snapllm::security;
+    namespace fs = std::filesystem;
+    const auto directory = fs::temp_directory_path() / ("snapllm-key-" + generate_api_key());
+    const auto path = directory / "nested" / "api_key";
+
+    const std::string first = generate_api_key();
+    const std::string second = generate_api_key();
+    EXPECT(runner, meets_api_key_policy(first));
+    EXPECT(runner, first != second);
+    EXPECT(runner, write_api_key_file(path, first));
+    EXPECT(runner, write_api_key_file(path, second));
+    EXPECT(runner, !write_api_key_file(path, "short"));
+
+    std::string stored;
+    std::getline(std::ifstream(path), stored);
+    EXPECT(runner, stored == second);
+#ifndef _WIN32
+    EXPECT(runner, (fs::status(path).permissions() & fs::perms::all) ==
+                       (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+    // No temporary file may be left behind.
+    EXPECT(runner, std::distance(fs::directory_iterator(path.parent_path()),
+                                 fs::directory_iterator()) == 1);
+    std::error_code ignored;
+    fs::remove_all(directory, ignored);
+}
+
 void test_api_keys(TestRunner& runner) {
     using snapllm::security::bearer_api_key_matches;
     using snapllm::security::constant_time_equal;
@@ -225,6 +254,7 @@ int main() {
     test_loopback_hosts(runner);
     test_browser_origins(runner);
     test_api_keys(runner);
+    test_api_key_file(runner);
     test_path_containment(runner);
     return runner.finish();
 }

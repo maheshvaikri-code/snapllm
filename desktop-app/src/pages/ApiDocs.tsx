@@ -53,7 +53,7 @@ export default function ApiDocs() {
       requestBody: JSON.stringify({
         model_id: 'my-model',
         file_path: 'D:\\Models\\model.gguf',
-        strategy: 'balanced',
+        strategy: 'auto',
       }, null, 2),
       responseBody: JSON.stringify({
         status: 'success',
@@ -67,7 +67,7 @@ export default function ApiDocs() {
   -d '{
     "model_id": "my-model",
     "file_path": "D:\\\\Models\\\\model.gguf",
-    "strategy": "balanced"
+    "strategy": "auto"
   }'`,
     },
     {

@@ -63,6 +63,7 @@ import {
   ScanEye,
   Type,
 } from 'lucide-react';
+import { resolveLoadedModelId } from '../lib/modelRouting';
 import { listModels, generateVision } from '../lib/api';
 import { useModelStore } from '../store';
 import { Button, IconButton, Badge, Card, Progress, Modal } from '../components/ui';
@@ -169,7 +170,7 @@ export default function Vision() {
   // State
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string>('');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [chosenModel, setChosenModel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [messages, setMessages] = useState<VisionMessage[]>([]);
   const [analysisHistory, setAnalysisHistory] = useState<AnalysisResult[]>(() => {
@@ -245,6 +246,11 @@ export default function Vision() {
   const visionModels = modelsResponse?.models?.filter(
     (m: any) => m.status === 'loaded' && isVisionCapable(m)
   ) || [];
+  // Only models loaded with a projector can answer image requests.
+  const selectedModel = resolveLoadedModelId(
+    chosenModel,
+    visionModels.filter((m: any) => m.type === 'vision'),
+  );
 
   // Calculate statistics
   const stats = useMemo((): VisionStats => {
@@ -532,12 +538,12 @@ export default function Vision() {
           <div className="relative">
             <select
               value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              onChange={(e) => setChosenModel(e.target.value)}
               className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
             >
               <option value="">Select model...</option>
               {visionModels.map((model: any) => (
-                <option key={model.id} value={model.id}>
+                <option key={model.id} value={model.id} disabled={model.type !== 'vision'}>
                   {model.name} {model.type === 'vision' ? '✓' : '(needs mmproj)'}
                 </option>
               ))}
@@ -547,7 +553,7 @@ export default function Vision() {
           </div>
 
           {/* Warning for models needing mmproj */}
-          {selectedModel && visionModels.find((m: any) => m.id === selectedModel)?.type !== 'vision' && (
+          {!selectedModel && visionModels.some((m: any) => m.type !== 'vision') && (
             <div className="px-3 py-1.5 rounded-lg bg-warning-100 dark:bg-warning-900/30 text-warning-700 dark:text-warning-300 text-xs">
               Reload with mmproj for vision
             </div>

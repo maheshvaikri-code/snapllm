@@ -41,7 +41,7 @@
     "react-hot-toast": "^2.4.1",
     "react-markdown": "^9.0.1",
     "react-resizable-panels": "^1.0.7",
-    "react-router-dom": "7.18.2",
+    "react-router-dom": "7.18.8",
     "react-syntax-highlighter": "^16.1.1",
     "reactflow": "^11.10.1",
     "recharts": "^2.10.3",
@@ -61,7 +61,7 @@
     "@types/react-syntax-highlighter": "^15.5.11",
     "@types/uuid": "^9.0.7",
     "@vitejs/plugin-react": "^6.0.4",
-    "@vitest/ui": "^4.1.10",
+    "@vitest/ui": "^4.1.12",
     "autoprefixer": "^10.4.16",
     "esbuild": "^0.28.1",
     "eslint": "^10.7.0",
@@ -71,10 +71,13 @@
     "typescript": "^5.3.3",
     "typescript-eslint": "^8.65.0",
     "vite": "^8.1.5",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12"
   },
   "overrides": {
-    "brace-expansion": "5.0.9"
+    "brace-expansion": "5.1.6",
+    "@tailwindcss/typography": {
+      "postcss-selector-parser": "6.1.6"
+    }
   }
 }
 

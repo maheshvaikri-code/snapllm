@@ -34,11 +34,22 @@ struct MultimodalBridge::Impl {
     std::string image_marker;
     std::mutex mutex;
 
+    // Guarded separately from `mutex`, which is held for a whole generation,
+    // so listing models never blocks behind inference.
+    std::mutex identity_mutex;
+    std::string model_name;
+    bool on_gpu = false;
+
     ~Impl() {
         unload();
     }
 
     void unload() {
+        {
+            std::lock_guard<std::mutex> identity_lock(identity_mutex);
+            model_name.clear();
+            on_gpu = false;
+        }
         if (mtmd_ctx) {
             mtmd_free(mtmd_ctx);
             mtmd_ctx = nullptr;
@@ -94,7 +105,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     ctx_params.n_threads = config.n_threads;
     ctx_params.n_threads_batch = config.n_threads;
 
-    impl_->ctx = llama_init_from_model(impl_->model, ctx_params);
+    impl_->ctx = init_context_with_precision(
+        impl_->model, ctx_params, config.cache_precision);
     if (!impl_->ctx) {
         std::cerr << "[MultimodalBridge] Failed to create llama context" << std::endl;
         impl_->unload();
@@ -139,6 +151,14 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     std::cout << "[MultimodalBridge] Audio support: " << (impl_->has_audio ? "yes" : "no") << std::endl;
     std::cout << "[MultimodalBridge] Image marker: " << impl_->image_marker << std::endl;
 
+    const std::string registered_name =
+        config.model_name.empty() ? get_model_info() : config.model_name;
+    {
+        std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
+        impl_->model_name = registered_name;
+        impl_->on_gpu = config.n_gpu_layers != 0 && llama_supports_gpu_offload();
+    }
+
     return true;
 }
 
@@ -169,6 +189,16 @@ std::string MultimodalBridge::get_model_info() const {
     char buf[256];
     llama_model_desc(impl_->model, buf, sizeof(buf));
     return buf;
+}
+
+std::string MultimodalBridge::get_model_name() const {
+    std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
+    return impl_->model_name;
+}
+
+bool MultimodalBridge::uses_gpu() const {
+    std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
+    return impl_->on_gpu;
 }
 
 ImageInput MultimodalBridge::load_image(const std::string& path) {

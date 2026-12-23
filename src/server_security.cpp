@@ -3,8 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <fstream>
 #include <limits>
+#include <random>
 #include <system_error>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace snapllm::security {
 namespace {
@@ -363,6 +370,47 @@ bool meets_api_key_policy(std::string_view api_key) noexcept {
         return false;
     }
     return std::all_of(api_key.begin(), api_key.end(), is_visible_ascii);
+}
+
+std::string generate_api_key() {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::random_device random;
+    std::uniform_int_distribution<unsigned int> nibble(0, 15);
+    std::string key(64, '0');
+    for (char& digit : key) digit = hex[nibble(random)];
+    return key;
+}
+
+bool write_api_key_file(const std::filesystem::path& path, std::string_view api_key) {
+    if (path.empty() || !meets_api_key_policy(api_key)) return false;
+    std::error_code error;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), error);
+    }
+    std::filesystem::path temporary = path;
+    temporary += ".tmp." + std::to_string(std::random_device{}());
+    const std::string contents = std::string(api_key) + "\n";
+#ifdef _WIN32
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    output << contents;
+    output.close();
+    bool written = !output.fail();
+#else
+    // Create the file private from the start instead of restricting it later.
+    const int file = ::open(
+        temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (file < 0) return false;
+    bool written = ::write(file, contents.data(), contents.size()) ==
+                   static_cast<ssize_t>(contents.size());
+    written = ::fsync(file) == 0 && written;
+    written = ::close(file) == 0 && written;
+#endif
+    if (written) {
+        std::filesystem::rename(temporary, path, error);
+        written = !error;
+    }
+    if (!written) std::filesystem::remove(temporary, error);
+    return written;
 }
 
 bool is_valid_network_guard(std::string_view guard) noexcept {

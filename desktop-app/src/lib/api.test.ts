@@ -2,6 +2,8 @@ import type { AxiosAdapter, AxiosRequestConfig, AxiosResponse, InternalAxiosRequ
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   api,
+  detectModelType,
+  isProjectorFile,
   StreamingClient,
   listModels,
   promoteContext,
@@ -15,8 +17,13 @@ import {
   scanModelsFolder,
   setRuntimeApiKey,
   updateConfig,
+  getConfig,
+  getRuntimeApiKey,
+  isAuthenticationError,
+  updateServerApiKey,
+  waitForServerRestart,
 } from './api';
-import { resolveLoadedModelId } from './modelRouting';
+import { loadedTextModels, resolveLoadedModelId } from './modelRouting';
 import { DAEMON_HEALTH_POLL_INTERVAL_MS, getServerConnectionState } from '../hooks/useApi';
 
 const originalAdapter = api.defaults.adapter;
@@ -65,6 +72,29 @@ describe('desktop API contracts', () => {
     expect(resolveLoadedModelId('stale', [{ id: 'one' }, { id: 'two' }])).toBe('');
     expect(resolveLoadedModelId('resident', [{ id: 'resident' }])).toBe('resident');
   });
+
+  it('offers only loaded text models to text endpoints', () => {
+    const models = [
+      { id: 'chat', type: 'llm', status: 'loaded' },
+      { id: 'legacy', status: 'loaded' },
+      { id: 'pending', type: 'llm', status: 'loading' },
+      { id: 'sdxl', type: 'diffusion', status: 'loaded' },
+      { id: 'gemma-vision', type: 'vision', status: 'loaded' },
+    ];
+    expect(loadedTextModels(models).map((model) => model.id)).toEqual(['chat', 'legacy']);
+    expect(loadedTextModels(undefined)).toEqual([]);
+  });
+
+  it('classifies models by file name and ignores parent folders', () => {
+    expect(detectModelType('/srv/stable-diffusion/llama-3-8b.gguf')).toBe('llm');
+    expect(detectModelType('D:\\flux\\mistral-7b.gguf')).toBe('llm');
+    expect(detectModelType('/models/flux1-dev.gguf')).toBe('diffusion');
+    expect(detectModelType('/models/Qwen2.5-VL-7B.gguf')).toBe('vision');
+    expect(detectModelType('/models/wan2.2-t2v.gguf')).toBe('video');
+    expect(isProjectorFile('/models/mmproj-gemma-3.gguf')).toBe(true);
+    expect(isProjectorFile('/mmproj/gemma-3.gguf')).toBe(false);
+  });
+
   const validApiKey = 'k'.repeat(32);
 
   it('enforces the server API key policy before storing a key', () => {
@@ -97,6 +127,10 @@ describe('desktop API contracts', () => {
     expect(resolveApiBaseUrl(undefined, {
       origin: 'tauri://localhost',
       protocol: 'tauri:',
+    })).toBe('http://localhost:6930');
+    expect(resolveApiBaseUrl(undefined, {
+      origin: 'http://tauri.localhost',
+      protocol: 'http:',
     })).toBe('http://localhost:6930');
     expect(resolveApiBaseUrl('https://api.example', {
       origin: 'http://ignored.example',
@@ -297,6 +331,41 @@ describe('desktop API contracts', () => {
     });
 
     await expect(getContext('ctx-1')).resolves.toEqual(expected);
+  });
+
+  it('reports a missing API key instead of pretending the server is offline', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+    api.defaults.adapter = async (config) => {
+      const { AxiosError } = await import('axios');
+      throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, null, {
+        data: {}, status: 401, statusText: 'Unauthorized', headers: {}, config,
+      });
+    };
+    const error = await getConfig().catch((reason) => reason);
+    expect(isAuthenticationError(error)).toBe(true);
+  });
+
+  it('switches to the new key as soon as the server accepts it', async () => {
+    const next = 'n'.repeat(32);
+    setRuntimeApiKey('o'.repeat(32));
+    let sent: InternalAxiosRequestConfig | undefined;
+    api.defaults.adapter = async (config) => {
+      sent = config;
+      return { data: { api_key: next }, status: 200, statusText: 'OK', headers: {}, config };
+    };
+    await updateServerApiKey();
+    expect(sent?.headers.get('Authorization')).toBe(`Bearer ${'o'.repeat(32)}`);
+    expect(getRuntimeApiKey()).toBe(next);
+  });
+
+  it('waits through the outage until a new server instance answers', async () => {
+    const replies = ['old', null, 'new'];
+    api.defaults.adapter = async (config) => {
+      const instance = replies.shift();
+      if (!instance) throw new Error('connection refused');
+      return { data: { instance_id: instance }, status: 200, statusText: 'OK', headers: {}, config };
+    };
+    await expect(waitForServerRestart('old', { intervalMs: 1 })).resolves.toMatchObject({ instance_id: 'new' });
   });
 
   it('preserves the workspace_root field in the settings schema', async () => {

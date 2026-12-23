@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildConfigUpdatePayload, SettingsFormState } from './Settings';
+import { buildConfigUpdatePayload, mapConfigToForm, SettingsFormState } from './Settings';
 
 const form: SettingsFormState = {
   host: '127.0.0.1',
@@ -14,6 +14,7 @@ const form: SettingsFormState = {
   default_ram_budget_mb: '16384',
   default_strategy: 'balanced',
   enable_gpu: true,
+  cache_precision: 'fp4',
 };
 
 describe('settings persistence contract', () => {
@@ -21,5 +22,24 @@ describe('settings persistence contract', () => {
     const payload = buildConfigUpdatePayload(form);
     expect(payload.workspace?.default_models_path).toBe('D:/Models');
     expect(payload.server?.max_active_inferences).toBe(2);
+    expect(payload.runtime?.cache_precision).toBe('fp4');
+  });
+
+  it('does not send settings fixed by the server command line', () => {
+    const payload = buildConfigUpdatePayload(form, ['host', 'port', 'workspace_root']);
+    expect(payload.server).not.toHaveProperty('host');
+    expect(payload.server).not.toHaveProperty('port');
+    expect(payload.server?.timeout_seconds).toBe(600);
+    expect(payload.workspace).toEqual({ default_models_path: 'D:/Models' });
+  });
+
+  it('edits saved values while the running server still uses the old ones', () => {
+    const live = { host: '127.0.0.1', port: 6930, workspace_root: '/old', timeout_seconds: 600 };
+    const mapped = mapConfigToForm({
+      ...live, status: 'success', saved: { ...live, workspace_root: '/new', timeout_seconds: 900 },
+    });
+    expect(mapped.workspace_root).toBe('/new');
+    expect(mapped.timeout_seconds).toBe('900');
+    expect(mapped.cache_precision).toBe('fp8');
   });
 });

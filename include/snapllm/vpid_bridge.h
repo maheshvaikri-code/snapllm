@@ -11,6 +11,7 @@
 #pragma once
 
 #include "vpid_workspace.h"
+#include "cache_precision.h"
 #include "dequant_cache.h"
 #include "vpid_hot_cache.h"
 #include "validation.h"
@@ -259,6 +260,14 @@ public:
      */
     void set_max_concurrent_inferences(int max_concurrent);
 
+    /** Set the KV cache precision used by contexts created from now on. */
+    void set_cache_precision(CachePrecision precision) noexcept {
+        cache_precision_.store(precision, std::memory_order_relaxed);
+    }
+    CachePrecision cache_precision() const noexcept {
+        return cache_precision_.load(std::memory_order_relaxed);
+    }
+
     /**
      * @brief Configure validation settings
      * @param config Validation configuration
@@ -471,11 +480,13 @@ private:
     std::pair<llama_context*, std::shared_ptr<void>> create_leased_inference_context(
         const std::string& model_name,
         int n_ctx = 2048,
-        int n_batch = 512);
+        int n_batch = 512,
+        std::optional<CachePrecision> precision = std::nullopt);
     llama_context* create_inference_context(
         const std::string& model_name,
         int n_ctx = 2048,
-        int n_batch = 512);
+        int n_batch = 512,
+        std::optional<CachePrecision> precision = std::nullopt);
     const float* get_tensor_data(
         const std::string& model_name,
         const std::string& tensor_name);
@@ -499,6 +510,7 @@ private:
     // GPU memory management - Smart VRAM budgeting
     std::unordered_map<std::string, size_t> model_vram_usage_;  // model_name -> VRAM in MB
     size_t total_vram_used_ = 0;  // Current total VRAM usage in MB
+    std::atomic<CachePrecision> cache_precision_{CachePrecision::FP8};
     size_t configured_vram_budget_mb_ = 0;  // 0 means capacity is unknown; do not evict speculatively
 
     inline static std::atomic<bool> reload_failure_for_test_{false};
@@ -580,19 +592,17 @@ private:
      * @brief Get or create DequantCache for a specific model
      *
      * Creates workspace at: D:\SnapLLM_Workspace\<model_name>\<quant_type>\workspace.bin
-     * Workspace size is calculated dynamically based on GGUF file size × 2 (overhead factor)
+     * The file is a small reservation unless index.json lists stored tensors.
      *
      * @param cache_key Cache lookup key
      * @param workspace_model_name Model name (e.g., "medicine-llm")
      * @param quant_type Quantization type (e.g., "Q8_0")
-     * @param gguf_path Path to GGUF file for dynamic size calculation
      * @return Shared pointer to DequantCache, or nullptr on failure
      */
     std::shared_ptr<DequantCache> get_or_create_cache(
         const std::string& cache_key,
         const std::string& workspace_model_name,
-        const std::string& quant_type,
-        const std::string& gguf_path
+        const std::string& quant_type
     );
 };
 

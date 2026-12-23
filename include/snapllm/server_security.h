@@ -17,6 +17,15 @@ namespace snapllm::security {
 constexpr std::size_t kMinimumApiKeyBytes = 32;
 constexpr std::size_t kMaximumApiKeyBytes = 4096;
 
+/** Generate a 64-character random hexadecimal API key. */
+std::string generate_api_key();
+
+/**
+ * Atomically replace the API key file, readable by the owner only.
+ * Returns false when the key could not be stored completely.
+ */
+bool write_api_key_file(const std::filesystem::path& path, std::string_view api_key);
+
 /**
  * Return true only for canonical ASCII loopback host spellings.
  *

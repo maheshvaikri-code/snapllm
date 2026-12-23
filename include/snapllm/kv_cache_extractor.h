@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "cache_precision.h"
 #include "kv_cache.h"
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@
 #include <functional>
 #include <unordered_map>
 #include <mutex>
+#include <optional>
 
 // Forward declarations for llama.cpp types
 struct llama_model;
@@ -264,7 +266,9 @@ private:
     std::unordered_map<std::string, std::shared_ptr<void>> cached_context_leases_;
 
     // Internal helpers
-    llama_context* get_context(const std::string& model_name);
+    llama_context* get_context(
+        const std::string& model_name,
+        std::optional<CachePrecision> precision = std::nullopt);
     llama_model* get_model(const std::string& model_name);
 
     // Run prefill in batches

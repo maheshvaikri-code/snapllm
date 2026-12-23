@@ -23,6 +23,7 @@ import {
   Play,
   BarChart3,
 } from 'lucide-react';
+import { loadedTextModels } from '../lib/modelRouting';
 import { listModels, switchModel, getHealth, getMetrics, handleApiError } from '../lib/api';
 import { useModelStore } from '../store';
 import { Button, IconButton, Badge, Card, Progress } from '../components/ui';
@@ -59,9 +60,7 @@ export default function QuickSwitch() {
     : healthData?.status === 'ok' ? '100.0' : '0.0';
 
   // Only show LLM models - diffusion/vision models can't be switched via vPID
-  const loadedModels = modelsResponse?.models?.filter((m: any) =>
-    m.status === 'loaded' && (m.type === 'llm' || !m.type)
-  ) || [];
+  const loadedModels = loadedTextModels(modelsResponse?.models);
   const activeModel = loadedModels.find((m: any) => m.id === activeModelId);
 
   const handleSwitch = async (modelId: string) => {

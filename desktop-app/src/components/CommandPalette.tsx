@@ -29,6 +29,8 @@ import {
   Cpu,
 } from 'lucide-react';
 import { useAppStore, useModelStore, useChatStore } from '../store';
+import { useActivateModel } from '../hooks/useActivateModel';
+import { handleApiError } from '../lib/api';
 import { Kbd } from './ui';
 
 interface CommandItem {
@@ -50,7 +52,8 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose }) => {
   const navigate = useNavigate();
   const { setTheme } = useAppStore();
-  const { models, activeModelId, setActiveModel } = useModelStore();
+  const { models, activeModelId } = useModelStore();
+  const activateModel = useActivateModel();
   const { createNewConversation } = useChatStore();
 
   const [query, setQuery] = useState('');
@@ -83,13 +86,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     ...models.filter(m => m.status === 'ready').map(model => ({
       id: `model-${model.id}`,
       title: `Switch to ${model.name}`,
-      description: `${model.type.toUpperCase()} • ${model.quantization}`,
+      description: [model.type.toUpperCase(), model.quantization].filter(Boolean).join(' • '),
       icon: Cpu,
       category: 'Models',
       keywords: [model.name, model.type, model.quantization || '', ...model.tags],
-      action: () => { setActiveModel(model.id); onClose(); },
+      action: () => {
+        activateModel(model).catch((error) => {
+          console.error('[CommandPalette] Failed to switch model:', handleApiError(error));
+        });
+        onClose();
+      },
     })),
-  ], [navigate, onClose, models, activeModelId, createNewConversation, setTheme]);
+  ], [navigate, onClose, models, activeModelId, createNewConversation, setTheme, activateModel]);
 
   // Filter commands based on query
   const filteredCommands = useMemo(() => {

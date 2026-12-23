@@ -1,3 +1,4 @@
+#include "snapllm/model_types.h"
 #include "snapllm/server_limits.h"
 
 #include <chrono>
@@ -102,6 +103,13 @@ void test_image_boundaries(TestRunner& runner) {
     EXPECT(runner, !is_valid_diffusion_request(4096, 4096, -1));
 
     EXPECT(runner, !is_valid_vision_image_count(0));
+    // Type detection looks at the file name, never at parent folders.
+    using snapllm::ModelType;
+    using snapllm::detect_model_type;
+    EXPECT(runner, detect_model_type("/srv/stable-diffusion/llama-3-8b.Q4_K_M.gguf") == ModelType::TEXT_LLM);
+    EXPECT(runner, detect_model_type("D:\\flux\\mistral-7b.gguf") == ModelType::TEXT_LLM);
+    EXPECT(runner, detect_model_type("/models/flux1-dev.gguf") == ModelType::IMAGE_DIFFUSION);
+    EXPECT(runner, detect_model_type("/models/Qwen2.5-VL-7B.gguf") == ModelType::MULTIMODAL_VL);
     EXPECT(runner, is_valid_vision_image_count(kMaximumVisionImages));
     EXPECT(runner, !is_valid_vision_image_count(kMaximumVisionImages + 1));
     EXPECT(runner, !is_valid_base64_image_size(0));

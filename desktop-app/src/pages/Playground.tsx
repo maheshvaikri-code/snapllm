@@ -383,7 +383,7 @@ const buildTemplate = (endpointId: string, modelHint: string) => {
         model_id: 'my-model',
         file_path: DEFAULT_MODEL_PATH,
         model_type: 'auto',
-        strategy: 'balanced',
+        strategy: 'auto',
       };
     case 'models-switch':
       return {
@@ -519,7 +519,11 @@ export default function Playground() {
 
   const models = modelsResponse?.models || [];
   const loadedModels = models.filter((model: any) => model.status === 'loaded' || model.active);
-  const defaultModel = loadedModels[0]?.id || loadedModels[0]?.name || models[0]?.id || models[0]?.name || 'default';
+  const endpointModelType = selectedEndpoint.id === 'image-gen' ? 'diffusion'
+    : selectedEndpoint.id === 'vision' ? 'vision'
+    : 'llm';
+  const defaultModel = loadedModels.find((model: any) => (model.type || 'llm') === endpointModelType)?.id
+    || 'default';
 
   const requestTemplate = useMemo(() => buildTemplate(selectedEndpoint.id, defaultModel), [selectedEndpoint.id, defaultModel]);
 

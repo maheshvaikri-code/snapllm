@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "cache_precision.h"
 #include "model_types.h"
 #include <string>
 #include <memory>
@@ -28,12 +29,14 @@ namespace snapllm {
  * @brief Configuration for multimodal model loading
  */
 struct MultimodalConfig {
+    std::string model_name;      // Caller-supplied identifier used by the API
     std::string model_path;      // Path to main LLM model (.gguf)
     std::string mmproj_path;     // Path to multimodal projector (.gguf)
     bool use_gpu = true;         // Use GPU for vision encoding
     int n_threads = 4;           // Number of threads for encoding
     int n_gpu_layers = -1;       // GPU layers for LLM (-1 = all)
     int ctx_size = 4096;         // Context size
+    CachePrecision cache_precision = CachePrecision::FP8;  // KV cache precision
 };
 
 /**
@@ -195,6 +198,20 @@ public:
      * @return Model architecture name
      */
     std::string get_model_info() const;
+
+    /**
+     * @brief Get the identifier the loaded model was registered under
+     *
+     * Falls back to the architecture description when no name was supplied.
+     * Does not wait for a running generation.
+     * @return Model identifier, or an empty string when nothing is loaded
+     */
+    std::string get_model_name() const;
+
+    /**
+     * @brief Whether the loaded model places any layers on a GPU
+     */
+    bool uses_gpu() const;
 
     /**
      * @brief Load image from file
