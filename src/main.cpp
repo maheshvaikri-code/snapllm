@@ -725,7 +725,9 @@ int main(int argc, char** argv) {
         }
         else if ((arg == "--seed" || arg == "--gen-seed") && i + 1 < argc) {
             gen_seed = std::stoi(argv[++i]);
+#ifdef SNAPLLM_HAS_DIFFUSION
             seed = gen_seed;  // Image and video generation
+#endif
         }
         else if (arg == "--stop" && i + 1 < argc) {
             stop_sequences.push_back(argv[++i]);
