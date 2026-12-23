@@ -548,8 +548,7 @@ bool VPIDBridge::load_and_dequantize_model(
 
     // Get or create per-model cache
     // Cache is keyed by user-provided model_name, workspace path uses extracted names
-    // Workspace size is calculated dynamically based on GGUF file size
-    auto cache = get_or_create_cache(model_name, extracted_model_name, quant_type, gguf_path);
+    auto cache = get_or_create_cache(model_name, extracted_model_name, quant_type);
     if (!cache) {
         std::cerr << "Failed to create workspace for model" << std::endl;
         return false;
@@ -1259,7 +1258,8 @@ std::vector<float> VPIDBridge::dequantize_tensor(
 llama_context* VPIDBridge::create_inference_context(
     const std::string& model_name,
     int n_ctx,
-    int n_batch)
+    int n_batch,
+    std::optional<CachePrecision> precision)
 {
     std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -1289,8 +1289,8 @@ llama_context* VPIDBridge::create_inference_context(
     ctx_params.no_perf = false;    // Enable performance logging
 
     // Create context from the vPID-backed model
-    // Note: llama_init_from_model is the newer API
-    llama_context* ctx = llama_init_from_model(model, ctx_params);
+    llama_context* ctx = init_context_with_precision(
+        model, ctx_params, precision.value_or(cache_precision()));
     if (!ctx) {
         std::cerr << "  Failed to create inference context!" << std::endl;
         return nullptr;
@@ -1305,9 +1305,10 @@ std::pair<llama_context*, std::shared_ptr<void>>
 VPIDBridge::create_leased_inference_context(
     const std::string& model_name,
     int n_ctx,
-    int n_batch) {
+    int n_batch,
+    std::optional<CachePrecision> precision) {
     std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
-    auto* context = create_inference_context(model_name, n_ctx, n_batch);
+    auto* context = create_inference_context(model_name, n_ctx, n_batch, precision);
     if (!context) {
         return {nullptr, {}};
     }
@@ -1872,7 +1873,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
         ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
         ctx_params.no_perf = false;
 
-        llama_context* ctx = llama_init_from_model(model, ctx_params);
+        llama_context* ctx = init_context_with_precision(model, ctx_params, cache_precision());
         if (!ctx) {
             std::cerr << "[Batch] Failed to create multi-sequence context" << std::endl;
             for (int i = 0; i < chunk_size; i++) {
@@ -2740,8 +2741,7 @@ std::shared_ptr<VPIDWorkspace> VPIDBridge::get_workspace(const std::string& mode
 std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
     const std::string& cache_key,
     const std::string& workspace_model_name,
-    const std::string& quant_type,
-    const std::string& gguf_path)
+    const std::string& quant_type)
 {
     // Check if cache already exists (keyed by cache_key for easy lookup)
     auto it = model_caches_.find(cache_key);
@@ -2762,41 +2762,26 @@ std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
     std::filesystem::path dir_path = std::filesystem::path(workspace_path).parent_path();
     std::filesystem::create_directories(dir_path);
 
-    // DYNAMIC SIZING: Calculate workspace size based on actual GGUF file size
-    size_t gguf_file_size = 0;
-    try {
-        gguf_file_size = std::filesystem::file_size(gguf_path);
-        std::cout << "  [Dynamic Sizing] GGUF file size: " << (gguf_file_size / (1024.0 * 1024 * 1024)) << " GB" << std::endl;
-    } catch (const std::filesystem::filesystem_error& e) {
-        std::cerr << "  [Dynamic Sizing] Warning: Could not get GGUF file size: " << e.what() << std::endl;
-        std::cerr << "  [Dynamic Sizing] Falling back to 100GB default" << std::endl;
-        gguf_file_size = 50ULL * 1024 * 1024 * 1024;  // Assume 50GB if we can't read the file
+    // Weights run directly from the GGUF, so nothing is written here by default.
+    // Older releases reserved 6x the GGUF size (at least 10 GB) for FP32
+    // tensors; keep only a token reservation and give that space back. A file
+    // that index.json still describes holds tensors the loader reads: keep it.
+    constexpr size_t kIdleWorkspaceBytes = 1024 * 1024;
+    size_t workspace_size = kIdleWorkspaceBytes;
+    std::error_code workspace_error;
+    const auto existing_size = std::filesystem::file_size(workspace_path_fs, workspace_error);
+    if (!workspace_error && existing_size > kIdleWorkspaceBytes) {
+        if (workspace_metadata_->model_exists(workspace_model_name, quant_type)) {
+            workspace_size = static_cast<size_t>(existing_size);
+        } else {
+            // The manifest points into the FP32 region; drop it first so no
+            // reader can follow it into released space.
+            std::filesystem::remove(
+                dir_path / "vdpe_cache" / "workspace_manifest.bin", workspace_error);
+            std::cout << "  [Workspace] Releasing unused FP32 reservation of "
+                      << (existing_size / (1024 * 1024)) << " MB" << std::endl;
+        }
     }
-
-    // Calculate workspace size: 6x GGUF size for F32 dequantization overhead
-    // Q8_0 uses 1 byte per weight, F32 uses 4 bytes per weight
-    // Q8_0 ~7GB -> ~42GB workspace (accounts for metadata and F32 expansion)
-    // This is much more efficient than fixed 100GB for all models
-    size_t workspace_size = gguf_file_size * 6;
-
-    // Ensure minimum 10GB and maximum 500GB workspace size
-    const size_t MIN_WORKSPACE_SIZE = 10ULL * 1024 * 1024 * 1024;   // 10GB
-    const size_t MAX_WORKSPACE_SIZE = 500ULL * 1024 * 1024 * 1024;  // 500GB
-
-    if (workspace_size < MIN_WORKSPACE_SIZE) {
-        std::cout << "  [Dynamic Sizing] Calculated size too small, using minimum 10GB" << std::endl;
-        workspace_size = MIN_WORKSPACE_SIZE;
-    } else if (workspace_size > MAX_WORKSPACE_SIZE) {
-        std::cout << "  [Dynamic Sizing] Calculated size too large, capping at 500GB" << std::endl;
-        workspace_size = MAX_WORKSPACE_SIZE;
-    }
-
-    // CRITICAL: Round up to 4KB boundary for FILE_FLAG_NO_BUFFERING compatibility
-    // Direct I/O on Windows requires file sizes to be multiples of sector size (usually 4KB)
-    const size_t SECTOR_SIZE = 4096;
-    workspace_size = ((workspace_size + SECTOR_SIZE - 1) / SECTOR_SIZE) * SECTOR_SIZE;
-
-    std::cout << "  [Dynamic Sizing] Workspace size: " << (workspace_size / (1024.0 * 1024 * 1024)) << " GB (6x GGUF size, aligned to 4KB)" << std::endl;
 
     // Create VPIDWorkspace with dynamic size
     // use_direct_io = TRUE for controlled RAM usage with tensor cache

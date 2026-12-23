@@ -281,3 +281,5 @@ site/
 # Docker runtime configuration is host-local and must never be committed.
 config/*
 !config/.gitkeep
+# Compose loads this file automatically, so keep machine-specific settings local.
+/docker-compose.override.yml

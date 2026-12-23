@@ -164,8 +164,11 @@ struct UnifiedModelInfo {
  * @brief Detect model type from file path
  */
 inline ModelType detect_model_type(const std::string& path) {
-    // Convert to lowercase for comparison
-    std::string lower_path = path;
+    // Classify by file name only: a parent folder such as ".../stable-diffusion/"
+    // must not reclassify every model stored beneath it.
+    const auto separator = path.find_last_of("/\\");
+    std::string lower_path =
+        separator == std::string::npos ? path : path.substr(separator + 1);
     std::transform(lower_path.begin(), lower_path.end(), lower_path.begin(), ::tolower);
 
     // Check for diffusion model indicators
@@ -192,6 +195,11 @@ inline ModelType detect_model_type(const std::string& path) {
     // Check for multimodal
     if (lower_path.find("llava") != std::string::npos ||
         lower_path.find("qwen-vl") != std::string::npos ||
+        lower_path.find("qwen2-vl") != std::string::npos ||
+        lower_path.find("qwen2.5-vl") != std::string::npos ||
+        lower_path.find("qwen3-vl") != std::string::npos ||
+        lower_path.find("minicpm-v") != std::string::npos ||
+        lower_path.find("internvl") != std::string::npos ||
         lower_path.find("moondream") != std::string::npos ||
         lower_path.find("bakllava") != std::string::npos) {
         return ModelType::MULTIMODAL_VL;

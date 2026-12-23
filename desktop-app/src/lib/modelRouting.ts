@@ -2,6 +2,18 @@ export interface LoadedModelRef {
   id: string;
 }
 
+export interface ModelStateRef extends LoadedModelRef {
+  type?: string;
+  status?: string;
+}
+
+/** Loaded models that text endpoints (chat, batch, contexts, switch) accept. */
+export function loadedTextModels<T extends ModelStateRef>(models: T[] | undefined): T[] {
+  return (models ?? []).filter(
+    (model) => model.status === 'loaded' && (!model.type || model.type === 'llm'),
+  );
+}
+
 /** Resolve a request route from the latest server-authoritative loaded set. */
 export function resolveLoadedModelId(
   selectedModelId: string,

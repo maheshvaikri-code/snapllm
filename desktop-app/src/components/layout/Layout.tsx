@@ -47,7 +47,7 @@ export const Layout: React.FC = () => {
         status: apiModel.status === 'loaded' ? 'ready' : 'idle',
         path: '', // API doesn't provide this
         size: (apiModel.ram_usage_mb || 0) * 1024 * 1024, // Convert MB to bytes
-        quantization: apiModel.strategy || 'Q8_0',
+        quantization: apiModel.strategy,
         tags: [apiModel.domain || 'general'],
         metadata: {
           family: apiModel.engine || 'vpid',
@@ -64,9 +64,7 @@ export const Layout: React.FC = () => {
       setModels(transformedModels);
 
       // Set active model
-      if (modelsResponse.current_model) {
-        setActiveModel(modelsResponse.current_model);
-      }
+      setActiveModel(modelsResponse.current_model || null);
     }
   }, [modelsResponse, setModels, setActiveModel]);
 

@@ -25,6 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { useModelStore } from '../../store';
+import { useActivateModel } from '../../hooks/useActivateModel';
+import { handleApiError } from '../../lib/api';
 import { Badge, Kbd, Spinner } from '../ui';
 import type { Model, ModelType } from '../../types';
 
@@ -51,7 +53,9 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
   isOpen,
   onClose,
 }) => {
-  const { models, activeModelId, setActiveModel, loadingModels } = useModelStore();
+  const { models, activeModelId, loadingModels } = useModelStore();
+  const activateModel = useActivateModel();
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recentModels, setRecentModels] = useState<string[]>([]);
@@ -108,6 +112,7 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
       setSearchQuery('');
       setSelectedIndex(0);
       setSwitchTime(null);
+      setSwitchError(null);
     }
   }, [isOpen]);
 
@@ -148,10 +153,14 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
       return;
     }
 
-    const startTime = performance.now();
-    setActiveModel(model.id);
-    const endTime = performance.now();
-    const switchDuration = endTime - startTime;
+    setSwitchError(null);
+    let switchDuration: number | null;
+    try {
+      switchDuration = await activateModel(model);
+    } catch (error) {
+      setSwitchError(handleApiError(error));
+      return;
+    }
     setSwitchTime(switchDuration);
 
     // Add to recent models
@@ -161,6 +170,10 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
       return updated;
     });
 
+    if (switchDuration === null) {
+      onClose();
+      return;
+    }
     // Show switch time briefly then close
     setTimeout(() => {
       onClose();
@@ -224,6 +237,12 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
                   <Kbd>esc</Kbd>
                 </div>
               </div>
+
+              {switchError && (
+                <p role="alert" className="px-4 py-3 text-sm bg-error-50 dark:bg-error-900/20 text-error-700 dark:text-error-300">
+                  Could not switch model: {switchError}
+                </p>
+              )}
 
               {/* Switch Time Indicator */}
               <AnimatePresence>

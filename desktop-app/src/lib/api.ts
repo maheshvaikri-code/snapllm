@@ -9,6 +9,10 @@ import { readDir, copyFile, exists } from '@tauri-apps/plugin-fs';
 
 type BrowserLocation = Pick<Location, 'origin' | 'protocol'>;
 
+// Tauri 2 serves the Windows webview from this host over http(s). It hosts only
+// the UI assets, so it is never the API origin.
+const isTauriOrigin = (origin: string): boolean => /^https?:\/\/tauri\.localhost$/.test(origin);
+
 export const resolveApiBaseUrl = (
   configuredUrl: string | undefined,
   browserLocation: BrowserLocation | undefined,
@@ -16,6 +20,7 @@ export const resolveApiBaseUrl = (
   if (configuredUrl) return configuredUrl;
   if (
     browserLocation
+    && !isTauriOrigin(browserLocation.origin)
     && (browserLocation.protocol === 'http:' || browserLocation.protocol === 'https:')
   ) {
     return browserLocation.origin;
@@ -92,13 +97,15 @@ export const getRuntimeApiKeyValidationError = (apiKey: string): string | null =
 // Model Type Detection (mirrors server-side logic)
 // ============================================================================
 
-export type ModelType = 'llm' | 'diffusion' | 'vision' | 'unknown';
+export type ModelType = 'llm' | 'diffusion' | 'vision' | 'video' | 'unknown';
 
 /**
  * Detect model type from file path (client-side, mirrors server logic)
  */
 export function detectModelType(filePath: string): ModelType {
-  const lowerPath = filePath.toLowerCase();
+  // File name only, like the server: a parent folder such as
+  // ".../stable-diffusion/" must not reclassify the models inside it.
+  const lowerPath = (filePath.split(/[/\\]/).pop() ?? '').toLowerCase();
 
   // Diffusion model indicators
   if (
@@ -114,10 +121,19 @@ export function detectModelType(filePath: string): ModelType {
     return 'diffusion';
   }
 
+  // Video model indicators
+  if (['wan2', 'cogvideo', 'animatediff', 'ti2v', 't2v'].some((name) => lowerPath.includes(name))) {
+    return 'video';
+  }
+
   // Vision/Multimodal model indicators
   if (
     lowerPath.includes('llava') ||
     lowerPath.includes('qwen-vl') ||
+    lowerPath.includes('qwen2-vl') ||
+    lowerPath.includes('qwen2.5-vl') ||
+    lowerPath.includes('qwen3-vl') ||
+    lowerPath.includes('internvl') ||
     lowerPath.includes('moondream') ||
     lowerPath.includes('bakllava') ||
     lowerPath.includes('minicpm-v')
@@ -133,6 +149,11 @@ export function detectModelType(filePath: string): ModelType {
   return 'unknown';
 }
 
+/** A vision projector is a companion file, not a model that can be loaded alone. */
+export function isProjectorFile(filePath: string): boolean {
+  return (filePath.split(/[/\\]/).pop() ?? '').toLowerCase().includes('mmproj');
+}
+
 /**
  * Get human-readable model type label
  */
@@ -141,6 +162,7 @@ export function getModelTypeLabel(type: ModelType): string {
     case 'llm': return 'Text LLM';
     case 'diffusion': return 'Image Diffusion';
     case 'vision': return 'Vision/Multimodal';
+    case 'video': return 'Video (unsupported)';
     default: return 'Unknown';
   }
 }
@@ -789,7 +811,7 @@ export const handleApiError = (error: unknown): string => {
     }
 
     if (axiosError.response?.status === 401) {
-      return 'Authentication required. Enter the same SNAPLLM_API_KEY configured for the daemon and apply it in Server Settings.';
+      return 'Authentication required. Enter the API key in Server Settings.';
     }
 
     if (axiosError.response?.status === 500) {
@@ -817,7 +839,7 @@ export const handleApiError = (error: unknown): string => {
 // Check if running in Tauri environment
 export const isTauriAvailable = (): boolean => {
   return typeof window !== 'undefined'
-    && ('__TAURI__' in window || globalThis.location?.protocol === 'tauri:' || globalThis.location?.protocol === 'asset:');
+    && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window || globalThis.location?.protocol === 'tauri:' || globalThis.location?.protocol === 'asset:');
 };
 
 export const selectModelFile = async (): Promise<string | null> => {
@@ -830,10 +852,10 @@ export const selectModelFile = async (): Promise<string | null> => {
     const selected = await open({
       multiple: false,
       filters: [{
-        name: 'GGUF Models',
-        extensions: ['gguf']
+        name: 'Models',
+        extensions: ['gguf', 'safetensors']
       }],
-      title: 'Select GGUF Model File'
+      title: 'Select Model File'
     });
 
     if (Array.isArray(selected)) {
@@ -919,9 +941,9 @@ export const scanFolder = async (folderPath: string): Promise<string[]> => {
     try {
       const entries = await readDir(folderPath);
 
-      // Filter for .gguf files and return full paths
+      // Filter for model files and return full paths
       const ggufFiles = entries
-        .filter(entry => entry.name?.endsWith('.gguf'))
+        .filter(entry => /\.(gguf|safetensors)$/i.test(entry.name ?? ''))
         .map(entry => normalizeModelPath(`${folderPath}/${entry.name}`));
 
       console.log('[scanFolder] Tauri found:', ggufFiles.length, 'models');
@@ -1160,23 +1182,9 @@ export const scanModelsFolder = async (
       }
     }
 
-    if (!isTauriAvailable()) {
-      // Browser/Docker cannot read the host filesystem directly. Ask the
-      // daemon to scan its configured, container-visible directory instead.
-      const { data } = await api.post('/models/scan', { path: modelsPath });
-      return Array.isArray(data?.models)
-        ? data.models.map((model: ScannedModel) => normalizeModelPath(model.path)).filter(Boolean)
-        : [];
-    }
-
-    const entries = await readDir(modelsPath);
-
-    // Filter for .gguf files and return full paths
-    const ggufFiles = entries
-      .filter(entry => entry.name?.endsWith('.gguf'))
-      .map(entry => `${modelsPath}/${entry.name}`);
-
-    return ggufFiles;
+    // The daemon loads the files, so its view of the folder is authoritative;
+    // scanFolder only falls back to Tauri when the daemon is unreachable.
+    return await scanFolder(modelsPath);
   } catch (error) {
     console.error('[scanModelsFolder] Error scanning directory:', handleApiError(error));
     return [];
@@ -1216,33 +1224,49 @@ export const copyModelToFolder = async (sourcePath: string): Promise<string> => 
   }
 };
 
+/** Live and saved server settings. Rejects when offline or unauthorized. */
 export const getConfig = async (): Promise<ConfigResponse> => {
-  try {
-    const { data } = await api.get('/config');
-    return data;
-  } catch (error) {
-    // Return default config for CLI server mode
-    return {
-      status: 'offline',
-      workspace_root: isWindows ? DEFAULT_WORKSPACE_PATH.replace(/\//g, '\\') : DEFAULT_WORKSPACE_PATH,
-      port: 6930,
-      host: '127.0.0.1',
-      cors_enabled: true,
-      timeout_seconds: 600,
-      max_concurrent_requests: 8,
-      default_models_path: isWindows ? DEFAULT_MODELS_PATH.replace(/\//g, '\\') : DEFAULT_MODELS_PATH,
-      max_models: 10,
-      default_ram_budget_mb: 16384,
-      default_strategy: 'balanced',
-      enable_gpu: true,
-      features: {
-        llm: true,
-        diffusion: false,
-        vision: false,
-        video: false,
-      },
-    };
+  const { data } = await api.get('/config');
+  return data;
+};
+
+export const isAuthenticationError = (error: unknown): boolean => (
+  axios.isAxiosError(error) && error.response?.status === 401
+);
+
+/**
+ * Replace the server's API key and use the new one for this session.
+ * Without an argument the server generates a random key.
+ */
+export const updateServerApiKey = async (apiKey?: string): Promise<string> => {
+  const { data } = await api.post<{ api_key: string }>('/auth/key', apiKey ? { api_key: apiKey } : {});
+  setRuntimeApiKey(data.api_key);
+  return data.api_key;
+};
+
+/** Ask the server to restart itself. It answers before it goes down. */
+export const requestServerRestart = async (): Promise<ServerRestartResponse> => {
+  const { data } = await api.post<ServerRestartResponse>('/server/restart', {});
+  return data;
+};
+
+/** Wait until a different server process answers, or give up. */
+export const waitForServerRestart = async (
+  previousInstanceId: string,
+  { timeoutMs = 120000, intervalMs = 500 } = {},
+): Promise<ConfigResponse> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    try {
+      const { data } = await api.get<ConfigResponse>('/config', { timeout: 3000 });
+      if (data.instance_id !== previousInstanceId) return data;
+    } catch (error) {
+      // Connection errors are expected while the server is down.
+      if (isAuthenticationError(error)) throw error;
+    }
   }
+  throw new Error('The server did not come back in time. Check its log, then start it again.');
 };
 
 export const getConfigRecommendations = async (): Promise<any> => {
@@ -1460,13 +1484,13 @@ export interface ConfigFeatures {
   video?: boolean;
 }
 
-export interface ConfigResponse {
-  status: string;
+export type CachePrecision = 'fp16' | 'fp8' | 'fp4';
+
+export interface ConfigValues {
   host: string;
   port: number;
   workspace_root: string;
   default_models_path?: string;
-  config_path?: string;
   cors_enabled?: boolean;
   timeout_seconds?: number;
   max_concurrent_requests?: number;
@@ -1475,7 +1499,28 @@ export interface ConfigResponse {
   default_ram_budget_mb?: number;
   default_strategy?: string;
   enable_gpu?: boolean;
+  cache_precision?: CachePrecision;
+}
+
+/** Top-level values are in effect now; `saved` may still wait for a restart. */
+export interface ConfigResponse extends ConfigValues {
+  status: string;
+  config_path?: string;
   features?: ConfigFeatures;
+  saved?: ConfigValues;
+  instance_id?: string;
+  restart_required_fields?: string[];
+  restart_supported?: boolean;
+  /** Settings fixed by command-line options of the running server. */
+  launch_managed_fields?: string[];
+  auth?: { required: boolean; source: 'none' | 'environment' | 'generated' };
+}
+
+export interface ServerRestartResponse {
+  status: string;
+  instance_id: string;
+  host: string;
+  port: number;
 }
 
 export interface ConfigUpdateRequest {
@@ -1496,6 +1541,7 @@ export interface ConfigUpdateRequest {
     default_ram_budget_mb?: number;
     default_strategy?: string;
     enable_gpu?: boolean;
+    cache_precision?: CachePrecision;
   };
   // Flat keys (supported by backend for convenience)
   host?: string;

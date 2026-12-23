@@ -55,6 +55,7 @@ namespace fs = std::filesystem;
 #endif
 
 // Include vendor libraries
+#include "llama.h"
 #include "cpp-httplib/httplib.h"
 #include "nlohmann/json.hpp"
 
@@ -412,7 +413,7 @@ static bool open_url_without_shell(const std::string& url) {
 }
 
 static json build_persisted_config(const ServerConfig& config) {
-    return json{
+    json persisted{
         {"schema_version", 1},
         {"server", {
             {"host", config.host},
@@ -430,9 +431,75 @@ static json build_persisted_config(const ServerConfig& config) {
             {"max_models", config.max_models},
             {"default_ram_budget_mb", config.default_ram_budget_mb},
             {"default_strategy", config.default_strategy},
-            {"enable_gpu", config.enable_gpu}
+            {"enable_gpu", config.enable_gpu},
+            {"cache_precision", cache_precision_name(config.cache_precision)}
         }}
     };
+    // Remember which deployment these paths were chosen for. Startup prefers
+    // them over the environment only while that deployment is unchanged, so a
+    // config shared with another machine cannot redirect a container.
+    if (!config.deployment_workspace_root.empty()) {
+        persisted["workspace"]["deployment_root"] = config.deployment_workspace_root;
+    }
+    if (!config.deployment_models_path.empty()) {
+        persisted["workspace"]["deployment_models_path"] = config.deployment_models_path;
+    }
+    return persisted;
+}
+
+/** Saved settings that the running process has not picked up yet. */
+static std::vector<std::string> pending_restart_fields(
+    const ServerConfig& saved, const ServerConfig& live) {
+    std::vector<std::string> fields;
+    if (saved.host != live.host) fields.push_back("host");
+    if (saved.port != live.port) fields.push_back("port");
+    if (saved.workspace_root != live.workspace_root) fields.push_back("workspace_root");
+    if (saved.cors_enabled != live.cors_enabled) fields.push_back("cors_enabled");
+    if (saved.timeout_seconds != live.timeout_seconds) fields.push_back("timeout_seconds");
+    if (saved.max_concurrent_requests != live.max_concurrent_requests) {
+        fields.push_back("max_concurrent_requests");
+    }
+    return fields;
+}
+
+static json editable_config_json(const ServerConfig& config) {
+    return json{
+        {"host", config.host},
+        {"port", config.port},
+        {"workspace_root", config.workspace_root},
+        {"default_models_path", config.default_models_path},
+        {"cors_enabled", config.cors_enabled},
+        {"timeout_seconds", config.timeout_seconds},
+        {"max_concurrent_requests", config.max_concurrent_requests},
+        {"max_active_inferences", config.max_active_inferences},
+        {"max_models", config.max_models},
+        {"default_ram_budget_mb", config.default_ram_budget_mb},
+        {"default_strategy", config.default_strategy},
+        {"enable_gpu", config.enable_gpu},
+        {"cache_precision", cache_precision_name(config.cache_precision)}
+    };
+}
+
+/**
+ * Normalize a directory typed in Settings. The path is resolved by the server
+ * process, which inside Docker sees container paths rather than host paths.
+ */
+static std::optional<std::string> resolve_settings_directory(
+    const char* field, const std::string& value, bool create, std::string& error) {
+    const fs::path path(value);
+    const std::string prefix = std::string("'") + field + "' ";
+    if (!path.is_absolute()) {
+        error = prefix + "must be an absolute path on the machine running the server";
+        return std::nullopt;
+    }
+    std::error_code code;
+    if (create) fs::create_directories(path, code);
+    if (!fs::is_directory(path, code)) {
+        error = prefix + (create ? "could not be created: " : "is not a folder the server can see: ") +
+            value + ". In Docker, use the path inside the container (for example /models)";
+        return std::nullopt;
+    }
+    return path.lexically_normal().string();
 }
 
 static bool write_config_file(const std::string& path, const json& payload, std::string& error) {
@@ -659,6 +726,8 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     if (security::is_loopback_host(config_.host)) {
         effective_origins.push_back("tauri://localhost");
         effective_origins.push_back("https://tauri.localhost");
+        // Tauri 2 serves the Windows webview over http unless opted out.
+        effective_origins.push_back("http://tauri.localhost");
     }
     if (config_.cors_enabled) {
         effective_origins.insert(
@@ -695,6 +764,9 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         std::cerr << "[SnapLLM Server] Warning: Failed to create workspace directories: "
                   << e.what() << std::endl;
     }
+    saved_config_ = config_;
+    instance_id_ = security::generate_api_key().substr(0, 16);
+
     // Initialize context manager (vPID L2)
     context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
 
@@ -721,6 +793,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     // Also configure VPIDBridge-level semaphore as a safety net
     if (auto bridge = manager_->get_bridge()) {
         bridge->set_max_concurrent_inferences(max_active_inferences_);
+        bridge->set_cache_precision(config_.cache_precision);
     }
 
     setup_middleware();
@@ -728,6 +801,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
 }
 
 SnapLLMServer::~SnapLLMServer() {
+    if (restart_thread_.joinable()) restart_thread_.join();
     stop();
 }
 
@@ -890,8 +964,9 @@ bool SnapLLMServer::start() {
         }
     }
 
-    // Auto-open browser for Web UI after server starts
-    if (!config_.ui_dir.empty()) {
+    // Auto-open browser for Web UI after server starts. After a restart from
+    // Settings the user already has it open.
+    if (!config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED")) {
         std::string url = "http://" + config_.host + ":" + std::to_string(config_.port) + "/";
         std::thread([url]() {
             // Brief delay to let the server socket bind
@@ -976,12 +1051,13 @@ bool SnapLLMServer::authorize_request(
         res.set_header("Vary", "Origin");
     }
 
-    if (require_authentication && !config_.api_key.empty()) {
+    const std::string api_key = require_authentication ? current_api_key() : std::string();
+    if (!api_key.empty()) {
         const bool authorized =
             security::bearer_api_key_matches(
-                req.get_header_value("Authorization"), config_.api_key) ||
+                req.get_header_value("Authorization"), api_key) ||
             security::x_api_key_matches(
-                req.get_header_value("X-API-Key"), config_.api_key);
+                req.get_header_value("X-API-Key"), api_key);
         if (!authorized) {
             res.set_header("WWW-Authenticate", "Bearer");
             send_error(res, "Authentication required", "authentication_error", 401);
@@ -1003,6 +1079,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
 
     if (path == "/api/v1/config") {
         handle_config_update(req, res);
+        return true;
+    }
+    if (path == "/api/v1/auth/key") {
+        handle_api_key_update(req, res);
+        return true;
+    }
+    if (path == "/api/v1/server/restart") {
+        handle_restart(req, res);
         return true;
     }
 
@@ -1205,21 +1289,22 @@ void SnapLLMServer::setup_routes() {
             active_inferences = active_inference_count_;
             max_active_inferences = max_active_inferences_;
         }
-        json response = {
+        std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+        json response = editable_config_json(config_);
+        response["max_active_inferences"] = max_active_inferences;
+        response.update(json{
             {"status", "success"},
-            {"max_models", config_.max_models},
-            {"default_ram_budget_mb", config_.default_ram_budget_mb},
-            {"default_strategy", config_.default_strategy},
-            {"enable_gpu", config_.enable_gpu},
-            {"workspace_root", config_.workspace_root},
-            {"default_models_path", config_.default_models_path.empty() ? get_default_models_path() : config_.default_models_path},
             {"config_path", config_.config_path},
-            {"port", config_.port},
-            {"host", config_.host},
-            {"cors_enabled", config_.cors_enabled},
-            {"timeout_seconds", config_.timeout_seconds},
-            {"max_concurrent_requests", config_.max_concurrent_requests},
-            {"max_active_inferences", max_active_inferences},
+            {"instance_id", instance_id_},
+            {"saved", editable_config_json(saved_config_)},
+            {"restart_required_fields", pending_restart_fields(saved_config_, config_)},
+            {"restart_supported", config_.restart_supported},
+            {"launch_managed_fields", config_.launch_managed_fields},
+            {"auth", {
+                {"required", !config_.api_key.empty()},
+                {"source", config_.api_key.empty() ? "none"
+                    : config_.api_key_from_environment ? "environment" : "generated"}
+            }},
             {"scheduler", {
                 {"max_active_inferences", max_active_inferences},
                 {"active_inferences", active_inferences},
@@ -1240,7 +1325,7 @@ void SnapLLMServer::setup_routes() {
 #endif
                 {"video", false}
             }}
-        };
+        });
         send_json(res, response.dump());
     });
 
@@ -1251,11 +1336,24 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/auth/bootstrap", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, false)) return;
         const char* guard = std::getenv("SNAPLLM_NETWORK_GUARD");
-        if (!guard || std::string_view(guard) != "loopback-port-publish" || config_.api_key.empty()) {
+        const std::string api_key = current_api_key();
+        // The published port is loopback-only, so a genuine caller always uses
+        // a loopback name. Anything else may be a DNS-rebinding web page. The
+        // host port can differ from the container port, so ignore it here.
+        std::string host = req.get_header_value("Host");
+        if (const auto colon = host.rfind(':');
+            colon != std::string::npos && host.find(']', colon) == std::string::npos) {
+            host.resize(colon);
+        }
+        if (host.size() > 2 && host.front() == '[' && host.back() == ']') {
+            host = host.substr(1, host.size() - 2);
+        }
+        if (!guard || std::string_view(guard) != "loopback-port-publish" ||
+            api_key.empty() || !security::is_loopback_host(host)) {
             send_error(res, "Automatic API key bootstrap is only available for loopback port publishing", "forbidden", 403);
             return;
         }
-        send_json(res, json{{"status", "success"}, {"api_key", config_.api_key}}.dump());
+        send_json(res, json{{"status", "success"}, {"api_key", api_key}}.dump());
     });
     svr_->Get("/api/v1/config/recommendations", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -1420,7 +1518,16 @@ void SnapLLMServer::setup_routes() {
         }
 #endif
 
-        // If not a diffusion model, try unloading from LLM manager
+#ifdef SNAPLLM_HAS_MULTIMODAL
+        if (!unloaded && get_multimodal_bridge()->get_model_name() == name) {
+            get_multimodal_bridge()->unload();
+            unloaded = true;
+            model_type = "vision";
+            std::cout << "[Server] Unloaded vision model: " << name << std::endl;
+        }
+#endif
+
+        // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded) {
             std::cout << "[Server] Checking LLM manager for: " << name << std::endl;
             if (manager_->is_loaded(name)) {
@@ -1566,6 +1673,8 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     // Add diffusion models (from shared DiffusionBridge)
     auto* diffusion_bridge_ptr = get_diffusion_bridge(config_.workspace_root);
     auto diffusion_models = diffusion_bridge_ptr->get_loaded_models();
+    const std::string diffusion_device =
+        llama_supports_gpu_offload() ? "gpu" : "cpu";
     for (const auto& model : diffusion_models) {
         // Check if this model should be included based on filter
         if (!type_filter.empty() && type_filter != "diffusion" && type_filter != "sd" && type_filter != "image") {
@@ -1579,7 +1688,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
             {"active", false},
             {"status", "loaded"},
             {"engine", "stable-diffusion"},
-            {"device", "gpu"}
+            {"device", diffusion_device}
         });
     }
 #endif
@@ -1587,10 +1696,10 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
 #ifdef SNAPLLM_HAS_MULTIMODAL
     // Add vision models (from shared MultimodalBridge)
     auto* multimodal_bridge_ptr = get_multimodal_bridge();
-    if (multimodal_bridge_ptr->is_loaded()) {
+    const std::string vision_model_name = multimodal_bridge_ptr->get_model_name();
+    if (!vision_model_name.empty()) {
         // Check if this model should be included based on filter
         if (type_filter.empty() || type_filter == "vision" || type_filter == "vl" || type_filter == "multimodal") {
-            std::string vision_model_name = multimodal_bridge_ptr->get_model_info();
             models_array.push_back({
                 {"id", vision_model_name},
                 {"name", vision_model_name},
@@ -1598,7 +1707,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
                 {"active", true},
                 {"status", "loaded"},
                 {"engine", "mtmd"},
-                {"device", "gpu"}
+                {"device", multimodal_bridge_ptr->uses_gpu() ? "gpu" : "cpu"}
             });
         }
     }
@@ -2711,9 +2820,16 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             }
         }
 
-        ServerConfig updated = config_;
+        // Start from the saved values: settings that still wait for a restart
+        // must survive a later, unrelated save.
+        std::lock_guard<std::mutex> update_lock(config_update_mutex_);
+        ServerConfig updated;
+        {
+            std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+            updated = saved_config_;
+        }
+        const ServerConfig previous = updated;
         std::vector<std::string> updated_fields;
-        std::vector<std::string> restart_required;
 
         auto update_string = [&](const char* key, std::string& target, bool allow_empty) {
             if (!merged.contains(key)) return true;
@@ -2729,7 +2845,6 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (target != value) {
                 target = value;
                 updated_fields.push_back(key);
-                restart_required.push_back(key);
             }
             return true;
         };
@@ -2748,7 +2863,6 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (target != value) {
                 target = value;
                 updated_fields.push_back(key);
-                restart_required.push_back(key);
             }
             return true;
         };
@@ -2763,7 +2877,6 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (target != value) {
                 target = value;
                 updated_fields.push_back(key);
-                restart_required.push_back(key);
             }
             return true;
         };
@@ -2789,8 +2902,10 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
                 send_error(res, "'max_active_inferences' must be between 1 and max_concurrent_requests", "invalid_request_error", 400);
                 return;
             }
-            updated.max_active_inferences = value;
-            updated_fields.push_back("max_active_inferences");
+            if (updated.max_active_inferences != value) {
+                updated.max_active_inferences = value;
+                updated_fields.push_back("max_active_inferences");
+            }
         }
         if (!update_int("max_models", updated.max_models, 1, 64)) return;
         if (!update_int("default_ram_budget_mb", updated.default_ram_budget_mb, 512, 1048576)) return;
@@ -2810,16 +2925,36 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (updated.default_strategy != normalized) {
                 updated.default_strategy = normalized;
                 updated_fields.push_back("default_strategy");
-                restart_required.push_back("default_strategy");
             }
         }
         if (!update_bool("enable_gpu", updated.enable_gpu)) return;
+        if (merged.contains("cache_precision")) {
+            const auto precision = merged["cache_precision"].is_string()
+                ? parse_cache_precision(merged["cache_precision"].get<std::string>())
+                : std::nullopt;
+            if (!precision) {
+                send_error(res, "'cache_precision' must be fp16, fp8, or fp4", "invalid_request_error", 400);
+                return;
+            }
+            if (updated.cache_precision != *precision) {
+                updated.cache_precision = *precision;
+                updated_fields.push_back("cache_precision");
+            }
+        }
+
+        for (const auto& field : config_.launch_managed_fields) {
+            if (std::find(updated_fields.begin(), updated_fields.end(), field) != updated_fields.end()) {
+                send_error(res, "'" + field + "' is set by the command that starts the server; "
+                    "change it there", "invalid_request_error", 400);
+                return;
+            }
+        }
 
         if (!security::is_valid_bind_host(updated.host)) {
             send_error(res, "Invalid server host", "invalid_request_error", 400);
             return;
         }
-        if (!security::is_loopback_host(updated.host) && config_.api_key.empty()) {
+        if (!security::is_loopback_host(updated.host) && current_api_key().empty()) {
             send_error(
                 res,
                 "A strong API key is required before configuring a non-loopback host",
@@ -2828,28 +2963,69 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             return;
         }
 
+        const char* network_guard = std::getenv("SNAPLLM_NETWORK_GUARD");
+        if (updated.host != previous.host && !security::is_loopback_host(updated.host) &&
+            (!network_guard || !security::is_valid_network_guard(network_guard))) {
+            send_error(res, "A non-loopback host requires SNAPLLM_NETWORK_GUARD; "
+                "the server would not start again without it", "invalid_request_error", 400);
+            return;
+        }
+
         std::string error;
+        auto resolve_changed = [&](const char* field, std::string& value,
+                                   const std::string& old_value, bool create) {
+            if (value == old_value) return true;
+            const auto resolved = resolve_settings_directory(field, value, create, error);
+            if (!resolved) {
+                send_error(res, error, "invalid_request_error", 400);
+                return false;
+            }
+            value = *resolved;
+            return true;
+        };
+        if (!resolve_changed("workspace_root", updated.workspace_root, previous.workspace_root, true) ||
+            !resolve_changed("default_models_path", updated.default_models_path, previous.default_models_path, false)) {
+            return;
+        }
+
         json payload = build_persisted_config(updated);
         if (!write_config_file(config_.config_path.empty() ? get_default_config_path() : config_.config_path, payload, error)) {
             send_error(res, "Failed to persist configuration: " + error, "server_error", 500);
             return;
         }
 
-        if (updated.max_active_inferences != config_.max_active_inferences) {
+        std::vector<std::string> restart_required;
+        {
+            std::unique_lock<std::shared_mutex> config_lock(config_mutex_);
+            saved_config_ = updated;
+            config_.default_models_path = updated.default_models_path;
             config_.max_active_inferences = updated.max_active_inferences;
+            config_.max_models = updated.max_models;
+            config_.default_ram_budget_mb = updated.default_ram_budget_mb;
+            config_.default_strategy = updated.default_strategy;
+            config_.enable_gpu = updated.enable_gpu;
+            config_.cache_precision = updated.cache_precision;
+            restart_required = pending_restart_fields(saved_config_, config_);
+        }
+        const auto bridge = manager_->get_bridge();
+        if (updated.max_active_inferences != previous.max_active_inferences) {
+            // The HTTP pool keeps its size until a restart.
+            const int slots = std::min(updated.max_active_inferences, config_.max_concurrent_requests);
             {
                 std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-                max_active_inferences_ = updated.max_active_inferences;
+                max_active_inferences_ = slots;
             }
-            if (auto bridge = manager_->get_bridge()) bridge->set_max_concurrent_inferences(updated.max_active_inferences);
+            inference_gate_cv_.notify_all();
+            if (bridge) bridge->set_max_concurrent_inferences(slots);
         }
+        if (bridge) bridge->set_cache_precision(updated.cache_precision);
 
         json response = {
             {"status", "success"},
             {"updated_fields", updated_fields},
             {"restart_required", !restart_required.empty()},
             {"restart_required_fields", restart_required},
-            {"config_path", config_.config_path.empty() ? get_default_config_path() : config_.config_path}
+            {"config_path", config_.config_path}
         };
         send_json(res, response.dump());
     } catch (const json::exception&) {
@@ -2857,6 +3033,88 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
     } catch (const std::exception& e) {
         send_internal_error(res, "request", e);
     }
+}
+
+std::string SnapLLMServer::current_api_key() const {
+    std::shared_lock<std::shared_mutex> lock(config_mutex_);
+    return config_.api_key;
+}
+
+void SnapLLMServer::handle_api_key_update(const httplib::Request& req, httplib::Response& res) {
+    try {
+        const json body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (!body.is_object() || (body.contains("api_key") && !body["api_key"].is_string())) {
+            send_error(res, "'api_key' must be a string");
+            return;
+        }
+        std::lock_guard<std::mutex> update_lock(config_update_mutex_);
+        if (config_.api_key_from_environment) {
+            send_error(res, "The API key is set by SNAPLLM_API_KEY; change it there and restart the server",
+                       "conflict", 409);
+            return;
+        }
+        if (current_api_key().empty()) {
+            send_error(res, "This server only accepts connections from this computer and does not use an API key",
+                       "conflict", 409);
+            return;
+        }
+        const std::string api_key = body.contains("api_key")
+            ? body["api_key"].get<std::string>()
+            : security::generate_api_key();
+        if (!security::meets_api_key_policy(api_key)) {
+            send_error(res, "The API key must contain 32-4096 visible ASCII characters without spaces");
+            return;
+        }
+        // Store first: a key that is lost on restart would lock clients out.
+        if (!security::write_api_key_file(config_.api_key_path, api_key)) {
+            send_error(res, "Failed to store the API key; the current key is unchanged", "server_error", 500);
+            return;
+        }
+        {
+            std::unique_lock<std::shared_mutex> lock(config_mutex_);
+            config_.api_key = api_key;
+        }
+        res.set_header("Cache-Control", "no-store");
+        send_json(res, json{{"status", "success"}, {"api_key", api_key}}.dump());
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body", "invalid_request_error", 400);
+    } catch (const std::exception& e) {
+        send_internal_error(res, "api key update", e);
+    }
+}
+
+void SnapLLMServer::handle_restart(const httplib::Request&, httplib::Response& res) {
+    if (!config_.restart_supported) {
+        send_error(res, "This server cannot restart itself; stop it and start it again",
+                   "not_implemented_error", 501);
+        return;
+    }
+    std::string host;
+    int port = 0;
+    {
+        std::shared_lock<std::shared_mutex> lock(config_mutex_);
+        host = saved_config_.host;
+        port = saved_config_.port;
+    }
+    if (port != config_.port) {
+        // Fail here rather than after the running server is gone.
+        httplib::Server probe;
+        if (!probe.bind_to_port(host, port)) {
+            send_error(res, "Port " + std::to_string(port) + " is not available; the server was not restarted",
+                       "conflict", 409);
+            return;
+        }
+    }
+    if (!restart_requested_.exchange(true)) {
+        restart_thread_ = std::thread([this] {
+            // Let this response reach the client before the listener closes.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            stop();
+        });
+    }
+    send_json(res, json{
+        {"status", "restarting"}, {"instance_id", instance_id_}, {"host", host}, {"port", port}
+    }.dump(), 202);
 }
 
 void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Response& res) {
@@ -2925,7 +3183,10 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             return;
         }
 
-        const auto roots = request_path_roots(config_);
+        const auto roots = [this] {
+            std::shared_lock<std::shared_mutex> lock(config_mutex_);
+            return request_path_roots(config_);
+        }();
         auto confine_path = [&](const char* label, std::string& value) {
             if (value.empty()) {
                 return true;
@@ -2997,7 +3258,11 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         // Detect model type if auto
         ModelType detected_type = ModelType::TEXT_LLM;
         if (model_type_str == "auto") {
-            detected_type = detect_model_type(path);
+            // A projector is only meaningful for a vision model, and names such
+            // as "gemma-3" do not reveal vision support on their own.
+            detected_type = mmproj_path.empty()
+                ? detect_model_type(path)
+                : ModelType::MULTIMODAL_VL;
         } else if (model_type_str == "llm" || model_type_str == "text") {
             detected_type = ModelType::TEXT_LLM;
         } else if (model_type_str == "diffusion" || model_type_str == "sd") {
@@ -3074,6 +3339,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
 
         auto start_time = std::chrono::high_resolution_clock::now();
         bool success = false;
+        bool loaded_as_text = false;
 
 #ifdef SNAPLLM_HAS_DIFFUSION
         std::cout << "[Server] DIFFUSION SUPPORT ENABLED" << std::endl;
@@ -3119,13 +3385,15 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
 
                 // Configure multimodal model
                 MultimodalConfig mm_config;
+                mm_config.model_name = name;
+                mm_config.cache_precision = manager_->get_bridge()->cache_precision();
                 mm_config.model_path = path;
                 mm_config.mmproj_path = mmproj_path;
                 int multimodal_gpu_layers = 0;
                 int multimodal_context_size = 0;
                 int multimodal_threads = 0;
                 if (!read_bounded_integer(
-                        body, "n_gpu_layers", -1, -1, 999,
+                        body, "n_gpu_layers", requested_gpu_layers, -1, 999,
                         multimodal_gpu_layers, validation_error) ||
                     !read_bounded_integer(
                         body, "ctx_size", 4096, 128, 131072,
@@ -3139,7 +3407,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 mm_config.n_gpu_layers = multimodal_gpu_layers;
                 mm_config.ctx_size = multimodal_context_size;
                 mm_config.n_threads = multimodal_threads;
-                mm_config.use_gpu = body.value("use_gpu", true);
+                mm_config.use_gpu = body.value("use_gpu", multimodal_gpu_layers != 0);
 
                 success = multimodal_bridge->load_model(mm_config);
 
@@ -3157,6 +3425,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 success = manager_->load_model(
                     name, path, false, DomainType::General,
                     GPUConfig::with_layers(requested_gpu_layers));
+                loaded_as_text = success;
             }
         }
 
@@ -3165,7 +3434,9 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
 
         if (success) {
             bool active = false;
-            if (detected_type == ModelType::TEXT_LLM) {
+            // Vision-named models loaded without a projector are served as text.
+            if (loaded_as_text) {
+                detected_type = ModelType::TEXT_LLM;
                 active = manager_->switch_model(name);
                 if (!active) {
                     send_error(
@@ -3297,7 +3568,16 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
         }
 #endif
 
-        // If not a diffusion model, try unloading from LLM manager
+#ifdef SNAPLLM_HAS_MULTIMODAL
+        if (!unloaded && get_multimodal_bridge()->get_model_name() == name) {
+            get_multimodal_bridge()->unload();
+            unloaded = true;
+            model_type = "vision";
+            std::cout << "[Server] Unloaded vision model: " << name << std::endl;
+        }
+#endif
+
+        // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded && manager_->is_loaded(name)) {
             manager_->unload_model(name);
             unloaded = true;
@@ -3342,8 +3622,11 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             send_error(res, validation_error);
             return;
         }
-        auto canonical = limits::canonical_path_within_roots(
-            request_path_roots(config_), fs::path(path));
+        const auto roots = [this] {
+            std::shared_lock<std::shared_mutex> lock(config_mutex_);
+            return request_path_roots(config_);
+        }();
+        auto canonical = limits::canonical_path_within_roots(roots, fs::path(path));
         if (!canonical) {
             send_error(
                 res,
@@ -3367,7 +3650,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             return;
         }
 
-        // Scan for .gguf files
+        // Scan for GGUF models and safetensors diffusion checkpoints
         constexpr size_t kMaximumScannedModels = 10000;
         constexpr auto kMaximumScanDuration = std::chrono::seconds(5);
         const auto scan_started = std::chrono::steady_clock::now();
@@ -3385,17 +3668,15 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             if (entry.is_regular_file()) {
                 std::string filename = entry.path().filename().string();
                 std::string ext = entry.path().extension().string();
+                const std::string model_name = entry.path().stem().string();
 
                 // Convert extension to lowercase for comparison
                 std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-                if (ext == ".gguf") {
+                if (ext == ".gguf" || ext == ".safetensors") {
                     // Get file info
                     auto file_size = fs::file_size(entry.path());
                     auto last_write = fs::last_write_time(entry.path());
-
-                    // Extract model name from filename (remove .gguf extension)
-                    std::string model_name = filename.substr(0, filename.length() - 5);
 
                     // Determine quantization from filename
                     std::string quantization = "unknown";
@@ -3437,7 +3718,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
         };
 
         send_json(res, response.dump());
-        std::cout << "[Server] Found " << models.size() << " GGUF models in " << path << std::endl;
+        std::cout << "[Server] Found " << models.size() << " models in " << path << std::endl;
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -4361,13 +4642,13 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
         json response = {
             {"status", "success"},
             {"response", result.response},
-            {"model", multimodal_bridge->get_model_info()},
+            {"model", multimodal_bridge->get_model_name()},
             {"generation_time_s", generation_time},
             {"tokens_per_second", result.tokens_per_second}
         };
 
         total_tokens_ += result.tokens_generated;
-        record_model_metrics(multimodal_bridge->get_model_info(),
+        record_model_metrics(multimodal_bridge->get_model_name(),
                              static_cast<uint64_t>(result.tokens_generated),
                              generation_time * 1000.0);
         send_json(res, response.dump());

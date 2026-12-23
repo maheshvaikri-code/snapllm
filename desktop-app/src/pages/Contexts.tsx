@@ -60,6 +60,7 @@ import {
   Context,
   ModelInfo,
 } from '../lib/api';
+import { loadedTextModels } from '../lib/modelRouting';
 import { Button, IconButton, Badge, Card, Toggle, Modal } from '../components/ui';
 
 // ============================================================================
@@ -145,7 +146,7 @@ export default function Contexts() {
     refetchInterval: 5000,
   });
 
-  const loadedModels = modelsData?.models?.filter((model) => model.status === 'loaded' || !model.status) || [];
+  const loadedModels = loadedTextModels(modelsData?.models);
 
   // Mutations
   const ingestMutation = useMutation({

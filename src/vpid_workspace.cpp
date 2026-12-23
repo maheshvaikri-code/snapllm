@@ -149,7 +149,14 @@ bool VPIDWorkspace::create_or_open_file() {
         // Set file size
         FILE_END_OF_FILE_INFO eofInfo;
         eofInfo.EndOfFile.QuadPart = total_size_;
-        if (!SetFileInformationByHandle(file_handle_, FileEndOfFileInfo, &eofInfo, sizeof(eofInfo))) {
+        const bool resized = SetFileInformationByHandle(
+            file_handle_, FileEndOfFileInfo, &eofInfo, sizeof(eofInfo)) != 0;
+        if (!resized && current_size.QuadPart > static_cast<LONGLONG>(total_size_)) {
+            // Another process may still map the larger file. Shrinking is only
+            // an optimization, so keep the current size and retry next time.
+            std::cerr << "[vPID] Could not shrink workspace file: " << GetLastError() << std::endl;
+            total_size_ = static_cast<size_t>(current_size.QuadPart);
+        } else if (!resized) {
             std::cerr << "[vPID] SetFileInformationByHandle failed: " << GetLastError() << std::endl;
             return false;
         }

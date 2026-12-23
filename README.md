@@ -193,6 +193,14 @@ export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
 
+This builds the CPU image and mounts `./models`. To use another folder, set
+`SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
+NVIDIA GPU, add the CUDA profile explicitly:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
+```
+
 ### Docker Hub image
 
 Tagged releases publish a CPU image to Docker Hub as
@@ -812,6 +820,22 @@ Options:
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
 | `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots; bounded by HTTP workers and defaults to 1 for GPU safety | `1` |
+
+### Changing Settings from the UI
+
+Server Settings saves to the config file. These take effect immediately: the
+models path, cache precision, inference slots, and the API key. Host, port,
+workspace root, timeout, CORS, and HTTP workers need **Restart Server**, which
+releases loaded models and ingested contexts.
+
+- **Models path:** a folder the server can see. In Docker that is `/models` or a
+  folder below it; choose the host folder with `SNAPLLM_HOST_MODELS_PATH`. A
+  saved path is kept until `SNAPLLM_MODELS_PATH` itself changes.
+- **Cache precision:** `fp8` (default), `fp16`, or `fp4` for the memory each
+  conversation uses. Model weights keep the precision of their GGUF file.
+- **API key:** can be changed in Settings unless `SNAPLLM_API_KEY` sets it.
+  Loopback-only servers do not use a key.
+- Options given on the server command line, such as `--port`, are read-only.
 
 ---
 

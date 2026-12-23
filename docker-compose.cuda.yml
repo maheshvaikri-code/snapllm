@@ -1,0 +1,14 @@
+# Opt-in NVIDIA GPU profile. Not loaded automatically; request it explicitly:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
+#
+# Requires an NVIDIA GPU and the NVIDIA Container Toolkit. Choose the host
+# models folder with SNAPLLM_HOST_MODELS_PATH (for example D:/Models).
+services:
+  snapllm:
+    image: maheshvaikri/snapllm:cuda
+    build:
+      dockerfile: Dockerfile.cuda
+      args:
+        SNAPLLM_CUDA: "ON"
+    gpus: all

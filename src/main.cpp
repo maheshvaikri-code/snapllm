@@ -41,7 +41,12 @@ using json = nlohmann::json;
 #define isatty _isatty
 #define fileno _fileno
 #else
+#include <fcntl.h>
 #include <unistd.h>
+#include <cerrno>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 // Get default workspace path based on OS
@@ -94,36 +99,62 @@ static std::string get_default_config_path() {
 #endif
 }
 
-static std::string generate_runtime_api_key() {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::random_device random;
-    std::uniform_int_distribution<unsigned int> byte(0, 255);
+static std::filesystem::path get_api_key_path(const std::string& config_path) {
+    const char* key_file_env = std::getenv("SNAPLLM_API_KEY_FILE");
+    return key_file_env && *key_file_env
+        ? std::filesystem::path(key_file_env)
+        : std::filesystem::path(config_path).parent_path() / "api_key";
+}
+
+static std::string load_or_generate_api_key(const std::filesystem::path& key_path) {
+    std::ifstream input(key_path);
     std::string key;
-    key.reserve(64);
-    for (int i = 0; i < 32; ++i) {
-        const unsigned int value = byte(random);
-        key.push_back(hex[(value >> 4) & 0x0f]);
-        key.push_back(hex[value & 0x0f]);
+    if (input && std::getline(input, key) && snapllm::security::meets_api_key_policy(key)) {
+        // Keys written by earlier releases used the default permissions.
+        std::error_code ignored;
+        std::filesystem::permissions(
+            key_path,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+            ignored);
+        return key;
+    }
+    key = snapllm::security::generate_api_key();
+    if (!snapllm::security::write_api_key_file(key_path, key)) {
+        std::cerr << "[Server] Warning: could not store the API key in " << key_path
+                  << "; a new key will be generated on the next start\n";
     }
     return key;
 }
 
-static std::string load_or_generate_api_key(const std::string& config_path) {
-    const char* key_file_env = std::getenv("SNAPLLM_API_KEY_FILE");
-    const std::filesystem::path key_path = key_file_env && *key_file_env
-        ? std::filesystem::path(key_file_env)
-        : std::filesystem::path(config_path).parent_path() / "api_key";
-    std::ifstream input(key_path);
-    std::string key;
-    if (input && std::getline(input, key) && snapllm::security::meets_api_key_policy(key)) {
-        return key;
-    }
-    key = generate_runtime_api_key();
+/**
+ * Replace this process with a fresh copy of itself. The process ID stays the
+ * same, so Docker and the daemon PID file keep tracking the right process.
+ * Returns only on failure.
+ */
+static int restart_process(char* argv[]) {
+#ifdef _WIN32
+    (void)argv;
+    return 1;
+#else
+    std::string executable = "/proc/self/exe";
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    executable.assign(size, '\0');
+    _NSGetExecutablePath(executable.data(), &size);
+#endif
+    // Do not leak sockets, model files, or device handles into the new image.
     std::error_code error;
-    std::filesystem::create_directories(key_path.parent_path(), error);
-    std::ofstream output(key_path, std::ios::trunc);
-    if (output) output << key << '\n';
-    return key;
+    for (const auto& entry : std::filesystem::directory_iterator("/dev/fd", error)) {
+        const int fd = std::atoi(entry.path().filename().c_str());
+        if (fd > STDERR_FILENO) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    setenv("SNAPLLM_RESTARTED", "1", 1);
+    std::cout << "[Server] Restarting..." << std::endl;
+    execv(executable.c_str(), argv);
+    std::cerr << "[Server] Restart failed: " << std::strerror(errno) << "\n";
+    return 1;
+#endif
 }
 
 static bool load_config_file(const std::string& path, json& out, std::string& error) {
@@ -449,6 +480,8 @@ int main(int argc, char** argv) {
     int default_ram_budget_mb = 16384;
     std::string default_strategy = "balanced";
     bool enable_gpu = true;
+    CachePrecision cache_precision = CachePrecision::FP8;
+    std::vector<std::string> launch_managed_fields;
     std::string ui_dir = "";
     std::string config_path = get_default_config_path();
     std::string server_api_key;
@@ -535,21 +568,30 @@ int main(int argc, char** argv) {
         if (try_get_bool(persisted_config, "runtime", "enable_gpu", config_gpu)) {
             enable_gpu = config_gpu;
         }
+        std::string config_precision;
+        if (try_get_string(persisted_config, "runtime", "cache_precision", config_precision)) {
+            cache_precision = parse_cache_precision(config_precision).value_or(cache_precision);
+        }
     } else if (!config_error.empty()) {
         std::cerr << "[Config] Warning: " << config_error << std::endl;
     }
 
-    // Deployment-provided mounts are authoritative. A shared Docker config
-    // volume may contain a native Windows path from an earlier run; applying
-    // that path would make the container scan the wrong filesystem. The
-    // deployment environment must win on every restart, not only when the
-    // stale path happens not to exist.
-    if (!deployment_workspace_root.empty()) {
-        workspace_root = deployment_workspace_root;
-    }
-    if (!deployment_models_path.empty()) {
-        default_models_path = deployment_models_path;
-    }
+    // Deployment-provided mounts win over a config file that came from
+    // somewhere else: a shared Docker config volume may contain a native
+    // Windows path from an earlier run. A path the user saved while this same
+    // deployment was running is a deliberate choice, so that one is kept.
+    auto apply_deployment_path = [&](const std::string& deployed, const char* record_key,
+                                     std::string& path) {
+        if (deployed.empty()) return;
+        std::string recorded;
+        std::error_code path_error;
+        const bool chosen_here =
+            try_get_string(persisted_config, "workspace", record_key, recorded) &&
+            recorded == deployed && std::filesystem::is_directory(path, path_error);
+        if (!chosen_here) path = deployed;
+    };
+    apply_deployment_path(deployment_workspace_root, "deployment_root", workspace_root);
+    apply_deployment_path(deployment_models_path, "deployment_models_path", default_models_path);
 
     // Resolve relative settings once at startup so the API, scanner, and
     // model loader all see the same absolute, normalized path. This also
@@ -605,6 +647,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--workspace-root" && i + 1 < argc) {
             workspace_root = argv[++i];
+            launch_managed_fields.push_back("workspace_root");
         }
         else if (arg == "--load-model" && i + 2 < argc) {
             std::string name = argv[++i];
@@ -695,9 +738,11 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--host" && i + 1 < argc) {
             server_host = argv[++i];
+            launch_managed_fields.push_back("host");
         }
         else if (arg == "--port" && i + 1 < argc) {
             server_port = std::stoi(argv[++i]);
+            launch_managed_fields.push_back("port");
         }
         else if (arg == "--ui-dir" && i + 1 < argc) {
             ui_dir = argv[++i];
@@ -880,8 +925,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        const bool api_key_from_environment = !server_api_key.empty();
+        const auto api_key_path = get_api_key_path(config_path);
         if (!security::is_loopback_host(server_host) && server_api_key.empty()) {
-            server_api_key = load_or_generate_api_key(config_path);
+            server_api_key = load_or_generate_api_key(api_key_path);
             std::cout << "[Server] Runtime API key: " << server_api_key << "\n"
                       << "[Server] The key is available to the local UI bootstrap and persisted in the runtime config volume.\n";
         }
@@ -903,6 +950,15 @@ int main(int argc, char** argv) {
         config.ui_dir = ui_dir;
         config.api_key = server_api_key;
         config.allowed_origins = allowed_origins;
+        config.cache_precision = cache_precision;
+        config.api_key_path = api_key_path.string();
+        config.api_key_from_environment = api_key_from_environment;
+        config.deployment_workspace_root = deployment_workspace_root;
+        config.deployment_models_path = deployment_models_path;
+        config.launch_managed_fields = launch_managed_fields;
+#ifndef _WIN32
+        config.restart_supported = true;
+#endif
 
         std::unique_ptr<SnapLLMServer> server;
         try {
@@ -925,6 +981,13 @@ int main(int argc, char** argv) {
             return 1;
         }
 
+        if (server->restart_requested()) {
+            // Release models and the PID file before the new image starts.
+            server_manager.reset();
+            server.reset();
+            daemon_guard.reset();
+            return restart_process(argv);
+        }
         return 0;  // Server exited cleanly
     }
 

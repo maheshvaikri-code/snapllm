@@ -34,6 +34,7 @@ import {
   List,
   Grid,
 } from 'lucide-react';
+import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { listModels, generateBatch, BatchGenerateRequest, BatchGenerateResponse, BatchResultItem } from '../lib/api';
 import { Button, IconButton, Badge, Card, Toggle } from '../components/ui';
 import { MarkdownRenderer } from '../components/ui/MarkdownRenderer';
@@ -80,7 +81,7 @@ export default function BatchProcessing() {
   const [batchItems, setBatchItems] = useState<BatchItem[]>([
     { id: crypto.randomUUID(), prompt: '', status: 'pending' },
   ]);
-  const [selectedModel, setSelectedModel] = useState('');
+  const [chosenModel, setChosenModel] = useState('');
   const [maxTokens, setMaxTokens] = useState(256);
   const [temperature, setTemperature] = useState(0.7);
   const [systemPrompt, setSystemPrompt] = useState('');
@@ -106,7 +107,8 @@ export default function BatchProcessing() {
     refetchInterval: 5000,
   });
 
-  const loadedModels = modelsResponse?.models?.filter((m: any) => m.status === 'loaded') || [];
+  const loadedModels = loadedTextModels(modelsResponse?.models);
+  const selectedModel = resolveLoadedModelId(chosenModel, loadedModels);
 
   // Batch mutation
   const batchMutation = useMutation({
@@ -344,7 +346,7 @@ export default function BatchProcessing() {
         {/* Model Selector */}
         <select
           value={selectedModel}
-          onChange={(e) => setSelectedModel(e.target.value)}
+          onChange={(e) => setChosenModel(e.target.value)}
           disabled={modelsLoading || loadedModels.length === 0}
           className="px-3 py-2 rounded-lg bg-white dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[180px]"
         >

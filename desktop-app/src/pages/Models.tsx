@@ -71,6 +71,7 @@ import {
   WorkspaceFolderInfo,
   isTauriAvailable,
   detectModelType,
+  isProjectorFile,
   getModelTypeLabel,
   getModelTypeBadgeColor,
   ModelInfo,
@@ -1010,6 +1011,7 @@ export default function Models() {
   const [modelsFolder, setModelsFolder] = useState<string>(getDefaultModelsPath());
   const [modelsFolderDirty, setModelsFolderDirty] = useState(false);
   const [folderModels, setFolderModels] = useState<string[]>([]);
+  const [projectorFiles, setProjectorFiles] = useState<string[]>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [showWorkspaceManager, setShowWorkspaceManager] = useState(false);
@@ -1042,14 +1044,15 @@ export default function Models() {
       console.log('[Models] Scanning folder:', modelsFolder);
       const models = await scanFolder(modelsFolder);
       console.log('[Models] Scan result:', models);
-      setFolderModels(models);
+      setFolderModels(models.filter(model => !isProjectorFile(model)));
+      setProjectorFiles(models.filter(isProjectorFile));
       if (models.length === 0) {
-        setScanError('No GGUF models found. Make sure the SnapLLM server is running on port 6930.');
+        setScanError(`No GGUF or safetensors models found in ${modelsFolder}.`);
       }
     } catch (error: any) {
       console.error('[Models] Error scanning folder:', handleApiError(error));
       setFolderModels([]);
-      setScanError(`Scan failed: ${error?.message || 'Server may be offline'}`);
+      setScanError(`Scan failed: ${handleApiError(error)}`);
     } finally {
       setIsScanning(false);
     }
@@ -1065,7 +1068,8 @@ export default function Models() {
       setIsScanning(true);
       try {
         const models = await scanFolder(folder);
-        setFolderModels(models);
+        setFolderModels(models.filter(model => !isProjectorFile(model)));
+        setProjectorFiles(models.filter(isProjectorFile));
       } catch (error) {
         console.error('[Models] Error scanning folder:', handleApiError(error));
         setFolderModels([]);
@@ -1125,7 +1129,7 @@ export default function Models() {
     retry: false,
   });
 
-  const { data: availableModels, isLoading: isLoadingAvailable } = useQuery({
+  const { data: availableFiles, isLoading: isLoadingAvailable } = useQuery({
     queryKey: ['available-models'],
     queryFn: scanModelsFolder,
     refetchInterval: 10000,
@@ -1137,9 +1141,22 @@ export default function Models() {
     refetchInterval: 10000,
   });
 
+  const availableModels = availableFiles?.filter(file => !isProjectorFile(file));
   const models = modelsResponse?.models || [];
   const modelsErrorMessage = modelsLoadError ? handleApiError(modelsLoadError) : '';
   const modelsAuthRequired = /authentication required|unauthorized|401/i.test(modelsErrorMessage);
+
+  // Companion paths belong to one model; never carry them into the next load.
+  const resetLoadForm = () => {
+    setModelId('');
+    setFilePath('');
+    setModelType('auto');
+    setVaePath('');
+    setT5xxlPath('');
+    setClipLPath('');
+    setClipGPath('');
+    setMmprojPath('');
+  };
 
   // Mutations
   const loadMutation = useMutation({
@@ -1149,11 +1166,10 @@ export default function Models() {
       setNotification({ type: 'success', message: `Model "${modelId}" loaded successfully!` });
       setTimeout(() => setNotification(null), 5000);
       setShowLoadForm(false);
-      setModelId('');
-      setFilePath('');
+      resetLoadForm();
     },
     onError: (error: any) => {
-      setNotification({ type: 'error', message: `Failed to load model: ${error.message}` });
+      setNotification({ type: 'error', message: `Failed to load model: ${handleApiError(error)}` });
       setTimeout(() => setNotification(null), 8000);
     },
   });
@@ -1166,7 +1182,7 @@ export default function Models() {
       setTimeout(() => setNotification(null), 5000);
     },
     onError: (error: any) => {
-      setNotification({ type: 'error', message: `Failed to unload model: ${error.message || 'Unknown error'}` });
+      setNotification({ type: 'error', message: `Failed to unload model: ${handleApiError(error)}` });
       setTimeout(() => setNotification(null), 8000);
     },
   });
@@ -1174,15 +1190,14 @@ export default function Models() {
   const handleFilePathChange = (path: string) => {
     setFilePath(path);
     if (path) {
-      const filename = path.split('/').pop()?.replace('.gguf', '').replace('.safetensors', '') || '';
+      const filename = path.split(/[/\\]/).pop()?.replace(/\.(gguf|safetensors)$/i, '') || '';
       const cleanId = filename.toLowerCase().replace(/[^a-z0-9]/g, '-');
       setModelId(cleanId);
 
       // Auto-detect model type based on filename
       const detectedType = detectModelType(path);
-      if (detectedType !== 'unknown') {
-        setModelType(detectedType as 'llm' | 'diffusion' | 'vision');
-      }
+      // Let the server decide for types this form has no option for.
+      setModelType(detectedType === 'unknown' || detectedType === 'video' ? 'auto' : detectedType);
     }
   };
 
@@ -1422,7 +1437,7 @@ export default function Models() {
                             {model.engine || (modelType === 'diffusion' ? 'stable-diffusion' : 'llama.cpp')}
                           </span>
                           <span className="flex items-center gap-1">
-                            {model.device === 'CUDA' ? <Zap className="w-3 h-3" /> : <Cpu className="w-3 h-3" />}
+                            {model.device === 'gpu' ? <Zap className="w-3 h-3" /> : <Cpu className="w-3 h-3" />}
                             {model.device}
                           </span>
                           {model.strategy && (
@@ -1822,7 +1837,7 @@ export default function Models() {
               </div>
 
               {/* Multi-file Options - Show for Diffusion/Video/Vision */}
-              {filePath && (detectModelType(filePath) === 'diffusion' || modelType === 'diffusion') && (
+              {filePath && modelType === 'diffusion' && (
                 <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
                   <div className="flex items-center gap-2 mb-3">
                     <AlertCircle className="w-4 h-4 text-amber-600" />
@@ -1879,7 +1894,7 @@ export default function Models() {
               )}
 
               {/* Vision Model Options */}
-              {filePath && (detectModelType(filePath) === 'vision' || modelType === 'vision') && (
+              {filePath && modelType === 'vision' && (
                 <div className="p-4 rounded-xl bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
                   <div className="flex items-center gap-2 mb-3">
                     <Eye className="w-4 h-4 text-purple-600" />
@@ -1895,9 +1910,13 @@ export default function Models() {
                       type="text"
                       value={mmprojPath}
                       onChange={(e) => setMmprojPath(e.target.value)}
+                      list="mmproj-files"
                       placeholder="path/to/mmproj-model.gguf"
                       className="w-full px-2 py-1.5 text-sm rounded border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900"
                     />
+                    <datalist id="mmproj-files">
+                      {projectorFiles.map(file => <option key={file} value={file} />)}
+                    </datalist>
                   </div>
                   <p className="text-xs text-purple-700 dark:text-purple-300 mt-2">
                     Required for Gemma-3, Qwen-VL, LLaVA, and other vision-language models.
@@ -1934,11 +1953,7 @@ export default function Models() {
                 <div className="flex gap-2">
                   <Button variant="secondary" onClick={() => {
                     setShowLoadForm(false);
-                    setVaePath('');
-                    setT5xxlPath('');
-                    setClipLPath('');
-                    setClipGPath('');
-                    setMmprojPath('');
+                    resetLoadForm();
                   }}>
                     Cancel
                   </Button>
@@ -1949,11 +1964,13 @@ export default function Models() {
                       file_path: filePath,
                       strategy,
                       model_type: modelType,
-                      vae_path: vaePath || undefined,
-                      t5xxl_path: t5xxlPath || undefined,
-                      clip_l_path: clipLPath || undefined,
-                      clip_g_path: clipGPath || undefined,
-                      mmproj_path: mmprojPath || undefined,
+                      ...(modelType === 'diffusion' ? {
+                        vae_path: vaePath || undefined,
+                        t5xxl_path: t5xxlPath || undefined,
+                        clip_l_path: clipLPath || undefined,
+                        clip_g_path: clipGPath || undefined,
+                      } : {}),
+                      ...(modelType === 'vision' ? { mmproj_path: mmprojPath || undefined } : {}),
                     })}
                     disabled={!filePath || loadMutation.isPending}
                     className="bg-gradient-to-r from-brand-500 to-brand-600 hover:from-brand-600 hover:to-brand-700"

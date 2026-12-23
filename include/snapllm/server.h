@@ -11,6 +11,10 @@
  *   GET  /v1/models                   - List models (OpenAI format)
  *   POST /v1/chat/completions         - Chat completion (OpenAI format)
  *   POST /v1/messages                 - Messages API (Anthropic format) - Claude Code compatible
+ *   GET  /api/v1/config               - Live and saved settings
+ *   POST /api/v1/config               - Save settings, applying what can be applied live
+ *   POST /api/v1/auth/key             - Set or generate the API key
+ *   POST /api/v1/server/restart       - Restart the server process
  *   GET  /api/v1/models               - List models (extended format)
  *   POST /api/v1/models/load          - Load a model
  *   POST /api/v1/models/switch        - Switch active model
@@ -43,6 +47,7 @@
 #include "model_manager.h"
 #include "request_router.h"
 #include "context_manager.h"
+#include "cache_precision.h"
 #include <string>
 #include <memory>
 #include <atomic>
@@ -50,6 +55,8 @@
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
+#include <thread>
 #include <condition_variable>
 #include <exception>
 
@@ -84,6 +91,13 @@ struct ServerConfig {
     std::string default_strategy = "balanced"; ///< UI default strategy
     bool enable_gpu = true;                  ///< UI hint for GPU availability
     std::string ui_dir = "";                 ///< Web UI static files directory (auto-detected)
+    CachePrecision cache_precision = CachePrecision::FP8; ///< KV cache storage precision
+    std::string api_key_path = "";           ///< File holding the generated API key
+    bool api_key_from_environment = false;   ///< Key is owned by SNAPLLM_API_KEY; do not rotate it
+    std::string deployment_workspace_root = ""; ///< SNAPLLM_WORKSPACE_ROOT, when set
+    std::string deployment_models_path = "";    ///< SNAPLLM_MODELS_PATH, when set
+    std::vector<std::string> launch_managed_fields; ///< Settings fixed by command-line options
+    bool restart_supported = false;          ///< Owner restarts the process after start() returns
 };
 
 /**
@@ -140,6 +154,9 @@ public:
      */
     bool is_running() const;
 
+    /** True when start() returned because a client asked for a restart. */
+    bool restart_requested() const { return restart_requested_; }
+
     /**
      * @brief Get the model manager for pre-loading models
      *
@@ -154,7 +171,16 @@ public:
     const ServerConfig& get_config() const { return config_; }
 
 private:
+    // Values in effect. Fields that can change while running (API key, models
+    // path, UI defaults, cache precision) are guarded by config_mutex_.
     ServerConfig config_;
+    // Values in the config file; they differ from config_ until a restart.
+    ServerConfig saved_config_;
+    mutable std::shared_mutex config_mutex_;
+    std::mutex config_update_mutex_;
+    std::string instance_id_;
+    std::atomic<bool> restart_requested_{false};
+    std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
     std::unique_ptr<ContextManager> context_manager_;
     WorkspacePaths workspace_paths_;
@@ -206,6 +232,9 @@ private:
     bool authorize_request(const httplib::Request& req, httplib::Response& res,
                            bool require_authentication);
     bool dispatch_post(const httplib::Request& req, httplib::Response& res);
+    std::string current_api_key() const;
+    void handle_api_key_update(const httplib::Request& req, httplib::Response& res);
+    void handle_restart(const httplib::Request& req, httplib::Response& res);
 
     // === Endpoint Handlers ===
 

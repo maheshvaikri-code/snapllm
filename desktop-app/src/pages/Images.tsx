@@ -56,6 +56,7 @@ import {
   handleApiError,
   listDiffusionModels,
 } from '../lib/api';
+import { resolveLoadedModelId } from '../lib/modelRouting';
 import { useModelStore } from '../store';
 import { Button, IconButton, Badge, Card, Progress, Modal } from '../components/ui';
 
@@ -173,7 +174,7 @@ export default function Images() {
 
   // State
   const [prompt, setPrompt] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [chosenModel, setChosenModel] = useState('');
   const [generatedImages, setGeneratedImages] = useState<GeneratedImage[]>(() => {
     // Load from localStorage
     const saved = localStorage.getItem('snapllm_generated_images');
@@ -282,6 +283,7 @@ export default function Images() {
 
   // Diffusion models only
   const diffusionModels = diffusionModelsResponse?.models?.filter((m: any) => m.status === 'loaded') || [];
+  const selectedModel = resolveLoadedModelId(chosenModel, diffusionModels);
 
   // Calculate statistics
   const stats = useMemo((): GenerationStats => {
@@ -623,7 +625,7 @@ export default function Images() {
           <div className="relative">
             <select
               value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              onChange={(e) => setChosenModel(e.target.value)}
               className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
             >
               <option value="">Select model...</option>

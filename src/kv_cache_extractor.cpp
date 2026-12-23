@@ -57,7 +57,9 @@ KVCacheExtractor::~KVCacheExtractor() {
 // Context/Model Access
 //=============================================================================
 
-llama_context* KVCacheExtractor::get_context(const std::string& model_name) {
+llama_context* KVCacheExtractor::get_context(
+    const std::string& model_name,
+    std::optional<CachePrecision> precision) {
     std::lock_guard<std::mutex> lock(context_cache_mutex_);
 
     // Check cache first
@@ -78,7 +80,8 @@ llama_context* KVCacheExtractor::get_context(const std::string& model_name) {
     }
     if (context_bridge) {
         auto [created_context, lease] =
-            context_bridge->create_leased_inference_context(model_name);
+            context_bridge->create_leased_inference_context(
+                model_name, 2048, 512, precision);
         ctx = created_context;
         if (ctx) {
             cached_context_leases_[model_name] = std::move(lease);
@@ -432,16 +435,23 @@ KVInjectionResult KVCacheExtractor::inject(
         return result;
     }
 
-    // Clear existing sequence
-    llama_memory_seq_rm(llama_get_memory(ctx), sequence_id, -1, -1);
+    auto restore = [&](llama_context* target) {
+        llama_memory_seq_rm(llama_get_memory(target), sequence_id, -1, -1);
+        return llama_state_seq_set_data(
+            target, kv_state.data(), kv_state.size(), sequence_id);
+    };
+    size_t bytes_set = restore(ctx);
 
-    // Restore KV state
-    size_t bytes_set = llama_state_seq_set_data(
-        ctx,
-        kv_state.data(),
-        kv_state.size(),
-        sequence_id
-    );
+    // A state only fits a context of the precision it was saved with. After the
+    // user changes the setting, reopen older contexts at their own precision.
+    for (const auto precision :
+         {CachePrecision::FP16, CachePrecision::FP8, CachePrecision::FP4}) {
+        if (bytes_set == kv_state.size()) break;
+        clear_context_cache(model_name);
+        ctx = get_context(model_name, precision);
+        if (!ctx) break;
+        bytes_set = restore(ctx);
+    }
 
     auto end = std::chrono::high_resolution_clock::now();
     result.inject_time_ms = std::chrono::duration<double, std::milli>(end - start).count();

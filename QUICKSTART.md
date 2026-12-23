@@ -215,6 +215,14 @@ export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
 
+This builds the CPU image and mounts `./models`. To use another folder, set
+`SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
+NVIDIA GPU, add the CUDA profile explicitly:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
+```
+
 The image runs as an unprivileged user. Compose mounts `./models` read-only and
 `./workspace` read/write, drops Linux capabilities, and uses a read-only root
 filesystem. API-supplied model and workspace paths are canonicalized and must

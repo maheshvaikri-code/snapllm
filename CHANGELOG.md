@@ -1,4 +1,22 @@
 # Changelog
+
+## Unreleased
+
+- Stop reserving 6x the model size (at least 10 GB) per model for an unused
+  FP32 workspace file. Existing files shrink to 1 MiB when their model is next
+  loaded; any FP32 data left in them by older releases is discarded.
+- Add a Cache Precision setting for conversation (KV) caches: `fp8` (new
+  default), `fp16`, or `fp4`. Models that do not support a compressed cache
+  use `fp16`.
+- Apply the models path from Settings immediately and keep it across restarts,
+  including in Docker. Reject folders the server cannot see.
+- Add Restart Server to Settings (`POST /api/v1/server/restart`, not available
+  for the Windows server outside SnapLLM Desktop).
+- Add real API key changes (`POST /api/v1/auth/key`), report a missing or wrong
+  key as such instead of "Server offline", and store the key file owner-only.
+- Offer the automatic API key bootstrap only to requests using a loopback host.
+- Stop Settings from saving half-typed values and old drafts.
+
 ## 1.17.46
 
 - Restrict no-think sanitization to empty leading reasoning shells; preserve non-empty reasoning blocks for API consumers.

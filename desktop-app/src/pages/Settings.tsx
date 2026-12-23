@@ -13,10 +13,12 @@ import {
   Server,
   Settings,
   Sparkles,
+  RefreshCw,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
 import {
+  CachePrecision,
   ConfigResponse,
   ConfigUpdateRequest,
   getConfig,
@@ -25,10 +27,13 @@ import {
   getDefaultModelsPath,
   getDefaultWorkspacePath,
   getRuntimeApiKeyValidationError,
-  bootstrapRuntimeApiKey,
   handleApiError,
+  isAuthenticationError,
+  requestServerRestart,
   setRuntimeApiKey,
   updateConfig,
+  updateServerApiKey,
+  waitForServerRestart,
   isTauriAvailable,
 } from '../lib/api';
 import { daemonCommand } from '../lib/daemon';
@@ -39,6 +44,12 @@ const STRATEGY_OPTIONS = [
   { value: 'conservative', label: 'Conservative' },
   { value: 'aggressive', label: 'Aggressive' },
   { value: 'performance', label: 'Performance' },
+];
+
+const PRECISION_OPTIONS: { value: CachePrecision; label: string }[] = [
+  { value: 'fp8', label: 'FP8 (default, half of FP16)' },
+  { value: 'fp16', label: 'FP16 (best quality, largest)' },
+  { value: 'fp4', label: 'FP4 (smallest, lower quality)' },
 ];
 
 export type SettingsFormState = {
@@ -54,6 +65,7 @@ export type SettingsFormState = {
   default_ram_budget_mb: string;
   default_strategy: string;
   enable_gpu: boolean;
+  cache_precision: CachePrecision;
 };
 
 const formatGb = (mb?: number) => {
@@ -68,10 +80,15 @@ const formatValue = (value?: string | number | boolean) => {
 };
 
 const isWindows = typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('windows');
-const SETTINGS_DRAFT_KEY = 'snapllm_settings_draft';
+// Only an explicit Save while offline creates a draft. Earlier versions stored
+// every visit under 'snapllm_settings_draft' and later sent those stale values
+// to the server, so that key is discarded.
+const SETTINGS_DRAFT_KEY = 'snapllm_settings_offline_draft';
+const LEGACY_DRAFT_KEY = 'snapllm_settings_draft';
 
 const readSettingsDraft = (): SettingsFormState | null => {
   try {
+    localStorage.removeItem(LEGACY_DRAFT_KEY);
     const raw = localStorage.getItem(SETTINGS_DRAFT_KEY);
     return raw ? JSON.parse(raw) as SettingsFormState : null;
   } catch {
@@ -79,7 +96,9 @@ const readSettingsDraft = (): SettingsFormState | null => {
   }
 };
 
-const mapConfigToForm = (config: ConfigResponse): SettingsFormState => {
+/** Edit the saved values: live ones may be older while a restart is pending. */
+export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => {
+  const config = response.saved ?? response;
   const defaultWorkspaceBase = getDefaultWorkspacePath();
   const defaultModelsBase = getDefaultModelsPath();
   const defaultWorkspace = isWindows ? defaultWorkspaceBase.replace(/\//g, '\\') : defaultWorkspaceBase;
@@ -98,6 +117,7 @@ const mapConfigToForm = (config: ConfigResponse): SettingsFormState => {
     default_ram_budget_mb: String(config.default_ram_budget_mb ?? 16384),
     default_strategy: config.default_strategy || 'balanced',
     enable_gpu: config.enable_gpu ?? true,
+    cache_precision: config.cache_precision ?? 'fp8',
   };
 };
 
@@ -174,26 +194,36 @@ const validateForm = (values: SettingsFormState): SettingsErrors => {
   return errors;
 };
 
-export const buildConfigUpdatePayload = (formState: SettingsFormState): ConfigUpdateRequest => ({
-  server: {
-    host: formState.host.trim(),
-    port: Number(formState.port),
-    cors_enabled: formState.cors_enabled,
-    timeout_seconds: Number(formState.timeout_seconds),
-    max_concurrent_requests: Number(formState.max_concurrent_requests),
-    max_active_inferences: Number(formState.max_active_inferences),
-  },
-  workspace: {
-    workspace_root: formState.workspace_root.trim(),
-    default_models_path: formState.default_models_path.trim(),
-  },
-  runtime: {
-    max_models: Number(formState.max_models),
-    default_ram_budget_mb: Number(formState.default_ram_budget_mb),
-    default_strategy: formState.default_strategy,
-    enable_gpu: formState.enable_gpu,
-  },
-});
+/** Options fixed on the server's command line are left out: it rejects them. */
+export const buildConfigUpdatePayload = (
+  formState: SettingsFormState,
+  managedFields: string[] = [],
+): ConfigUpdateRequest => {
+  const editable = <T extends object>(section: T): Partial<T> => Object.fromEntries(
+    Object.entries(section).filter(([key]) => !managedFields.includes(key)),
+  ) as Partial<T>;
+  return {
+    server: editable({
+      host: formState.host.trim(),
+      port: Number(formState.port),
+      cors_enabled: formState.cors_enabled,
+      timeout_seconds: Number(formState.timeout_seconds),
+      max_concurrent_requests: Number(formState.max_concurrent_requests),
+      max_active_inferences: Number(formState.max_active_inferences),
+    }),
+    workspace: editable({
+      workspace_root: formState.workspace_root.trim(),
+      default_models_path: formState.default_models_path.trim(),
+    }),
+    runtime: {
+      max_models: Number(formState.max_models),
+      default_ram_budget_mb: Number(formState.default_ram_budget_mb),
+      default_strategy: formState.default_strategy,
+      enable_gpu: formState.enable_gpu,
+      cache_precision: formState.cache_precision,
+    },
+  };
+};
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -214,7 +244,6 @@ export default function SettingsPage() {
   const [errors, setErrors] = React.useState<SettingsErrors>({});
   const [saveMessage, setSaveMessage] = React.useState<string | null>(null);
   const [saveError, setSaveError] = React.useState<string | null>(null);
-  const [restartFields, setRestartFields] = React.useState<string[]>([]);
   const [apiKey, setApiKey] = React.useState('');
   const [apiKeyStatus, setApiKeyStatus] = React.useState<string | null>(null);
   const [apiKeyError, setApiKeyError] = React.useState<string | null>(null);
@@ -222,14 +251,23 @@ export default function SettingsPage() {
   const [daemonState, setDaemonState] = React.useState<string>('unknown');
   const [daemonError, setDaemonError] = React.useState<string | null>(null);
   const [daemonBusy, setDaemonBusy] = React.useState(false);
-  const [restartCommandCopied, setRestartCommandCopied] = React.useState(false);
+  const [restartMessage, setRestartMessage] = React.useState<string | null>(null);
+  const [keyBusy, setKeyBusy] = React.useState(false);
   const [queuedDraft, setQueuedDraft] = React.useState(() => readSettingsDraft() !== null);
   const autoApplyInFlight = React.useRef(false);
 
-  const isConnected = config?.status === 'success';
-  const configErrorMessage = configError ? handleApiError(configError) : '';
-  const authRequired = /authentication required|unauthorized|401/i.test(configErrorMessage);
+  // React Query keeps the last good response after a failed poll.
+  const isConnected = config?.status === 'success' && !configError;
+  const authRequired = isAuthenticationError(configError);
   const features = config?.features || {};
+  const managedFields = config?.launch_managed_fields ?? [];
+  const restartFields = isConnected ? config?.restart_required_fields ?? [] : [];
+  const keySource = config?.auth?.source;
+  const canRotateKey = isConnected && keySource === 'generated';
+  const canRestart = isTauriAvailable() || config?.restart_supported === true;
+  const hintFor = (field: string, hint: string) => (
+    managedFields.includes(field) ? 'Set by the command that starts the server' : hint
+  );
 
   const refreshDaemonState = React.useCallback(async () => {
     if (!isTauriAvailable()) return;
@@ -244,18 +282,10 @@ export default function SettingsPage() {
 
   React.useEffect(() => { void refreshDaemonState(); }, [refreshDaemonState]);
 
-  // The local Docker/Desktop daemon already has a stable generated key. Load
-  // it into Settings automatically after the authenticated config probe so the
-  // user never has to regenerate a key just to see or copy it.
+  // Show the key this session connected with, so it can be copied elsewhere.
   React.useEffect(() => {
-    if (!isConnected || apiKey) return;
-    void (async () => {
-      if (await bootstrapRuntimeApiKey()) {
-        setApiKey(getRuntimeApiKey());
-        setApiKeyStatus('Runtime API key loaded. No daemon restart is required.');
-      }
-    })();
-  }, [apiKey, isConnected]);
+    if (isConnected) setApiKey((current) => current || getRuntimeApiKey());
+  }, [isConnected]);
 
   const changeDaemonState = async (action: 'start' | 'stop') => {
     setDaemonBusy(true);
@@ -271,37 +301,56 @@ export default function SettingsPage() {
   };
 
   const restartServer = async () => {
-    if (!isTauriAvailable()) return;
+    if (!window.confirm(
+      'Restart the server? Loaded models and ingested contexts are released, and you will need to load them again.',
+    )) return;
     setDaemonBusy(true);
     setDaemonError(null);
+    setRestartMessage('Restarting the server…');
     try {
-      await daemonCommand('stop');
-      await daemonCommand('start');
-      await new Promise((resolve) => window.setTimeout(resolve, 500));
-      await refetchConfig();
+      if (isTauriAvailable()) {
+        await daemonCommand('stop');
+        await daemonCommand('start');
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        await refreshDaemonState();
+      } else {
+        const { instance_id: previousInstance, port } = await requestServerRestart();
+        // When the server also hosts this page, follow it to its new port.
+        if (config && port !== config.port && window.location.port === String(config.port)) {
+          await new Promise((resolve) => window.setTimeout(resolve, 3000));
+          window.location.port = String(port);
+          return;
+        }
+        await waitForServerRestart(previousInstance);
+      }
+      await queryClient.invalidateQueries();
+      setRestartMessage('Server restarted. Saved settings are in effect.');
     } catch (error) {
-      setDaemonError(String(error));
+      setRestartMessage(null);
+      setDaemonError(handleApiError(error));
     } finally {
       setDaemonBusy(false);
     }
   };
 
   const updateMutation = useMutation({
-    mutationFn: (payload: ConfigUpdateRequest) => updateConfig(payload),
-    onSuccess: (data) => {
+    mutationFn: async (payload: ConfigUpdateRequest) => {
+      const result = await updateConfig(payload);
+      return { result, config: await getConfig() };
+    },
+    onSuccess: ({ result, config: latest }) => {
       setSaveError(null);
-      setSaveMessage(`Settings saved to ${data.config_path || 'config.json'}.`);
-      setRestartFields(data.restart_required_fields || []);
-      if (formState) {
-        setBaseState(formState);
-        localStorage.removeItem(SETTINGS_DRAFT_KEY);
-        setQueuedDraft(false);
-      }
-      queryClient.invalidateQueries({ queryKey: ['config'] });
+      setSaveMessage(`Settings saved to ${result.config_path || 'config.json'}.`);
+      // The server normalizes paths, so show what it stored.
+      const stored = mapConfigToForm(latest);
+      setFormState(stored);
+      setBaseState(stored);
+      localStorage.removeItem(SETTINGS_DRAFT_KEY);
+      setQueuedDraft(false);
+      queryClient.setQueryData(['config'], latest);
     },
     onError: (error) => {
       setSaveMessage(null);
-      setRestartFields([]);
       setSaveError(handleApiError(error));
     },
   });
@@ -321,12 +370,6 @@ export default function SettingsPage() {
   }, [formState, baseState]);
 
   React.useEffect(() => {
-    if (formState) {
-      localStorage.setItem(SETTINGS_DRAFT_KEY, JSON.stringify(formState));
-    }
-  }, [formState]);
-
-  React.useEffect(() => {
     if (!config) return;
     const nextForm = mapConfigToForm(config);
     const nextSerialized = JSON.stringify(nextForm);
@@ -341,7 +384,6 @@ export default function SettingsPage() {
 
   const updateField = <K extends keyof SettingsFormState>(key: K, value: SettingsFormState[K]) => {
     setFormState((prev) => (prev ? { ...prev, [key]: value } : prev));
-    setQueuedDraft(true);
     if (errors[key]) {
       setErrors((prev) => ({ ...prev, [key]: undefined }));
     }
@@ -353,13 +395,13 @@ export default function SettingsPage() {
       setErrors({});
       setSaveError(null);
       setSaveMessage(null);
-      setRestartFields([]);
       setQueuedDraft(false);
       localStorage.removeItem(SETTINGS_DRAFT_KEY);
     }
   };
 
-  const handleApplyApiKey = () => {
+  /** Use an existing key in this app; the server's key does not change. */
+  const handleApplyApiKey = async () => {
     const validationError = getRuntimeApiKeyValidationError(apiKey);
     if (validationError) {
       setApiKeyError(validationError);
@@ -368,8 +410,39 @@ export default function SettingsPage() {
     }
     setRuntimeApiKey(apiKey);
     setApiKeyError(null);
-    setApiKeyStatus(apiKey ? 'API key applied for this app session.' : 'API key cleared.');
+    setApiKeyStatus(null);
+    const { error } = await refetchConfig();
+    if (isAuthenticationError(error)) {
+      setApiKeyError('The server did not accept this key.');
+      return;
+    }
+    if (error) {
+      setApiKeyError(handleApiError(error));
+      return;
+    }
+    setApiKeyStatus('Connected. The key is kept for this session only.');
     void queryClient.invalidateQueries();
+  };
+
+  /** Change the key on the server: the typed one, or a generated one. */
+  const changeServerKey = async (newKey?: string) => {
+    const validationError = newKey === undefined ? null : getRuntimeApiKeyValidationError(newKey);
+    if (validationError) {
+      setApiKeyError(validationError);
+      return;
+    }
+    if (!window.confirm('Replace the API key? Other apps using the current key stop working until you update them.')) return;
+    setKeyBusy(true);
+    setApiKeyError(null);
+    setApiKeyStatus(null);
+    try {
+      setApiKey(await updateServerApiKey(newKey));
+      setApiKeyStatus('New API key saved and in effect. Copy it to your other apps.');
+    } catch (error) {
+      setApiKeyError(handleApiError(error));
+    } finally {
+      setKeyBusy(false);
+    }
   };
 
   const handleSave = () => {
@@ -382,36 +455,22 @@ export default function SettingsPage() {
     }
     if (!isConnected) {
       setSaveError(authRequired
-        ? 'Enter and apply the daemon API key, then retry Save Changes.'
+        ? 'Enter the API key and connect, then save again.'
         : null);
       setSaveMessage(authRequired
         ? null
         : 'Draft saved locally. It will be applied automatically when the daemon reconnects.');
-      setQueuedDraft(!authRequired);
-      localStorage.setItem(SETTINGS_DRAFT_KEY, JSON.stringify(formState));
+      if (!authRequired) {
+        setQueuedDraft(true);
+        localStorage.setItem(SETTINGS_DRAFT_KEY, JSON.stringify(formState));
+      }
       return;
     }
 
     setSaveError(null);
     setSaveMessage(null);
-    setRestartFields([]);
 
-    updateMutation.mutate(buildConfigUpdatePayload(formState));
-  };
-
-  const handleGenerateApiKey = async () => {
-    setApiKeyError(null);
-    setApiKeyStatus(null);
-    const bootstrapped = await bootstrapRuntimeApiKey();
-    if (bootstrapped) {
-      const generatedKey = getRuntimeApiKey();
-      setApiKey(generatedKey);
-      setShowApiKey(false);
-      setApiKeyStatus('API key generated and applied automatically. Use Show and Copy if another client needs it.');
-      await queryClient.invalidateQueries();
-    } else {
-      setApiKeyError('Automatic key generation is available for the local Docker/Desktop daemon only.');
-    }
+    updateMutation.mutate(buildConfigUpdatePayload(formState, managedFields));
   };
 
   React.useEffect(() => {
@@ -419,11 +478,13 @@ export default function SettingsPage() {
     const validation = validateForm(formState);
     if (Object.keys(validation).length > 0) return;
     autoApplyInFlight.current = true;
+    // Try once. If the server rejects a value, the user corrects it and saves.
+    setQueuedDraft(false);
     setSaveMessage('Daemon reconnected. Applying your saved settings…');
-    updateMutation.mutate(buildConfigUpdatePayload(formState), {
+    updateMutation.mutate(buildConfigUpdatePayload(formState, config?.launch_managed_fields), {
       onSettled: () => { autoApplyInFlight.current = false; },
     });
-  }, [baseState, formState, isConnected, isDirty, queuedDraft, updateMutation]);
+  }, [baseState, config, formState, isConnected, isDirty, queuedDraft, updateMutation]);
 
   const featureRows = [
     { key: 'llm', label: 'LLM Inference', description: 'Text and chat generation', enabled: features.llm },
@@ -448,7 +509,7 @@ export default function SettingsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={isConnected ? 'success' : 'warning'}>
-            {isConnected ? 'Connected' : 'Server offline'}
+            {isConnected ? 'Connected' : authRequired ? 'API key required' : 'Server offline'}
           </Badge>
           <Badge variant="default">/api/v1/config</Badge>
           {changedFields.length > 0 && (
@@ -491,13 +552,26 @@ export default function SettingsPage() {
           >
             Save Changes
           </Button>
+          {canRestart && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+              onClick={() => void restartServer()}
+              isLoading={daemonBusy}
+              disabled={!isConnected || isDirty}
+              title={isDirty ? 'Save or discard your changes first' : undefined}
+            >
+              Restart Server
+            </Button>
+          )}
         </div>
       </div>
 
       {!isConnected && (
         <Alert variant="warning" title={authRequired ? 'API key required' : 'Server offline'}>
           {authRequired
-            ? 'The daemon is reachable but requires authentication. Enter the same API key configured for the daemon below, apply it, then retry configuration.'
+            ? 'The server is running but needs its API key. Enter it under Connection below and choose Connect.'
             : 'The server is offline. You can edit values and Save Changes will keep a local draft until the daemon reconnects.'}
           <button className="ml-2 underline" onClick={() => void refetchConfig()}>Retry connection</button>
         </Alert>
@@ -531,31 +605,20 @@ export default function SettingsPage() {
         </Alert>
       )}
 
-      {restartFields.length > 0 && (
+      {restartMessage && (
+        <Alert variant={daemonBusy ? 'info' : 'success'} title="Server restart">{restartMessage}</Alert>
+      )}
+
+      {daemonError && !isTauriAvailable() && (
+        <Alert variant="error" title="Restart failed">{daemonError}</Alert>
+      )}
+
+      {restartFields.length > 0 && !daemonBusy && (
         <Alert variant="info" title="Restart required">
-          <div className="flex flex-wrap items-center gap-3">
-            <span>Some changes require a server restart: {restartFields.join(', ')}.</span>
-            {isTauriAvailable() ? (
-              <Button variant="secondary" size="sm" onClick={() => void restartServer()} disabled={daemonBusy}>
-                Restart Server
-              </Button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="rounded bg-surface-100 px-2 py-1 text-xs dark:bg-surface-800">docker compose restart snapllm</code>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText('docker compose restart snapllm');
-                    setRestartCommandCopied(true);
-                    window.setTimeout(() => setRestartCommandCopied(false), 2000);
-                  }}
-                >
-                  {restartCommandCopied ? 'Copied' : 'Copy command'}
-                </Button>
-              </div>
-            )}
-          </div>
+          Saved, but not in effect yet: {restartFields.join(', ')}.{' '}
+          {canRestart
+            ? 'Choose Restart Server to apply.'
+            : 'Stop the server and start it again to apply.'}
         </Alert>
       )}
 
@@ -575,7 +638,8 @@ export default function SettingsPage() {
                 value={formState?.host || ''}
                 onChange={(event) => updateField('host', event.target.value)}
                 error={errors.host}
-                hint="Requires server restart"
+                hint={hintFor('host', 'Requires server restart')}
+                disabled={managedFields.includes('host')}
                 leftIcon={<Network className="w-4 h-4" />}
               />
               <Input
@@ -584,7 +648,8 @@ export default function SettingsPage() {
                 value={formState?.port || ''}
                 onChange={(event) => updateField('port', event.target.value)}
                 error={errors.port}
-                hint="Requires server restart"
+                hint={hintFor('port', 'Requires server restart')}
+                disabled={managedFields.includes('port')}
                 leftIcon={<Server className="w-4 h-4" />}
                 min={1}
                 max={65535}
@@ -634,15 +699,19 @@ export default function SettingsPage() {
                       setApiKeyStatus(null);
                     }}
                     error={apiKeyError || undefined}
-                    hint="Generated by the daemon; changes apply immediately and do not require a restart."
+                    hint={keySource === 'none'
+                      ? 'Not needed: this server only accepts connections from this computer.'
+                      : keySource === 'environment'
+                        ? 'Set by SNAPLLM_API_KEY. Change it there and restart the server.'
+                        : canRotateKey
+                          ? '32 or more characters, no spaces. A new key takes effect immediately.'
+                          : 'The key the server printed when it started, or your SNAPLLM_API_KEY.'}
+                    disabled={keySource === 'none' && !authRequired}
                     leftIcon={<KeyRound className="w-4 h-4" />}
                     autoComplete="off"
                   />
                 </div>
                 <div className="flex gap-2">
-                  <Button variant="secondary" onClick={() => void handleGenerateApiKey()}>
-                    Load / Generate Key
-                  </Button>
                   <Button
                     variant="secondary"
                     onClick={() => setShowApiKey((visible) => !visible)}
@@ -660,9 +729,25 @@ export default function SettingsPage() {
                   >
                     Copy
                   </Button>
-                  <Button variant="secondary" onClick={handleApplyApiKey}>
-                    {apiKey ? 'Apply Key' : 'Clear Key'}
-                  </Button>
+                  {authRequired && (
+                    <Button variant="primary" onClick={() => void handleApplyApiKey()} disabled={!apiKey}>
+                      Connect
+                    </Button>
+                  )}
+                  {canRotateKey && (
+                    <>
+                      <Button
+                        variant="secondary"
+                        onClick={() => void changeServerKey(apiKey)}
+                        disabled={keyBusy || !apiKey || apiKey === getRuntimeApiKey()}
+                      >
+                        Save Key
+                      </Button>
+                      <Button variant="secondary" onClick={() => void changeServerKey()} disabled={keyBusy}>
+                        Generate New Key
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
               {apiKeyStatus && (
@@ -682,10 +767,10 @@ export default function SettingsPage() {
           <Card className="space-y-5">
             <div>
               <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Workspace & Models</h2>
-              <p className="text-sm text-surface-500">Paths used for vPID caches, logs, and model files.</p>
+              <p className="text-sm text-surface-500">Folders on the computer running the server.</p>
               <p className="mt-1 text-xs text-surface-500">
-                The running server reports the active path below. In Docker, use the container path <code className="font-mono">/models</code>;
-                the host folder is configured with <code className="font-mono">SNAPLLM_HOST_MODELS_PATH</code>.
+                In Docker, use paths inside the container, such as <code className="font-mono">/models</code> or a folder below it.
+                To use another host folder, set <code className="font-mono">SNAPLLM_HOST_MODELS_PATH</code> and recreate the container.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -694,7 +779,8 @@ export default function SettingsPage() {
                 value={formState?.workspace_root || ''}
                 onChange={(event) => updateField('workspace_root', event.target.value)}
                 error={errors.workspace_root}
-                hint="Requires server restart"
+                hint={hintFor('workspace_root', 'Requires server restart')}
+                disabled={managedFields.includes('workspace_root')}
                 leftIcon={<HardDrive className="w-4 h-4" />}
               />
               <Input
@@ -702,9 +788,7 @@ export default function SettingsPage() {
                 value={formState?.default_models_path || ''}
                 onChange={(event) => updateField('default_models_path', event.target.value)}
                 error={errors.default_models_path}
-                hint={config?.default_models_path
-                  ? `Live server path: ${config.default_models_path}. Changes take effect after restart.`
-                  : 'Enter the path visible to the running server. Changes take effect after restart.'}
+                hint="Takes effect when saved. The folder must already exist."
                 leftIcon={<FolderOpen className="w-4 h-4" />}
               />
             </div>
@@ -738,6 +822,13 @@ export default function SettingsPage() {
                 onChange={(event) => updateField('default_strategy', event.target.value)}
                 error={errors.default_strategy}
                 hint="Used when loading new models"
+              />
+              <Select
+                label="Cache Precision"
+                options={PRECISION_OPTIONS}
+                value={formState?.cache_precision || 'fp8'}
+                onChange={(event) => updateField('cache_precision', event.target.value as CachePrecision)}
+                hint="Memory used per conversation. Applies to the next request; reload vision models. Model files keep their own precision."
               />
               <div className="flex items-center">
                 <Toggle
