@@ -182,6 +182,11 @@ chmod +x start_server.sh
 ./start_server.sh
 ```
 
+On Apple Silicon, chat models and SD 1.x/SDXL image models run on the GPU through
+Metal. SnapLLM checks how much GPU memory is free and keeps part of a chat model
+on the CPU if it does not fit. Run it natively for this: Docker on macOS cannot
+use the Apple GPU.
+
 ### Docker
 
 The Compose service binds inside its container on `0.0.0.0`, publishes only to

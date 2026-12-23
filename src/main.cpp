@@ -711,6 +711,7 @@ int main(int argc, char** argv) {
         }
         else if ((arg == "--seed" || arg == "--gen-seed") && i + 1 < argc) {
             gen_seed = std::stoi(argv[++i]);
+            seed = gen_seed;  // Image and video generation
         }
         else if (arg == "--stop" && i + 1 < argc) {
             stop_sequences.push_back(argv[++i]);
@@ -773,9 +774,6 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--cfg-scale" && i + 1 < argc) {
             cfg_scale = std::stof(argv[++i]);
-        }
-        else if (arg == "--seed" && i + 1 < argc) {
-            seed = std::stoll(argv[++i]);
         }
         else if (arg == "--negative" && i + 1 < argc) {
             negative_prompt = argv[++i];

@@ -1,3 +1,4 @@
+#include "snapllm/gpu_offload.h"
 #include "snapllm/vpid_bridge.h"
 
 #include <cstddef>
@@ -77,6 +78,24 @@ int main() {
         unload.wait_for(std::chrono::seconds(1)) == std::future_status::ready &&
             unload.get(),
         "model unload proceeds after context lifetime lease release");
+
+    using snapllm::kAllGpuLayers;
+    using snapllm::layers_that_fit;
+    check(layers_that_fit(8300, 12124, 36) == kAllGpuLayers,
+          "an 8 GB model fits a 16 GB Mac");
+    check(layers_that_fit(9700, 12124, 36) == kAllGpuLayers &&
+              layers_that_fit(9701, 12124, 36) < 36,
+          "a fifth of GPU memory stays free");
+    check(layers_that_fit(44000, 49152, 80) == kAllGpuLayers,
+          "the reserve is capped at 4 GB");
+    check(layers_that_fit(20000, 12500, 40) == 20,
+          "a model that does not fit is split in proportion");
+    check(layers_that_fit(5000, 0, 36) == 0, "no free memory means no GPU layers");
+    check(snapllm::gguf_layer_count("missing.gguf") == 32,
+          "an unreadable file uses the fallback layer count");
+    const auto gpu = snapllm::detect_apple_gpu_memory();
+    check(gpu.free_mb <= gpu.total_mb, "free GPU memory never exceeds the total");
+
     if (failures == 0) {
         std::cout << "model lifecycle accounting tests passed\n";
     }

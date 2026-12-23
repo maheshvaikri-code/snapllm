@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Apple Silicon, size GPU offload from the memory Metal reports instead of
+  assuming 7 GB, so larger models can run fully on the GPU.
+- On Apple Silicon, generate SD 1.x and SDXL images on the GPU. Other image and
+  video models still use the CPU. Build with `-DSNAPLLM_DIFFUSION_METAL=OFF` to
+  use the CPU for all of them.
+- Fix `--seed` being ignored for command-line image and video generation.
 - Stop reserving 6x the model size (at least 10 GB) per model for an unused
   FP32 workspace file. Existing files shrink to 1 MiB when their model is next
   loaded; any FP32 data left in them by older releases is discarded.

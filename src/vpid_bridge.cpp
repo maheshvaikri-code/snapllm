@@ -4,6 +4,7 @@
  */
 
 #include "snapllm/vpid_bridge.h"
+#include "snapllm/gpu_offload.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -726,6 +727,9 @@ bool VPIDBridge::load_and_dequantize_model(
     // GPU layer configuration - supports manual override or auto-detect
     const size_t VRAM_MB = gpu_config.vram_budget_mb > 0 ? gpu_config.vram_budget_mb : 7000;  // Default RTX 4060 Laptop
     int n_gpu_layers;
+    // An explicit VRAM budget still wins over the detected memory
+    const GpuMemory apple_gpu =
+        gpu_config.vram_budget_mb == 0 ? detect_apple_gpu_memory() : GpuMemory{};
     
     if (gpu_config.n_gpu_layers >= 0) {
         // Manual override - user specified exact layers
@@ -734,6 +738,14 @@ bool VPIDBridge::load_and_dequantize_model(
         if (n_gpu_layers == 0) {
             std::cout << "  [GPU] CPU-only mode requested" << std::endl;
         }
+    } else if (apple_gpu.total_mb > 0) {
+        n_gpu_layers = layers_that_fit(
+            model_size_mb, apple_gpu.free_mb, gguf_layer_count(gguf_path));
+        std::cout << "  [GPU] Apple GPU: model " << model_size_mb << " MB, "
+                  << apple_gpu.free_mb << " of " << apple_gpu.total_mb << " MB free, "
+                  << (n_gpu_layers == kAllGpuLayers
+                          ? std::string("all") : std::to_string(n_gpu_layers))
+                  << " layers on GPU" << std::endl;
     } else if (model_size_mb < VRAM_MB * 0.8) {
         // Auto: Model fits comfortably in VRAM - use all layers
         n_gpu_layers = 999;

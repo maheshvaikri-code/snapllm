@@ -9,6 +9,7 @@ set(SNAPLLM_SOURCES
     dequant_cache.cpp
     vpid_hot_cache.cpp
     vpid_bridge.cpp
+    gpu_offload.cpp
     model_manager.cpp
     request_router.cpp
     daemon_manager.cpp
