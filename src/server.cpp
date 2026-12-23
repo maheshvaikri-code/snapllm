@@ -81,32 +81,6 @@ using json = nlohmann::ordered_json;
 namespace snapllm {
 namespace {
 
-// Qwen can emit an empty leading reasoning shell even when thinking is
-// disabled. Remove only that exact shell; never discard non-empty reasoning
-// here because doing so would hide model behavior from API consumers.
-std::string strip_empty_think_shell(std::string text) {
-    const auto first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) {
-        return text;
-    }
-    const bool is_think = text.compare(first, 6, "<think>") == 0;
-    const bool is_thinking = text.compare(first, 9, "<thinking>") == 0;
-    const std::size_t open_length = is_think ? 7 : (is_thinking ? 10 : 0);
-    if (open_length == 0) {
-        return text;
-    }
-    const std::string close_tag = is_think ? "</think>" : "</thinking>";
-    const auto close = text.find(close_tag, first + open_length);
-    if (close == std::string::npos) {
-        return text;
-    }
-    const auto inner = text.substr(first + open_length, close - (first + open_length));
-    if (inner.find_first_not_of(" \t\r\n") != std::string::npos) {
-        return text;
-    }
-    return text.substr(0, first) + text.substr(close + close_tag.size());
-}
-
 bool read_bounded_integer(
     const json& object,
     const char* field,
@@ -433,7 +407,10 @@ static json build_persisted_config(const ServerConfig& config) {
             {"default_ram_budget_mb", config.default_ram_budget_mb},
             {"default_strategy", config.default_strategy},
             {"enable_gpu", config.enable_gpu},
-            {"cache_precision", cache_precision_name(config.cache_precision)}
+            {"cache_precision", cache_precision_name(config.cache_precision)},
+            {"chat_context_size", config.chat_context_size},
+            {"context_compaction", config.context_compaction},
+            {"compaction_percent", config.compaction_percent}
         }}
     };
     // Remember which deployment these paths were chosen for. Startup prefers
@@ -477,7 +454,10 @@ static json editable_config_json(const ServerConfig& config) {
         {"default_ram_budget_mb", config.default_ram_budget_mb},
         {"default_strategy", config.default_strategy},
         {"enable_gpu", config.enable_gpu},
-        {"cache_precision", cache_precision_name(config.cache_precision)}
+        {"cache_precision", cache_precision_name(config.cache_precision)},
+        {"chat_context_size", config.chat_context_size},
+        {"context_compaction", config.context_compaction},
+        {"compaction_percent", config.compaction_percent}
     };
 }
 
@@ -870,6 +850,14 @@ void SnapLLMServer::record_model_metrics(const std::string& model_id,
     metrics.requests += request_count;
     metrics.tokens_generated += tokens_generated;
     metrics.total_latency_ms += latency_ms;
+}
+
+void SnapLLMServer::record_chat_metrics(const std::string& model_id, const ChatStats& stats) {
+    record_model_metrics(model_id, stats.generated_tokens, stats.prefill_ms + stats.generation_ms);
+    if (model_id.empty() || stats.generation_ms <= 0.0) return;
+    std::lock_guard<std::mutex> lock(model_metrics_mutex_);
+    model_metrics_[model_id].last_tokens_per_second =
+        static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms;
 }
 
 void SnapLLMServer::model_request_started(const std::string& model_id) {
@@ -1372,6 +1360,12 @@ void SnapLLMServer::setup_routes() {
         if (GlobalMemoryStatusEx(&memInfo)) {
             total_ram_mb = memInfo.ullTotalPhys / (1024 * 1024);
         }
+#else
+        const long pages = sysconf(_SC_PHYS_PAGES);
+        const long page_size = sysconf(_SC_PAGESIZE);
+        if (pages > 0 && page_size > 0) {
+            total_ram_mb = static_cast<size_t>(pages) * static_cast<size_t>(page_size) / (1024 * 1024);
+        }
 #endif
         size_t recommended_budget = (total_ram_mb * 70) / 100;  // 70% of RAM
         int max_concurrent = static_cast<int>(total_ram_mb / 8192);  // 8GB per model estimate
@@ -1665,11 +1659,21 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
             continue;  // Skip LLM models if filtering for other types
         }
 
+        double tokens_per_second = 0.0;
+        {
+            std::lock_guard<std::mutex> metrics_lock(model_metrics_mutex_);
+            const auto metrics = model_metrics_.find(model);
+            if (metrics != model_metrics_.end()) {
+                tokens_per_second = metrics->second.last_tokens_per_second;
+            }
+        }
+
         models_array.push_back({
             {"id", model},
             {"name", model},
             {"type", model_type},
             {"active", model == current},
+            {"throughput_toks", tokens_per_second},
             {"status", "loaded"},
             {"engine", "vpid"},
             {"device", device}
@@ -1883,150 +1887,58 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         std::string completion_id = generate_completion_id();
         int64_t created = get_timestamp();
 
-        // MCB: Separate context (history) from query (last user message)
-        // Context = all messages except the last user message
-        // Query = the last user message only
-        std::string context_text;
-        std::string query_text;
-        std::vector<std::string> message_roles;
-        message_roles.reserve(messages.size());
+        std::vector<ChatMessageData> chat_messages;
+        chat_messages.reserve(messages.size());
         for (const auto& message : messages) {
-            message_roles.push_back(message.value("role", ""));
-        }
-        std::vector<std::string_view> role_views;
-        role_views.reserve(message_roles.size());
-        for (const auto& role : message_roles) {
-            role_views.push_back(role);
-        }
-        const auto query_index =
-            limits::find_last_role_index(role_views, "user");
-        if (query_index) {
-            query_text = messages[*query_index].value("content", "");
-        }
-        if (!enable_thinking) {
-            query_text += "\n/no_think";
+            chat_messages.push_back(
+                {message.value("role", "user"), message.value("content", "")});
         }
 
-        // Build context from all messages except the last user message
-        for (std::size_t message_index = 0;
-             message_index < messages.size();
-             ++message_index) {
-            const auto& msg = messages[message_index];
-            std::string role = msg.value("role", "user");
-            std::string content = msg.value("content", "");
-
-            // Skip the last user message (that's our query)
-            if (query_index && message_index == *query_index) {
-                continue;
+        ChatOptions options;
+        options.max_tokens = max_tokens;
+        options.temperature = temperature;
+        options.top_p = top_p;
+        options.top_k = top_k;
+        options.repeat_penalty = repeat_penalty;
+        options.reuse_session = use_context_cache;
+        options.no_think = !enable_thinking;
+        {
+            std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+            options.context_size = config_.chat_context_size;
+            options.compaction = config_.context_compaction;
+            options.compaction_percent = config_.compaction_percent;
+        }
+        if (body.contains("context_compaction")) {
+            if (!body["context_compaction"].is_boolean()) {
+                send_error(res, "'context_compaction' must be a boolean");
+                return;
             }
-
-            if (role == "system") {
-                context_text += "System: " + content + "\n\n";
-            } else if (role == "user") {
-                context_text += "User: " + content + "\n\n";
-            } else if (role == "assistant") {
-                context_text += "Assistant: " + content + "\n\n";
-            }
+            options.compaction = body["context_compaction"].get<bool>();
         }
 
-        // MCB: Check if we should use L2 Context caching
-        // Only use context caching when there's actual conversation history to cache
-        // (not for first message which has no prior context)
-        bool using_cached_context = false;
-        ContextHandle context_handle;
-
-        if (use_context_cache && context_manager_ && !context_text.empty()) {
-            // MCB: Try to use context caching only when we have actual context
-            // Try to find or create a cached context for the conversation history
-            context_handle = context_manager_->find_or_create(
-                current_model,
-                context_text,
-                "chat_session"
-            );
-
-            if (context_handle.valid) {
-                using_cached_context = true;
-                std::cout << "[SnapLLM MCB] Using cached context for chat ("
-                          << query_text.size() << " query bytes)" << std::endl;
-            }
-        }
+        const auto usage_json = [](const ChatStats& stats) {
+            return json{
+                {"prompt_tokens", stats.prompt_tokens},
+                {"completion_tokens", stats.generated_tokens},
+                {"total_tokens", stats.prompt_tokens + stats.generated_tokens},
+                {"tokens_per_second", stats.generation_ms > 0.0
+                    ? static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms : 0.0},
+                {"prefill_ms", stats.prefill_ms},
+                {"latency_ms", stats.prefill_ms + stats.generation_ms},
+                {"context_tokens", stats.reused_tokens}
+            };
+        };
 
         if (stream) {
-            // SSE Streaming response
             res.set_header("Cache-Control", "no-cache");
             res.set_header("Connection", "keep-alive");
-
-            if (using_cached_context) {
-                // MCB: Use cached context with streaming
-                ContextQueryConfig config;
-                config.max_tokens = static_cast<uint32_t>(max_tokens);
-                config.temperature = temperature;
-                config.top_p = top_p;
-                config.top_k = top_k;
-                config.repeat_penalty = repeat_penalty;
-                config.stream = true;
-
-                res.set_chunked_content_provider(
-                    MIMETYPE_SSE,
-                    [this, context_handle, query_text, config, enable_thinking,
-                     completion_id, created, current_model](size_t /*offset*/, httplib::DataSink& sink) {
-
-                        auto stream_start = std::chrono::high_resolution_clock::now();
-                        Utf8StreamBuffer utf8;
-                        size_t streamed_tokens = context_manager_->query_streaming(
-                            context_handle,
-                            "User: " + query_text + "\n\nAssistant:",
-                            [&sink, &utf8, &completion_id, &created, &current_model, enable_thinking](
-                                const std::string& token, int /*token_id*/, bool is_done) {
-
-                                if (!sink.is_writable()) {
-                                    return false;  // Client disconnected
-                                }
-
-                                std::string text = utf8.push(token);
-                                if (is_done) {
-                                    text += utf8.finish();
-                                } else if (text.empty()) {
-                                    return true;  // Wait for the rest of the character
-                                }
-
-                                // Build chunk
-                                const std::string visible_token = enable_thinking
-                                    ? text : strip_empty_think_shell(text);
-                                json chunk = {
-                                    {"id", completion_id},
-                                    {"object", "chat.completion.chunk"},
-                                    {"created", created},
-                                    {"model", current_model},
-                                    {"choices", json::array({
-                                        {
-                                            {"index", 0},
-                                            {"delta", {{"content", visible_token}}},
-                                            {"finish_reason", nullptr}
-                                        }
-                                    })},
-                                    {"x_mcb_cache_hit", true}  // MCB indicator
-                                };
-
-                                std::string data = "data: " + dump_response(chunk) + "\n\n";
-                                sink.write(data.data(), data.size());
-                                return sink.is_writable();
-                            },
-                            config
-                        );
-                        auto stream_end = std::chrono::high_resolution_clock::now();
-                        double latency_ms = std::chrono::duration<double, std::milli>(stream_end - stream_start).count();
-
-                        total_tokens_ += streamed_tokens;
-                        record_model_metrics(current_model, streamed_tokens, latency_ms);
-
-                        // Send final chunk with finish_reason
-                        json final_delta = json::object();
-                        const std::string leftover = utf8.finish();
-                        if (!leftover.empty()) {
-                            final_delta["content"] = leftover;
-                        }
-                        json final_chunk = {
+            res.set_chunked_content_provider(
+                MIMETYPE_SSE,
+                [this, chat_messages, options, completion_id, created, current_model, usage_json](
+                    size_t /*offset*/, httplib::DataSink& sink) {
+                    ChatStats stats;
+                    const auto send_chunk = [&](json delta, json finish_reason, bool last) {
+                        json chunk = {
                             {"id", completion_id},
                             {"object", "chat.completion.chunk"},
                             {"created", created},
@@ -2034,170 +1946,85 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             {"choices", json::array({
                                 {
                                     {"index", 0},
-                                    {"delta", final_delta},
-                                    {"finish_reason", "stop"}
+                                    {"delta", std::move(delta)},
+                                    {"finish_reason", std::move(finish_reason)}
                                 }
-                            })}
+                            })},
+                            {"x_mcb_cache_hit", stats.reused_tokens > 0}
                         };
+                        if (last) chunk["usage"] = usage_json(stats);
+                        const std::string data = "data: " + dump_response(chunk) + "\n\n";
+                        sink.write(data.data(), data.size());
+                    };
 
-                        std::string final_data = "data: " + dump_response(final_chunk) + "\n\n";
-                        sink.write(final_data.data(), final_data.size());
+                    Utf8StreamBuffer utf8;
+                    chat::EmptyThinkFilter think_filter;
+                    manager_->chat(
+                        current_model, chat_messages,
+                        [&](const std::string& token, int /*token_id*/, bool is_done) {
+                            if (!sink.is_writable()) {
+                                return false;  // Client disconnected
+                            }
+                            std::string text = utf8.push(token);
+                            if (is_done) text += utf8.finish();
+                            if (options.no_think) {
+                                text = think_filter.push(text);
+                                if (is_done) text += think_filter.finish();
+                            }
+                            if (!text.empty()) {
+                                send_chunk({{"content", text}}, nullptr, false);
+                            }
+                            return sink.is_writable();
+                        },
+                        options, stats);
 
-                        // Send [DONE] terminator
-                        std::string done = "data: [DONE]\n\n";
-                        sink.write(done.data(), done.size());
-
-                        sink.done();
-                        return false;  // Done
+                    if (stats.error.empty()) {
+                        send_chunk(json::object(), stats.hit_length_limit ? "length" : "stop", true);
+                    } else {
+                        total_errors_++;
+                        const std::string data = "data: " + dump_response(json{
+                            {"error", {{"message", stats.error}, {"type", "server_error"}}}}) + "\n\n";
+                        sink.write(data.data(), data.size());
                     }
-                );
+                    const std::string done = "data: [DONE]\n\n";
+                    sink.write(done.data(), done.size());
+                    sink.done();
 
-            } else {
-                // Fallback: No cached context, use direct generation
-                std::string full_prompt = context_text + "User: " + query_text + "\n\nAssistant:";
-
-                res.set_chunked_content_provider(
-                    MIMETYPE_SSE,
-                    [this, full_prompt, max_tokens, temperature, top_p, top_k, repeat_penalty, enable_thinking,
-                     completion_id, created, current_model](size_t /*offset*/, httplib::DataSink& sink) {
-                        auto stream_start = std::chrono::high_resolution_clock::now();
-                        Utf8StreamBuffer utf8;
-                        size_t streamed_tokens = manager_->generate_streaming_for_model(
-                            current_model, full_prompt,
-                            [&sink, &utf8, &completion_id, &created, &current_model, enable_thinking](
-                                const std::string& token, int /*token_id*/, bool is_eos) -> bool {
-
-                                if (!sink.is_writable()) {
-                                    return false;
-                                }
-
-                                std::string text = utf8.push(token);
-                                if (is_eos) {
-                                    text += utf8.finish();
-                                } else if (text.empty()) {
-                                    return true;  // Wait for the rest of the character
-                                }
-
-                                const std::string visible_token = enable_thinking
-                                    ? text : strip_empty_think_shell(text);
-                                json chunk = {
-                                    {"id", completion_id},
-                                    {"object", "chat.completion.chunk"},
-                                    {"created", created},
-                                    {"model", current_model},
-                                    {"choices", json::array({
-                                        {
-                                            {"index", 0},
-                                            {"delta", {{"content", visible_token}}},
-                                            {"finish_reason", nullptr}
-                                        }
-                                    })}
-                                };
-
-                                std::string data = "data: " + dump_response(chunk) + "\n\n";
-                                sink.write(data.data(), data.size());
-
-                                return !is_eos;
-                            },
-                            static_cast<size_t>(max_tokens),
-                            temperature, top_p, top_k, repeat_penalty
-                        );
-                        auto stream_end = std::chrono::high_resolution_clock::now();
-                        double latency_ms = std::chrono::duration<double, std::milli>(stream_end - stream_start).count();
-
-                        total_tokens_ += streamed_tokens;
-                        record_model_metrics(current_model, streamed_tokens, latency_ms);
-
-                        json final_delta = json::object();
-                        const std::string leftover = utf8.finish();
-                        if (!leftover.empty()) {
-                            final_delta["content"] = leftover;
-                        }
-                        json final_chunk = {
-                            {"id", completion_id},
-                            {"object", "chat.completion.chunk"},
-                            {"created", created},
-                            {"model", current_model},
-                            {"choices", json::array({
-                                {
-                                    {"index", 0},
-                                    {"delta", final_delta},
-                                    {"finish_reason", "stop"}
-                                }
-                            })}
-                        };
-
-                        std::string final_data = "data: " + dump_response(final_chunk) + "\n\n";
-                        sink.write(final_data.data(), final_data.size());
-
-                        std::string done = "data: [DONE]\n\n";
-                        sink.write(done.data(), done.size());
-
-                        sink.done();
-                        return false;
+                    total_tokens_ += stats.generated_tokens;
+                    record_chat_metrics(current_model, stats);
+                    // The client has the full reply, so this does not delay it
+                    if (stats.error.empty() && !stats.raw_reply.empty()) {
+                        manager_->get_bridge()->compact_chat(
+                            current_model, chat_messages, stats.raw_reply, options);
                     }
-                );
-            }
+                    return false;
+                }
+            );
 
         } else {
-            // Non-streaming response
-            auto start_time = std::chrono::high_resolution_clock::now();
-
+            Utf8StreamBuffer utf8;
             std::string result;
-            int prompt_tokens = 0;
-            int completion_tokens = 0;
-            bool cache_hit = false;
-
-            if (using_cached_context) {
-                // MCB: Use cached context
-                ContextQueryConfig config;
-                config.max_tokens = static_cast<uint32_t>(max_tokens);
-                config.temperature = temperature;
-                config.top_p = top_p;
-                config.top_k = top_k;
-                config.repeat_penalty = repeat_penalty;
-
-                ContextQueryResult query_result = context_manager_->query(
-                    context_handle,
-                    "User: " + query_text + "\n\nAssistant:",
-                    config
-                );
-
-                result = query_result.text;
-                prompt_tokens = static_cast<int>(query_result.usage.context_tokens + query_result.usage.query_tokens);
-                completion_tokens = static_cast<int>(query_result.usage.generated_tokens);
-                cache_hit = query_result.cache_hit;
-
-            } else {
-                // Fallback: Direct generation
-                std::string full_prompt = context_text + "User: " + query_text + "\n\nAssistant:";
-
-                size_t actual_tokens = 0;
-                result = manager_->generate_for_model(
-                    current_model, full_prompt, static_cast<size_t>(max_tokens), &actual_tokens,
-                    temperature, top_p, top_k, repeat_penalty
-                );
-
-                prompt_tokens = estimate_tokens(full_prompt);
-                completion_tokens = static_cast<int>(actual_tokens);
-                if (completion_tokens == 0) {
-                    completion_tokens = estimate_tokens(result);
-                }
+            ChatStats stats;
+            manager_->chat(
+                current_model, chat_messages,
+                [&](const std::string& token, int /*token_id*/, bool is_done) {
+                    result += utf8.push(token);
+                    if (is_done) result += utf8.finish();
+                    return true;
+                },
+                options, stats);
+            if (!stats.error.empty()) {
+                send_error(res, stats.error, "invalid_request_error", 400);
+                return;
             }
-
             if (!enable_thinking) {
-                result = strip_empty_think_shell(std::move(result));
+                result = chat::visible_reply(result);
             }
 
-            auto end_time = std::chrono::high_resolution_clock::now();
-            double generation_time = std::chrono::duration<double>(end_time - start_time).count();
-            double latency_ms = generation_time * 1000.0;  // Convert to milliseconds for frontend
-            double tokens_per_second = (generation_time > 0) ? (completion_tokens / generation_time) : 0;
+            total_tokens_ += stats.generated_tokens;
+            record_chat_metrics(current_model, stats);
 
-            // Update metrics
-            total_tokens_ += completion_tokens;
-            record_model_metrics(current_model, static_cast<uint64_t>(completion_tokens), latency_ms);
-
+            const bool cache_hit = stats.reused_tokens > 0;
             json response = {
                 {"id", completion_id},
                 {"object", "chat.completion"},
@@ -2210,25 +2037,13 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             {"role", "assistant"},
                             {"content", result}
                         }},
-                        {"finish_reason", "stop"}
+                        {"finish_reason", stats.hit_length_limit ? "length" : "stop"}
                     }
                 })},
-                {"usage", {
-                    {"prompt_tokens", prompt_tokens},
-                    {"completion_tokens", completion_tokens},
-                    {"total_tokens", prompt_tokens + completion_tokens},
-                    {"tokens_per_second", tokens_per_second},
-                    {"latency_ms", latency_ms},
-                    {"context_tokens", using_cached_context ? prompt_tokens : 0}
-                }},
-                // vPID L2 context cache indicators (at root level for frontend)
+                {"usage", usage_json(stats)},
                 {"cache_hit", cache_hit},
-                {"speedup", cache_hit ? "indexed cache lookup" : "uncached"},
-                // Legacy x_mcb for backwards compatibility
-                {"x_mcb", {
-                    {"cache_hit", cache_hit},
-                    {"context_id", using_cached_context ? context_handle.id : ""}
-                }}
+                {"speedup", cache_hit ? "conversation already loaded" : "uncached"},
+                {"x_mcb", {{"cache_hit", cache_hit}, {"context_id", ""}}}
             };
 
             send_json(res, dump_response(response));
@@ -2985,6 +2800,9 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
                 updated_fields.push_back("cache_precision");
             }
         }
+        if (!update_int("chat_context_size", updated.chat_context_size, 2048, 32768)) return;
+        if (!update_bool("context_compaction", updated.context_compaction)) return;
+        if (!update_int("compaction_percent", updated.compaction_percent, 50, 90)) return;
 
         for (const auto& field : config_.launch_managed_fields) {
             if (std::find(updated_fields.begin(), updated_fields.end(), field) != updated_fields.end()) {
@@ -3049,6 +2867,9 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.default_strategy = updated.default_strategy;
             config_.enable_gpu = updated.enable_gpu;
             config_.cache_precision = updated.cache_precision;
+            config_.chat_context_size = updated.chat_context_size;
+            config_.context_compaction = updated.context_compaction;
+            config_.compaction_percent = updated.compaction_percent;
             restart_required = pending_restart_fields(saved_config_, config_);
         }
         const auto bridge = manager_->get_bridge();
@@ -3390,6 +3211,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         // Route diffusion models to shared DiffusionBridge
         if (detected_type == ModelType::IMAGE_DIFFUSION || detected_type == ModelType::VIDEO_DIFFUSION) {
             std::cout << "[Server] Routing to DiffusionBridge..." << std::endl;
+            manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
             auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
 
             if (is_multifile) {
@@ -3453,6 +3275,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 mm_config.n_threads = multimodal_threads;
                 mm_config.use_gpu = body.value("use_gpu", multimodal_gpu_layers != 0);
 
+                manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
                 success = multimodal_bridge->load_model(mm_config);
 
                 if (success) {

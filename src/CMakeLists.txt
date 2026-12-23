@@ -10,6 +10,7 @@ set(SNAPLLM_SOURCES
     vpid_hot_cache.cpp
     vpid_bridge.cpp
     gpu_offload.cpp
+    chat_session.cpp            # Chat with reuse and compaction
     model_manager.cpp
     request_router.cpp
     daemon_manager.cpp

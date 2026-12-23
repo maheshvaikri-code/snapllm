@@ -66,6 +66,9 @@ export type SettingsFormState = {
   default_strategy: string;
   enable_gpu: boolean;
   cache_precision: CachePrecision;
+  chat_context_size: string;
+  context_compaction: boolean;
+  compaction_percent: string;
 };
 
 const formatGb = (mb?: number) => {
@@ -118,6 +121,9 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     default_strategy: config.default_strategy || 'balanced',
     enable_gpu: config.enable_gpu ?? true,
     cache_precision: config.cache_precision ?? 'fp8',
+    chat_context_size: String(config.chat_context_size ?? 8192),
+    context_compaction: config.context_compaction ?? true,
+    compaction_percent: String(config.compaction_percent ?? 75),
   };
 };
 
@@ -187,6 +193,16 @@ const validateForm = (values: SettingsFormState): SettingsErrors => {
     errors.default_ram_budget_mb = 'RAM budget must be between 512 and 1048576 MB.';
   }
 
+  const contextSize = parseInteger(values.chat_context_size);
+  if (contextSize === null || contextSize < 2048 || contextSize > 32768) {
+    errors.chat_context_size = 'Conversation size must be between 2048 and 32768 tokens.';
+  }
+
+  const compactionPercent = parseInteger(values.compaction_percent);
+  if (compactionPercent === null || compactionPercent < 50 || compactionPercent > 90) {
+    errors.compaction_percent = 'Compaction must start between 50 and 90 percent.';
+  }
+
   if (!STRATEGY_OPTIONS.some((option) => option.value === values.default_strategy)) {
     errors.default_strategy = 'Select a valid default strategy.';
   }
@@ -221,6 +237,9 @@ export const buildConfigUpdatePayload = (
       default_strategy: formState.default_strategy,
       enable_gpu: formState.enable_gpu,
       cache_precision: formState.cache_precision,
+      chat_context_size: Number(formState.chat_context_size),
+      context_compaction: formState.context_compaction,
+      compaction_percent: Number(formState.compaction_percent),
     },
   };
 };
@@ -836,6 +855,37 @@ export default function SettingsPage() {
                   onChange={(value) => updateField('enable_gpu', value)}
                   label="GPU Enabled"
                   description="Defaults to GPU if available"
+                />
+              </div>
+            </div>
+            <div className="border-t border-surface-200 dark:border-surface-700 pt-4 space-y-4">
+              <Toggle
+                checked={formState?.context_compaction ?? true}
+                onChange={(value) => updateField('context_compaction', value)}
+                label="Context Compaction"
+                description="Summarize older messages when a chat gets long. When off, the oldest messages are left out once the chat is full."
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Input
+                  label="Conversation Size (tokens)"
+                  type="number"
+                  min={2048}
+                  max={32768}
+                  value={formState?.chat_context_size || ''}
+                  onChange={(event) => updateField('chat_context_size', event.target.value)}
+                  error={errors.chat_context_size}
+                  hint="How much of a chat the model can see. Larger sizes use more memory."
+                />
+                <Input
+                  label="Compact When Full (%)"
+                  type="number"
+                  min={50}
+                  max={90}
+                  value={formState?.compaction_percent || ''}
+                  onChange={(event) => updateField('compaction_percent', event.target.value)}
+                  error={errors.compaction_percent}
+                  disabled={!(formState?.context_compaction ?? true)}
+                  hint="Lower values compact sooner."
                 />
               </div>
             </div>

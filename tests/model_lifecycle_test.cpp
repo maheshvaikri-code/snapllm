@@ -8,6 +8,8 @@
 #include <future>
 #include <iostream>
 #include <shared_mutex>
+#include <string>
+#include <vector>
 
 using snapllm::model_lifecycle::budget_requires_eviction;
 using snapllm::model_lifecycle::checked_model_size_mb;
@@ -95,6 +97,52 @@ int main() {
           "an unreadable file uses the fallback layer count");
     const auto gpu = snapllm::detect_apple_gpu_memory();
     check(gpu.free_mb <= gpu.total_mb, "free GPU memory never exceeds the total");
+
+    using snapllm::ChatMessageData;
+    namespace chat = snapllm::chat;
+    check(chat::common_prefix({1, 2, 3}, {1, 2, 4, 5}) == 2 &&
+              chat::common_prefix({}, {1}) == 0 && chat::common_prefix({1, 2}, {1, 2}) == 2,
+          "common prefix of two prompts");
+
+    const auto filtered = [](const std::string& text, size_t size) {
+        chat::EmptyThinkFilter filter;
+        std::string output;
+        for (size_t pos = 0; pos < text.size(); pos += size) {
+            output += filter.push(text.substr(pos, size));
+        }
+        return output + filter.finish();
+    };
+    for (size_t size = 1; size < 40; ++size) {
+        check(filtered("<think>\n\n</think>\n\nHello <think>", size) == "Hello <think>",
+              "an empty reasoning block is hidden however it is split");
+        check(filtered("<think>\nHmm</think>Hi", size) == "<think>\nHmm</think>Hi",
+              "real reasoning is kept");
+        check(filtered("<thin air>", size) == "<thin air>" && filtered("  Hi", size) == "  Hi",
+              "other text is unchanged");
+        check(filtered("<think>\n", size) == "<think>\n", "an unfinished block is not lost");
+    }
+    check(chat::visible_reply("<think>\n\n</think>\n\nYes. \n") == "Yes.",
+          "visible reply drops the empty block and outer whitespace");
+
+    std::vector<ChatMessageData> history = {
+        {"user", "a"}, {"assistant", "b"}, {"user", "c"}, {"assistant", "d"}, {"user", "e"}};
+    check(chat::fingerprint("m", history, 2) != chat::fingerprint("n", history, 2) &&
+              chat::fingerprint("m", {{"user", "ab"}}, 1) !=
+                  chat::fingerprint("m", {{"usera", "b"}}, 1),
+          "fingerprints separate models and fields");
+    chat::CompactionStore store;
+    check(!store.find("m", history), "nothing is compacted at first");
+    store.put(chat::fingerprint("m", history, 2), "first");
+    store.put(chat::fingerprint("m", history, 4), "second");
+    const auto longest = store.find("m", history);
+    check(longest && longest->covered == 4 && longest->summary == "second",
+          "the longest compacted prefix wins");
+    history[3].content = "edited";
+    const auto edited = store.find("m", history);
+    check(edited && edited->covered == 2 && edited->summary == "first",
+          "an edited message invalidates later summaries");
+    history.resize(2);
+    check(!store.find("m", history), "a summary never replaces the whole conversation");
 
     if (failures == 0) {
         std::cout << "model lifecycle accounting tests passed\n";

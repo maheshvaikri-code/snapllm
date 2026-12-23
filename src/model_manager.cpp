@@ -289,6 +289,18 @@ size_t ModelManager::generate_streaming_for_model(const std::string& model_name,
                                             temperature, top_p, top_k, repeat_penalty);
 }
 
+void ModelManager::chat(const std::string& model_name,
+                        const std::vector<ChatMessageData>& messages,
+                        const TokenCallback& callback, const ChatOptions& options,
+                        ChatStats& stats) {
+    if (!ensure_model_in_gpu(model_name)) {
+        stats.error = "Could not load model: " + model_name;
+        callback("", -1, true);
+        return;
+    }
+    bridge_->generate_chat(model_name, messages, callback, options, stats);
+}
+
 void ModelManager::print_cache_stats() const {
     std::vector<std::string> models;
     std::string current_model;

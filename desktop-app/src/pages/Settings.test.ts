@@ -15,6 +15,9 @@ const form: SettingsFormState = {
   default_strategy: 'balanced',
   enable_gpu: true,
   cache_precision: 'fp4',
+  chat_context_size: '16384',
+  context_compaction: false,
+  compaction_percent: '60',
 };
 
 describe('settings persistence contract', () => {
@@ -23,6 +26,9 @@ describe('settings persistence contract', () => {
     expect(payload.workspace?.default_models_path).toBe('D:/Models');
     expect(payload.server?.max_active_inferences).toBe(2);
     expect(payload.runtime?.cache_precision).toBe('fp4');
+    expect(payload.runtime?.chat_context_size).toBe(16384);
+    expect(payload.runtime?.context_compaction).toBe(false);
+    expect(payload.runtime?.compaction_percent).toBe(60);
   });
 
   it('does not send settings fixed by the server command line', () => {
@@ -41,5 +47,6 @@ describe('settings persistence contract', () => {
     expect(mapped.workspace_root).toBe('/new');
     expect(mapped.timeout_seconds).toBe('900');
     expect(mapped.cache_precision).toBe('fp8');
+    expect(mapped.context_compaction).toBe(true);
   });
 });

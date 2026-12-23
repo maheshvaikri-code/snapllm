@@ -737,6 +737,12 @@ export class StreamingClient {
               try {
                 const parsed = JSON.parse(data);
 
+                if (parsed.error) {
+                  this.isActive = false;
+                  this.onErrorCallback?.(new Error(parsed.error.message || 'Generation failed'));
+                  return;
+                }
+
                 // OpenAI format: choices[0].delta.content
                 const content = parsed.choices?.[0]?.delta?.content;
                 const finishReason = parsed.choices?.[0]?.finish_reason;
@@ -1500,6 +1506,9 @@ export interface ConfigValues {
   default_strategy?: string;
   enable_gpu?: boolean;
   cache_precision?: CachePrecision;
+  chat_context_size?: number;
+  context_compaction?: boolean;
+  compaction_percent?: number;
 }
 
 /** Top-level values are in effect now; `saved` may still wait for a restart. */
@@ -1542,6 +1551,9 @@ export interface ConfigUpdateRequest {
     default_strategy?: string;
     enable_gpu?: boolean;
     cache_precision?: CachePrecision;
+    chat_context_size?: number;
+    context_compaction?: boolean;
+    compaction_percent?: number;
   };
   // Flat keys (supported by backend for convenience)
   host?: string;

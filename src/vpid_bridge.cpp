@@ -128,6 +128,7 @@ VPIDBridge::VPIDBridge(const std::string& workspace_root)
 VPIDBridge::~VPIDBridge() {
     // Clean up all loaded models
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_all();
     std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -188,6 +189,7 @@ std::string VPIDBridge::evict_lru_model() {
 
     auto it = loaded_models_.find(lru_model);
     if (it != loaded_models_.end()) {
+        release_chat_sessions();
         context_lifetimes_.wait_for_zero(lru_model);
         llama_model_free(it->second);
         loaded_models_.erase(it);
@@ -529,6 +531,7 @@ bool VPIDBridge::load_and_dequantize_model(
         return false;
     }
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_zero(model_name);
     if (gpu_config.vram_budget_mb > 0) {
         std::lock_guard<std::mutex> lock(models_mutex_);
@@ -1355,6 +1358,7 @@ const TensorInfo* VPIDBridge::get_tensor_info(
 
 void VPIDBridge::unload_model(const std::string& model_name) {
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
+    release_chat_sessions();
     context_lifetimes_.wait_for_zero(model_name);
     std::lock_guard<std::mutex> lock(models_mutex_);
 

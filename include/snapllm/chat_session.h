@@ -1,0 +1,100 @@
+/**
+ * @file chat_session.h
+ * @brief Chat generation that keeps the conversation loaded between messages
+ *
+ * A chat client sends the whole history with every message. Instead of reading
+ * it all again, the bridge keeps the last conversation of a model in its
+ * llama.cpp context and only reads what changed since the previous request.
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace snapllm {
+
+struct ChatMessageData;
+
+struct ChatOptions {
+    int max_tokens = 2000;
+    float temperature = 0.8f;
+    float top_p = 0.95f;
+    int top_k = 40;
+    float repeat_penalty = 1.1f;
+    bool reuse_session = true;     ///< Keep the conversation loaded for the next request
+    bool no_think = false;         ///< Ask reasoning models to answer directly
+    int context_size = 8192;       ///< Tokens a conversation may use, model limit permitting
+    bool compaction = true;        ///< Summarise older messages; otherwise they are dropped
+    int compaction_percent = 75;   ///< How full the context gets before compaction
+};
+
+struct ChatStats {
+    size_t prompt_tokens = 0;
+    size_t reused_tokens = 0;      ///< Prompt tokens that were already loaded
+    size_t generated_tokens = 0;
+    double prefill_ms = 0.0;
+    double generation_ms = 0.0;
+    bool hit_length_limit = false;
+    std::string raw_reply;         ///< Reply including any reasoning markup
+    std::string error;             ///< Empty on success
+};
+
+namespace chat {
+
+/// Number of leading tokens two prompts share.
+size_t common_prefix(const std::vector<int32_t>& a, const std::vector<int32_t>& b);
+
+/// Removes an empty <think></think> block at the start, and outer whitespace.
+std::string visible_reply(const std::string& raw);
+
+/// Identifies the first `count` messages of a conversation with a model.
+uint64_t fingerprint(const std::string& model,
+                     const std::vector<ChatMessageData>& messages, size_t count);
+
+/**
+ * Hides an empty <think></think> block at the start of a streamed reply. Models
+ * asked not to reason still produce one, spread over several tokens.
+ */
+class EmptyThinkFilter {
+public:
+    std::string push(const std::string& text);
+    /// Text still held back when the stream ends.
+    std::string finish();
+
+private:
+    bool active_ = true;
+    bool skip_whitespace_ = false;
+    std::string held_;
+};
+
+/**
+ * Remembers which leading messages of a conversation were replaced, and by what
+ * summary. Clients resend the full history, so this is looked up by content.
+ */
+class CompactionStore {
+public:
+    struct Match {
+        size_t covered = 0;        ///< Leading messages that are replaced
+        std::string summary;       ///< Empty when they were dropped
+    };
+
+    void put(uint64_t key, std::string summary);
+    /// The longest replaced prefix of this conversation that leaves a message.
+    std::optional<Match> find(const std::string& model,
+                              const std::vector<ChatMessageData>& messages);
+
+private:
+    static constexpr size_t kCapacity = 128;
+    std::mutex mutex_;
+    std::list<std::pair<uint64_t, std::string>> entries_;  // Newest first
+};
+
+}  // namespace chat
+}  // namespace snapllm
