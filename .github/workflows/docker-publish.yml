@@ -18,24 +18,54 @@ env:
   REGISTRY: docker.io
 
 jobs:
-  publish:
+  prepare:
     runs-on: ubuntu-latest
-    environment: docker-publish
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - name: Resolve tag
         id: release
         shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="${GITHUB_REF_NAME}"
-          fi
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag: $tag" >&2; exit 1; }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag: $TAG" >&2; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Normalize image name
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Verify version matches tag
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          version="$(sed -nE 's/^project\(SnapLLM VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
+          [[ "$version" == "$VERSION" ]] || { echo "CMake version $version does not match tag v$VERSION" >&2; exit 1; }
+
+  # Each architecture is built on its own kind of machine and pushed without a
+  # tag. The publish job then puts both behind the same tags.
+  build-cpu:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    environment: docker-publish
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
+    steps:
+      - &image-name
+        name: Normalize image name
         id: image
         shell: bash
         env:
@@ -45,53 +75,90 @@ jobs:
           [[ "$username" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "Invalid Docker Hub username" >&2; exit 1; }
           echo "name=${REGISTRY}/${username}/snapllm" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ steps.release.outputs.tag }}
+          ref: ${{ needs.prepare.outputs.tag }}
           fetch-depth: 1
 
-      - name: Verify version matches tag
-        shell: bash
-        run: |
-          version="$(node -e "const fs=require('fs');const m=fs.readFileSync('CMakeLists.txt','utf8').match(/project\\(SnapLLM VERSION ([0-9.]+)/);if(!m)process.exit(1);process.stdout.write(m[1])")"
-          [[ "$version" == "${{ steps.release.outputs.version }}" ]] || { echo "CMake version $version does not match tag ${{ steps.release.outputs.tag }}" >&2; exit 1; }
+      - &buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Docker Hub
+      - &login
+        name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract image metadata
+      - &labels
+        name: Extract image labels
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.image.outputs.name }}
-          tags: |
-            type=raw,value=${{ steps.release.outputs.version }}
-            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
 
       - name: Build and push CPU image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          push: true
+          platforms: linux/${{ matrix.arch }}
           build-args: |
-            SNAPLLM_VERSION=${{ steps.release.outputs.version }}
+            SNAPLLM_VERSION=${{ needs.prepare.outputs.version }}
             SNAPLLM_CUDA=OFF
-          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
 
+      - name: Record digest
+        id: digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  publish-cpu:
+    needs: [prepare, build-cpu]
+    runs-on: ubuntu-latest
+    environment: docker-publish
+    steps:
+      - *image-name
+      - *buildx
+      - *login
+      - name: Publish tags for both architectures
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          AMD64: ${{ needs.build-cpu.outputs.amd64 }}
+          ARM64: ${{ needs.build-cpu.outputs.arm64 }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          platforms="$(docker buildx imagetools inspect "$IMAGE:$VERSION")"
+          echo "$platforms"
+          grep -q 'linux/amd64' <<< "$platforms"
+          grep -q 'linux/arm64' <<< "$platforms"
+
+  publish-cuda:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: docker-publish
+    steps:
+      - *image-name
+      - *checkout
+      - *login
+      - *labels
       - name: Build and push CUDA image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile.cuda
           push: true
-          build-args: SNAPLLM_VERSION=${{ steps.release.outputs.version }}
+          build-args: SNAPLLM_VERSION=${{ needs.prepare.outputs.version }}
           tags: |
-            ${{ steps.image.outputs.name }}:${{ steps.release.outputs.version }}-cuda
+            ${{ steps.image.outputs.name }}:${{ needs.prepare.outputs.version }}-cuda
             ${{ steps.image.outputs.name }}:cuda
           labels: ${{ steps.meta.outputs.labels }}

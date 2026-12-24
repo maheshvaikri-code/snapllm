@@ -70,6 +70,11 @@ Download the latest release from the [Releases](https://github.com/maheshvaikri-
 Choose:
 - `snapllm-X.X.X-windows-x64-gpu.zip` for Windows with GPU
 - `snapllm-X.X.X-linux-x64-gpu.tar.gz` for Linux with GPU
+- `snapllm-X.X.X-macos-arm64.tar.gz` for Macs with Apple Silicon (uses the GPU)
+- `snapllm-X.X.X-windows-x64-cpu.zip` or `snapllm-X.X.X-linux-x64-cpu.tar.gz`
+  without an NVIDIA GPU
+
+GPU files for Windows and Linux are not attached to every release.
 
 ### Step 2: Extract
 
@@ -79,7 +84,11 @@ Expand-Archive snapllm-X.X.X-windows-x64-gpu.zip -DestinationPath snapllm
 
 # Linux
 tar -xzf snapllm-X.X.X-linux-x64-gpu.tar.gz
-cd snapllm
+cd snapllm-X.X.X-linux-x64-gpu
+
+# macOS
+tar -xzf snapllm-X.X.X-macos-arm64.tar.gz
+cd snapllm-X.X.X-macos-arm64
 ```
 
 ### Step 3: Run
@@ -88,9 +97,28 @@ cd snapllm
 # Windows
 run_server.bat
 
-# Linux
+# Linux and macOS
 ./run_server.sh
 ```
+
+### Opening it on a Mac
+
+The Mac download needs Apple Silicon and macOS 14 or later (1.17.46 and older:
+macOS 26). It is not signed by Apple, so macOS may block it with a message such
+as "Apple could not verify...". If you downloaded it from the Releases page
+above, allow it once in Terminal, from the extracted folder:
+
+```bash
+xattr -dr com.apple.quarantine .
+./run_server.sh
+```
+
+This removes the "downloaded from the internet" mark from this folder only. You
+can also choose **Open Anyway** in System Settings > Privacy & Security after
+macOS blocks it.
+
+Docker on a Mac cannot use the Apple GPU, so use this download or a source build
+instead.
 
 ---
 
@@ -124,6 +152,12 @@ chmod +x build.sh
 **Linux (CPU only):**
 ```bash
 ./build.sh
+```
+
+**macOS (Apple Silicon, uses the GPU):**
+```bash
+cmake -S . -B build_cpu -DSNAPLLM_CUDA=OFF -DSNAPLLM_AVX2=OFF -DSNAPLLM_OPENMP=OFF
+cmake --build build_cpu -j 6
 ```
 
 ### Step 3: Verify Build

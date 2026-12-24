@@ -17,14 +17,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY . .
 
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
+# On ARM, llama.cpp's portable default leaves out the instructions that make
+# quantized models fast. This baseline covers Apple Silicon, AWS Graviton2 or
+# later, Ampere and Raspberry Pi 5, but not Raspberry Pi 4 or older.
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
+        ARCH_FLAGS="-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"; \
+    fi; \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release \
     -DGGML_NATIVE=OFF \
+    ${ARCH_FLAGS:-} \
     -DSNAPLLM_CUDA=${SNAPLLM_CUDA} \
     -DSNAPLLM_ENABLE_DIFFUSION=${SNAPLLM_ENABLE_DIFFUSION} \
     -DSNAPLLM_ENABLE_MULTIMODAL=${SNAPLLM_ENABLE_MULTIMODAL} \
     -DSNAPLLM_ENABLE_PYTHON_BINDINGS=OFF
 
-RUN cmake --build build --config Release --target snapllm_cli -j$(nproc)
+# One job per core, but at least 2 GB of memory for each. Docker on a Mac often has
+# many cores and little memory, and the build is killed if it runs out.
+RUN jobs="$(awk -v cores="$(nproc)" '/^MemTotal:/ { m = int($2 / 2000000); if (m < 1) m = 1; print (m < cores ? m : cores) }' /proc/meminfo)"; \
+    echo "Building with $jobs jobs"; \
+    cmake --build build --config Release --target snapllm_cli -j"$jobs"
 
 FROM ubuntu:22.04 AS runtime
 

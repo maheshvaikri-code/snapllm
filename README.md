@@ -184,8 +184,14 @@ chmod +x start_server.sh
 
 On Apple Silicon, chat models and SD 1.x/SDXL image models run on the GPU through
 Metal. SnapLLM checks how much GPU memory is free and keeps part of a chat model
-on the CPU if it does not fit. Run it natively for this: Docker on macOS cannot
-use the Apple GPU.
+on the CPU if it does not fit.
+
+**On a Mac, use the download from
+[Releases](https://github.com/maheshvaikri-code/snapllm/releases) or build from
+source, not Docker.** Docker on macOS cannot use the Apple GPU, so models run on
+the CPU only and are much slower. The download needs an Apple Silicon Mac with
+macOS 14 or later (1.17.46 and older: macOS 26). It is not signed by Apple; see
+[Opening it on a Mac](QUICKSTART.md#opening-it-on-a-mac).
 
 ### Docker
 
@@ -216,6 +222,11 @@ published image listens on `0.0.0.0:6930` inside the container and includes a
 health check for `/health`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
 and requires NVIDIA Container Toolkit plus `--gpus all`; the unqualified image
 is CPU-only.
+
+Releases after 1.17.46 publish the CPU image for both Intel/AMD (`amd64`) and
+ARM (`arm64`) under the same tags, and Docker picks the right one. The ARM image
+needs an ARMv8.2 CPU with dot product support, such as Apple Silicon, AWS
+Graviton2 or later, or Raspberry Pi 5. The `-cuda` image is `amd64` only.
 
 The container runs as an unprivileged user with a read-only root filesystem,
 dropped Linux capabilities, a read-only model mount, and a writable workspace

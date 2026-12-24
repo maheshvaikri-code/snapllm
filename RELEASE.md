@@ -34,6 +34,15 @@ Use this checklist for tagged releases and public distributions.
 - `./build.sh gpu`
 - Smoke test: `scripts/ci_smoke_test.sh build_gpu/bin/snapllm`
 
+### macOS (Apple Silicon)
+- Built by the release workflow for macOS 14 or later, unsigned. Mac users
+  follow "Opening it on a Mac" in `QUICKSTART.md`.
+- Smoke test: `scripts/ci_smoke_test.sh build_cpu/bin/snapllm`
+
+### Docker
+- The publish workflow pushes `amd64` and `arm64` CPU images under the same tags
+  and an `amd64` CUDA image.
+
 ### Optional Model Load/Switch Smoke Test
 Requires local model files (not included in the repo):
 

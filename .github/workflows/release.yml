@@ -361,8 +361,14 @@ jobs:
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu -j 3
+      - name: Verify minimum macOS version
+        run: |
+          otool -l build_cpu/bin/snapllm | grep -A 4 LC_BUILD_VERSION
+          otool -l build_cpu/bin/snapllm | grep -qE '^ +minos 14\.0$'
       - name: Regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke test
@@ -479,9 +485,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=${RELEASE_TAG#v}
+          NOTES="**Mac download:** needs an Apple Silicon Mac with macOS 14 or later. It is not signed by Apple, so macOS may block it the first time. See [Opening it on a Mac](https://github.com/${GITHUB_REPOSITORY}/blob/${RELEASE_TAG}/QUICKSTART.md#opening-it-on-a-mac)."
           gh release create "${RELEASE_TAG}" \
             --target "${{ github.sha }}" \
             --title "SnapLLM v${VERSION}" \
+            --notes "${NOTES}" \
             --generate-notes \
             --latest \
             artifacts/*

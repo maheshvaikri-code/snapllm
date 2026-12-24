@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The macOS download runs on macOS 14 or later. Before, it needed macOS 26. It is
+  not signed by Apple; QUICKSTART explains how to open it.
+- Publish the CPU Docker image for ARM as well (`arm64`), under the same tags.
+- Limit CPU Docker builds to one compile job per 2 GB of memory, so they no longer
+  run out of memory on machines with many cores.
 - Update llama.cpp from b6859 (October 2025) to December 2026 (b13666 + 5
   commits). On newer Apple GPUs, long prompts are read about 2.7x faster; many
   newer model types can be loaded. Writing speed is unchanged.
