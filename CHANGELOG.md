@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.18.0
 
+There were no Windows, Linux or macOS downloads for 1.17.46. If you use the
+downloads, this release also includes the changes listed under 1.17.42 to 1.17.46.
+
+- Fix the Linux download crashing on CPUs without AVX-512, which includes most
+  desktops and laptops. The Linux and Windows downloads now need only AVX2, and
+  the Linux one runs on Ubuntu 22.04 or later (before, 24.04).
 - The macOS download runs on macOS 14 or later. Before, it needed macOS 26. It is
   not signed by Apple; QUICKSTART explains how to open it.
 - Publish the CPU Docker image for ARM as well (`arm64`), under the same tags.
