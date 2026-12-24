@@ -26,7 +26,7 @@ jobs:
       - name: Build CUDA binary
         shell: pwsh
         run: |
-          cmake -S . -B build_gpu -G "Visual Studio 17 2022" -A x64 -DSNAPLLM_CUDA=ON -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          cmake -S . -B build_gpu -G "Visual Studio 17 2022" -A x64 -DSNAPLLM_CUDA=ON -DGGML_NATIVE=OFF -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON
           cmake --build build_gpu --config Release --parallel 1
       - name: Build Web UI
         shell: pwsh
@@ -54,7 +54,7 @@ jobs:
           fetch-depth: 1
       - name: Build CUDA binary
         run: |
-          cmake -S . -B build_gpu -DSNAPLLM_CUDA=ON -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build_gpu -DSNAPLLM_CUDA=ON -DGGML_NATIVE=OFF -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build_gpu --parallel 1
       - name: Build Web UI
         run: npm --prefix desktop-app ci --ignore-scripts && npm --prefix desktop-app run build

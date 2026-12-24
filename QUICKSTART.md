@@ -103,7 +103,7 @@ run_server.bat
 
 ### Opening it on a Mac
 
-The Mac download needs Apple Silicon and macOS 14 or later (1.17.46 and older:
+The Mac download needs Apple Silicon and macOS 14 or later (before 1.18.0:
 macOS 26). It is not signed by Apple, so macOS may block it with a message such
 as "Apple could not verify...". If you downloaded it from the Releases page
 above, allow it once in Terminal, from the extracted folder:
@@ -187,7 +187,7 @@ build_gpu\bin\snapllm.exe --server --port 6930
 You should see:
 ```
 ================================================================
-  SnapLLM HTTP Server v1.17.46
+  SnapLLM HTTP Server v1.18.0
 ================================================================
   Listening on: http://127.0.0.1:6930
   Workspace:    C:\Users\YourName\SnapLLM_Workspace  (Windows)
@@ -214,7 +214,7 @@ curl http://localhost:6930/health
 
 Response:
 ```json
-{"status": "ok", "version": "1.17.46"}
+{"status": "ok", "version": "1.18.0"}
 ```
 
 ---
@@ -474,7 +474,7 @@ Wait until you see:
 Verify the backend is running:
 ```bash
 curl http://localhost:6930/health
-# Should return: {"status":"ok","version":"1.17.46"...}
+# Should return: {"status":"ok","version":"1.18.0"...}
 
 ## Run the local API as a background daemon
 

@@ -132,6 +132,7 @@ jobs:
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
           -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu --config Release -j 2
       - name: Regression tests
@@ -233,7 +234,8 @@ jobs:
           retention-days: 1
 
   build-linux:
-    runs-on: ubuntu-latest
+    # The oldest available Ubuntu, so the binary also runs on older systems.
+    runs-on: ubuntu-22.04
     needs: [validate-release, build-ui]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -252,8 +254,15 @@ jobs:
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
           -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu -j 2
+      - name: Verify CPU requirements
+        run: |
+          if objdump -d build_cpu/bin/snapllm | grep -q '%zmm'; then
+            echo "The binary uses AVX-512, which many CPUs do not have" >&2
+            exit 1
+          fi
       - name: Regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke test
