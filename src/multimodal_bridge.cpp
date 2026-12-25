@@ -4,6 +4,7 @@
  */
 
 #include "snapllm/multimodal_bridge.h"
+#include "snapllm/cpu_threads.h"
 
 #ifdef SNAPLLM_HAS_MULTIMODAL
 
@@ -102,8 +103,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     // Create llama context
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = config.ctx_size;
-    ctx_params.n_threads = config.n_threads;
-    ctx_params.n_threads_batch = config.n_threads;
+    ctx_params.n_threads = inference_threads(config.n_threads);
+    ctx_params.n_threads_batch = inference_threads(config.n_threads);
 
     impl_->ctx = init_context_with_precision(
         impl_->model, ctx_params, config.cache_precision);
@@ -118,7 +119,7 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     // Initialize mtmd (multimodal) context
     mtmd_context_params mtmd_params = mtmd_context_params_default();
     mtmd_params.use_gpu = config.use_gpu;
-    mtmd_params.n_threads = config.n_threads;
+    mtmd_params.n_threads = inference_threads(config.n_threads);
 
     std::cout << "[MultimodalBridge] Initializing mtmd context..." << std::endl;
 

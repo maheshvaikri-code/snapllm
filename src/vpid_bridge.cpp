@@ -4,6 +4,7 @@
  */
 
 #include "snapllm/vpid_bridge.h"
+#include "snapllm/cpu_threads.h"
 #include "snapllm/gpu_offload.h"
 #include <iostream>
 #include <fstream>
@@ -596,8 +597,8 @@ llama_context* VPIDBridge::create_inference_context(
     ctx_params.n_ctx = n_ctx;
     ctx_params.n_batch = n_batch;
     ctx_params.n_ubatch = n_batch;  // Unified batch size for parallel decoding
-    ctx_params.n_threads = 8;  // Use 8 threads (P-cores only on i9-14900HX)  // Use 12 threads like LMStudio for optimal performance
-    ctx_params.n_threads_batch = 8;
+    ctx_params.n_threads = inference_threads(8);
+    ctx_params.n_threads_batch = inference_threads(8);
     ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;  // Auto Flash Attention
     ctx_params.no_perf = false;    // Enable performance logging
 
@@ -1183,8 +1184,8 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
         ctx_params.n_batch = 512;
         ctx_params.n_ubatch = 512;
         ctx_params.n_seq_max = chunk_size;
-        ctx_params.n_threads = 8;
-        ctx_params.n_threads_batch = 8;
+        ctx_params.n_threads = inference_threads(8);
+        ctx_params.n_threads_batch = inference_threads(8);
         ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
         ctx_params.no_perf = false;
 

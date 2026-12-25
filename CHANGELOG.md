@@ -43,6 +43,8 @@ downloads, this release also includes the changes listed under 1.17.42 to 1.17.4
   use one with a different model file.
 - Contexts are kept until deleted unless `ttl_seconds` is set; it was ignored
   before. Loaded contexts use at most 2 GB of memory, the rest stay on disk.
+- Never use more CPU threads than the machine has cores. With fewer than 8 cores,
+  text generation on the CPU could become many times slower, mainly on Macs.
 - Fix a possible hang when a model was unloaded during a context query.
 - Fix `--seed` being ignored for command-line image and video generation.
 - Stop reserving 6x the model size (at least 10 GB) per model for an unused
