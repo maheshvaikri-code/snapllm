@@ -116,6 +116,23 @@ void test_header_rejects_unsupported_and_corrupt_fields() {
            "header corruption should fail checksum validation");
 }
 
+void test_raw_state_size_is_independent_of_the_shape() {
+    auto header = valid_header();
+    header.flags = snapllm::KVCacheFileHeader::FLAG_RAW_STATE;
+    header.data_size = 12345;
+    header.header_checksum = snapllm::kv_cache_detail::compute_header_checksum(header);
+    expect(validate(header, sizeof(header) + 12345) ==
+               snapllm::kv_cache_detail::HeaderValidationError::None,
+           "a raw state may have any size");
+    expect(validate(header, sizeof(header) + 12344) ==
+               snapllm::kv_cache_detail::HeaderValidationError::FileSizeMismatch,
+           "a truncated raw state should fail");
+    header.data_size = 0;
+    expect(validate(header, sizeof(header)) ==
+               snapllm::kv_cache_detail::HeaderValidationError::DataSizeMismatch,
+           "an empty raw state should fail");
+}
+
 void test_checked_shape_arithmetic_and_data_limit() {
     snapllm::KVCacheShape overflow_shape;
     overflow_shape.num_layers = (std::numeric_limits<uint32_t>::max)();
@@ -167,6 +184,8 @@ void test_bounded_strings_and_incremental_checksum() {
     const std::string first = "cache";
     const std::string second = "-payload";
     const std::string combined = first + second;
+    expect(snapllm::kv_cache_detail::compute_checksum("123456789", 9) == 0xCBF43926U,
+           "the checksum should be standard CRC-32");
     snapllm::kv_cache_detail::CRC32 incremental;
     incremental.update(first.data(), first.size());
     incremental.update(second.data(), second.size());
@@ -183,6 +202,7 @@ int main() {
 
     test_valid_header_and_exact_file_size();
     test_header_rejects_unsupported_and_corrupt_fields();
+    test_raw_state_size_is_independent_of_the_shape();
     test_checked_shape_arithmetic_and_data_limit();
     test_bounded_strings_and_incremental_checksum();
 

@@ -77,11 +77,19 @@ class CRC32 {
 public:
     void update(const void* data, size_t size) {
         const auto* bytes = static_cast<const uint8_t*>(data);
-        for (size_t i = 0; i < size; ++i) {
-            crc_ ^= bytes[i];
-            for (int bit = 0; bit < 8; ++bit) {
-                crc_ = (crc_ >> 1) ^ (0xEDB88320U & (0U - (crc_ & 1U)));
-            }
+        const auto& table = tables();
+        // Eight bytes at a time; saved contexts can be hundreds of megabytes
+        for (; size >= 8; size -= 8, bytes += 8) {
+            const uint32_t low = crc_ ^ (
+                static_cast<uint32_t>(bytes[0]) | static_cast<uint32_t>(bytes[1]) << 8 |
+                static_cast<uint32_t>(bytes[2]) << 16 | static_cast<uint32_t>(bytes[3]) << 24);
+            crc_ = table[7][low & 0xFFU] ^ table[6][(low >> 8) & 0xFFU] ^
+                   table[5][(low >> 16) & 0xFFU] ^ table[4][low >> 24] ^
+                   table[3][bytes[4]] ^ table[2][bytes[5]] ^
+                   table[1][bytes[6]] ^ table[0][bytes[7]];
+        }
+        for (; size > 0; --size, ++bytes) {
+            crc_ = (crc_ >> 8) ^ table[0][(crc_ ^ *bytes) & 0xFFU];
         }
     }
 
@@ -90,6 +98,29 @@ public:
     }
 
 private:
+    using Tables = std::array<std::array<uint32_t, 256>, 8>;
+
+    static const Tables& tables() {
+        static const Tables result = [] {
+            Tables table{};
+            for (uint32_t i = 0; i < 256; ++i) {
+                uint32_t value = i;
+                for (int bit = 0; bit < 8; ++bit) {
+                    value = (value >> 1) ^ (0xEDB88320U & (0U - (value & 1U)));
+                }
+                table[0][i] = value;
+            }
+            for (size_t slice = 1; slice < table.size(); ++slice) {
+                for (size_t i = 0; i < 256; ++i) {
+                    const uint32_t previous = table[slice - 1][i];
+                    table[slice][i] = (previous >> 8) ^ table[0][previous & 0xFFU];
+                }
+            }
+            return table;
+        }();
+        return result;
+    }
+
     uint32_t crc_ = 0xFFFFFFFFU;
 };
 
@@ -310,6 +341,11 @@ struct KVCache {
         return total;
     }
 
+    /// Whether this holds one llama.cpp sequence state (in the first layer's keys)
+    bool is_raw_state() const {
+        return layers.size() == 1 && !layers[0].keys.empty() && layers[0].values.empty();
+    }
+
     /**
      * @brief Check if cache is allocated and valid
      */
@@ -407,9 +443,13 @@ struct KVCacheFileHeader {
     // Flags
     static constexpr uint32_t FLAG_COMPRESSED = 0x01;
     static constexpr uint32_t FLAG_QUANTIZED = 0x02;
+    /// The data is one llama.cpp sequence state instead of tensors per layer.
+    /// Its size depends on the model, so the shape is only informative.
+    static constexpr uint32_t FLAG_RAW_STATE = 0x04;
 
     bool is_compressed() const { return flags & FLAG_COMPRESSED; }
     bool is_quantized() const { return flags & FLAG_QUANTIZED; }
+    bool is_raw_state() const { return flags & FLAG_RAW_STATE; }
 
     /**
      * @brief Validate header magic
@@ -519,7 +559,7 @@ inline HeaderValidationError validate_file_header(
     if (header.version != KVC_FORMAT_VERSION) {
         return HeaderValidationError::UnsupportedVersion;
     }
-    if (header.flags != 0) {
+    if (header.flags != 0 && header.flags != KVCacheFileHeader::FLAG_RAW_STATE) {
         return HeaderValidationError::UnsupportedFlags;
     }
     if (header.dtype > static_cast<uint32_t>(KVDataType::INT4)) {
@@ -536,17 +576,27 @@ inline HeaderValidationError validate_file_header(
         return HeaderValidationError::DimensionLimitExceeded;
     }
 
-    const KVCacheShape shape = header.get_shape();
-    tensor_size = shape.layer_tensor_size();
-    const size_t expected_data_size = shape.total_size();
-    if (tensor_size == 0 || expected_data_size == 0) {
-        return HeaderValidationError::SizeOverflow;
-    }
-    if (expected_data_size > MAX_KVC_DATA_SIZE) {
-        return HeaderValidationError::DataSizeLimitExceeded;
-    }
-    if (header.data_size != expected_data_size) {
-        return HeaderValidationError::DataSizeMismatch;
+    if (header.is_raw_state()) {
+        if (header.data_size == 0) {
+            return HeaderValidationError::DataSizeMismatch;
+        }
+        if (header.data_size > MAX_KVC_DATA_SIZE) {
+            return HeaderValidationError::DataSizeLimitExceeded;
+        }
+        tensor_size = static_cast<size_t>(header.data_size);
+    } else {
+        const KVCacheShape shape = header.get_shape();
+        tensor_size = shape.layer_tensor_size();
+        const size_t expected_data_size = shape.total_size();
+        if (tensor_size == 0 || expected_data_size == 0) {
+            return HeaderValidationError::SizeOverflow;
+        }
+        if (expected_data_size > MAX_KVC_DATA_SIZE) {
+            return HeaderValidationError::DataSizeLimitExceeded;
+        }
+        if (header.data_size != expected_data_size) {
+            return HeaderValidationError::DataSizeMismatch;
+        }
     }
     if (file_size != sizeof(KVCacheFileHeader) + header.data_size) {
         return HeaderValidationError::FileSizeMismatch;

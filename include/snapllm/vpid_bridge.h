@@ -69,7 +69,6 @@ struct ggml_context;
 
 namespace snapllm {
 
-class KVCacheExtractor;
 struct ChatSession;
 
 namespace model_lifecycle {
@@ -414,67 +413,6 @@ public:
     );
 
     /**
-     * @brief Generate text using pre-injected KV cache (vPID L2)
-     *
-     * This method generates text after KV cache has been injected via
-     * KVCacheExtractor::inject(). It skips the prefill step for cached
-     * context tokens and only processes the query tokens.
-     *
-     * @param model_name Model to use
-     * @param ctx Pre-existing context with injected KV cache
-     * @param query The query/prompt to process (context already cached)
-     * @param context_token_count Number of tokens already in KV cache
-     * @param max_tokens Maximum tokens to generate
-     * @param temperature Sampling temperature
-     * @param top_p Top-p sampling
-     * @param top_k Top-k sampling
-     * @param repeat_penalty Repetition penalty
-     * @return Generated text
-     */
-    std::string generate_with_injected_kv(
-        const std::string& model_name,
-        llama_context* ctx,
-        const std::string& query,
-        int context_token_count,
-        int max_tokens = 50,
-        float temperature = 0.8f,
-        float top_p = 0.95f,
-        int top_k = 40,
-        float repeat_penalty = 1.1f
-    );
-
-    /**
-     * @brief Generate text with streaming using pre-injected KV cache (vPID L2)
-     *
-     * This is the streaming version of generate_with_injected_kv.
-     * Skips context prefill by using the already-populated KV cache.
-     *
-     * @param model_name Name of the model to use
-     * @param ctx llama_context with KV cache already injected
-     * @param query Query text to generate response for
-     * @param context_token_count Number of tokens already in KV cache
-     * @param callback Callback function for streaming tokens
-     * @param max_tokens Maximum tokens to generate
-     * @param temperature Sampling temperature
-     * @param top_p Top-p sampling
-     * @param top_k Top-k sampling
-     * @param repeat_penalty Repetition penalty
-     * @return Number of tokens generated
-     */
-    size_t generate_streaming_with_injected_kv(
-        const std::string& model_name,
-        llama_context* ctx,
-        const std::string& query,
-        int context_token_count,
-        TokenCallback callback,
-        int max_tokens = 50,
-        float temperature = 0.8f,
-        float top_p = 0.95f,
-        int top_k = 40,
-        float repeat_penalty = 1.1f
-    );
-
-    /**
      * Continue a chat. Only text that is not loaded from the previous request is
      * read. `stats` is updated before the first callback.
      */
@@ -490,12 +428,26 @@ public:
         const std::string& model_name, std::vector<ChatMessageData> messages,
         const std::string& reply, const ChatOptions& options);
 
+    /**
+     * Read a document so that questions about it do not have to read it again.
+     * `context_size` limits the document and the room left for an answer.
+     */
+    DocumentError read_document(
+        const std::string& model_name, const std::string& content, int context_size,
+        DocumentState& document);
+
+    /** Answer a question about a document that was read before. */
+    DocumentError query_document(
+        const std::string& model_name, const DocumentRef& document, const std::string& query,
+        const ChatOptions& options, const TokenCallback& callback, ChatStats& stats);
+
+    /** SHA-256 of a model's file; empty if it was not loaded. */
+    std::string model_file_hash(const std::string& model_name) const;
+
     /** Free the memory of conversations that are kept loaded. */
     void release_chat_sessions();
 
 private:
-    friend class KVCacheExtractor;
-
     static constexpr size_t kMaxChatSessions = 2;
     struct ChatSlot;
     std::shared_ptr<ChatSession> take_chat_session(
@@ -511,7 +463,7 @@ private:
     chat::CompactionStore compactions_;
 
     // Raw llama.cpp pointers are internal-only. The lease keeps model storage
-    // alive for every context created by KVCacheExtractor.
+    // alive for every chat session.
     std::pair<llama_context*, std::shared_ptr<void>> create_leased_inference_context(
         const std::string& model_name,
         int n_ctx = 2048,
@@ -522,6 +474,7 @@ private:
         int n_ctx = 2048,
         int n_batch = 512,
         std::optional<CachePrecision> precision = std::nullopt);
+    llama_model* find_model(const std::string& model_name, std::string& file_hash) const;
     const float* get_tensor_data(
         const std::string& model_name,
         const std::string& tensor_name);
@@ -537,6 +490,7 @@ private:
     // Per-model storage
     std::unordered_map<std::string, std::shared_ptr<DequantCache>> model_caches_;  // model_name -> cache
     std::unordered_map<std::string, llama_model*> loaded_models_;  // model_name -> llama_model
+    std::unordered_map<std::string, std::string> model_file_hashes_;  // model_name -> SHA-256 of its file
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> model_access_times_;  // For LRU eviction
     mutable std::mutex models_mutex_;  // Mutable to allow locking in const methods
     mutable std::shared_mutex lifecycle_mutex_;  // Inference holds shared ownership; load/unload is exclusive

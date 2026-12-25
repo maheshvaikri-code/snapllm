@@ -103,6 +103,13 @@ public:
     void chat(const std::string& model_name, const std::vector<ChatMessageData>& messages,
               const TokenCallback& callback, const ChatOptions& options, ChatStats& stats);
 
+    /** Read a document once, then ask about it. See VPIDBridge. */
+    DocumentError read_document(const std::string& model_name, const std::string& content,
+                                int context_size, DocumentState& document);
+    DocumentError query_document(const std::string& model_name, const DocumentRef& document,
+                                 const std::string& query, const ChatOptions& options,
+                                 const TokenCallback& callback, ChatStats& stats);
+
     // Reserved compatibility surface; throws because cache-only inference is
     // not implemented.
     std::string run_inference_from_cache(const std::string& model_name,
@@ -155,7 +162,7 @@ public:
     // Workspace access
     std::shared_ptr<VPIDWorkspace> get_workspace(const std::string& model_name) const;
 
-    // Bridge access (for vPID L2 KV cache extraction)
+    // Bridge access
     std::shared_ptr<VPIDBridge> get_bridge() const { return bridge_; }
 
 private:

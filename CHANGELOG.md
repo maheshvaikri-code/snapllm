@@ -35,6 +35,15 @@ downloads, this release also includes the changes listed under 1.17.42 to 1.17.4
 - On Apple Silicon, generate SD 1.x and SDXL images on the GPU. Other image and
   video models still use the CPU. Build with `-DSNAPLLM_DIFFUSION_METAL=OFF` to
   use the CPU for all of them.
+- Save ingested contexts (vPID L2) to disk. Before, saving always failed: contexts
+  were lost on restart and could not be moved to the cold tier.
+- Contexts follow the Conversation Size setting instead of a fixed 2048 tokens.
+  Documents that do not fit, and answers that were cut off, are now explained.
+- Reuse the existing context when the same text is ingested again, and refuse to
+  use one with a different model file.
+- Contexts are kept until deleted unless `ttl_seconds` is set; it was ignored
+  before. Loaded contexts use at most 2 GB of memory, the rest stay on disk.
+- Fix a possible hang when a model was unloaded during a context query.
 - Fix `--seed` being ignored for command-line image and video generation.
 - Stop reserving 6x the model size (at least 10 GB) per model for an unused
   FP32 workspace file. Existing files shrink to 1 MiB when their model is next

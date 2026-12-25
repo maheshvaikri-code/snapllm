@@ -19,7 +19,7 @@
 #include "interfaces/i_resource_manager.h"
 #include "interfaces/i_memory_allocator.h"
 #include "kv_cache.h"
-#include "kv_cache_extractor.h"
+#include "chat_session.h"
 #include "workspace_paths.h"
 
 #include <string>
@@ -152,13 +152,23 @@ struct ContextSpec {
     std::string content_hash;     ///< Hash of content for deduplication
 
     // Lifecycle options
-    uint32_t ttl_seconds = 86400; ///< Time-to-live (0 = infinite)
+    uint32_t ttl_seconds = 0;     ///< Time-to-live (0 = until deleted)
     std::string priority = "normal"; ///< "low", "normal", "high"
+    int context_size = 8192;      ///< Tokens for the document, question and answer
 
     ContextSpec() = default;
 
     ContextSpec(const std::string& text, const std::string& model)
         : content(text), model_id(model) {}
+};
+
+/**
+ * @brief What happened to an ingested context
+ */
+struct ContextIngestResult {
+    DocumentError error;
+    bool reused = false;  ///< The same text was ingested before
+    bool saved = false;   ///< Survives a restart
 };
 
 //=============================================================================
@@ -181,6 +191,11 @@ struct ContextMetadata : public ResourceMetadata {
     std::string tier;             ///< "hot", "warm", "cold"
     size_t storage_size_bytes = 0;
     bool is_compressed = false;
+    bool saved = false;           ///< Whether a copy is on disk
+
+    // What the cache was made with; it only works with the same
+    std::string model_hash;
+    CachePrecision precision = CachePrecision::FP8;
 
     // Lifecycle
     uint32_t ttl_seconds = 0;
@@ -235,6 +250,8 @@ struct ContextQueryConfig {
     int top_k = 40;
     float repeat_penalty = 1.1f;
     bool stream = false;
+    bool no_think = false;    ///< Ask reasoning models to answer directly
+    int context_size = 8192;  ///< Tokens for the document, question and answer
 };
 
 /**
@@ -247,6 +264,9 @@ struct ContextQueryResult {
         ContextUnavailable,
         CacheInjectionFailed,
         BackendUnavailable,
+        ModelNotLoaded,
+        ModelChanged,
+        TooLong,
         Unsupported
     };
 
@@ -263,6 +283,8 @@ struct ContextQueryResult {
 
     double latency_ms = 0.0;
     bool cache_hit = false;
+    /// Empty if the answer is complete, else "max_tokens" or "context_size"
+    std::string cut_off_by;
 
     bool ok() const { return status == Status::Success; }
 };
@@ -337,9 +359,13 @@ public:
     /**
      * @brief Ingest context synchronously (blocking)
      * @param spec Context specification
+     * @param result Optional details, including why it failed
      * @return Context handle, or invalid handle on failure
+     *
+     * Text that was ingested before for the same model is not read again; the
+     * existing context is returned.
      */
-    ContextHandle ingest_sync(const ContextSpec& spec);
+    ContextHandle ingest_sync(const ContextSpec& spec, ContextIngestResult* result = nullptr);
 
     /**
      * @brief Unload context from memory (keeps on disk)
@@ -588,19 +614,17 @@ public:
     //=========================================================================
 
     /**
-     * @brief Set tier capacity limits
+     * @brief Limit the memory used by loaded contexts
+     *
+     * Beyond it, the contexts not used for longest are kept on disk only.
      */
-    void set_tier_capacity(const std::string& tier, size_t bytes);
+    void set_memory_limit(size_t bytes);
 
     /**
-     * @brief Set default TTL for new contexts
+     * @brief Delete contexts whose time-to-live has passed
+     * @return Number of deleted contexts
      */
-    void set_default_ttl(uint32_t seconds);
-
-    /**
-     * @brief Enable/disable automatic tiering
-     */
-    void set_auto_tiering(bool enabled);
+    size_t remove_expired();
 
 private:
     // Internal context entry
@@ -621,12 +645,6 @@ private:
     WorkspacePaths paths_;
     std::shared_ptr<IMemoryAllocator> allocator_;
 
-    // Persistent KV cache extractor for injection (avoids double-free issues)
-    mutable std::unique_ptr<KVCacheExtractor> kv_extractor_;
-    // KVCacheExtractor owns injected llama contexts, so injection and generation
-    // form one serialized lifetime scope.
-    mutable std::mutex inference_mutex_;
-
     // Joined before any manager-owned state is destroyed.
     context_detail::BackgroundTaskGroup background_tasks_;
 
@@ -638,29 +656,33 @@ private:
     // Key: "model_id:content_hash" → context_id
     std::unordered_map<std::string, std::string> hash_index_;
 
-    // ID generation
-    std::atomic<uint64_t> next_id_{1};
-
     // Statistics
     mutable Stats stats_;
     std::atomic<uint64_t> query_latency_sum_{0};
     std::atomic<uint64_t> query_count_{0};
 
     // Configuration
-    uint32_t default_ttl_seconds_ = 86400;
-    bool auto_tiering_enabled_ = true;
+    size_t memory_limit_bytes_ = 2ULL * 1024 * 1024 * 1024;
 
     // Internal helpers
     ContextHandle generate_handle();
-    KVCache compute_kv_cache(const std::string& content, const std::string& model_id, const KVCacheConfig& config);
+    ContextQueryResult run_query(
+        const ContextHandle& handle, const std::string& query,
+        const ContextQueryConfig& config, const TokenCallback& callback);
+    std::optional<ContextHandle> reuse_existing(
+        const ContextSpec& spec, const std::string& content_hash,
+        const std::string& model_hash, bool& saved);
     bool save_to_disk(const ContextEntry& entry);
+    bool save_metadata(const ContextEntry& entry);
+    // The following require exclusive mutex_ ownership.
+    void release_memory_locked(ContextEntry& entry);
+    void enforce_memory_limit_locked(const std::string& keep_id);
     bool load_from_disk(const std::string& context_id, ContextEntry& entry);
     void restore_persisted_contexts();
     // Requires exclusive mutex_ ownership.
     void update_access_locked(const std::string& context_id);
     void record_cache_miss();
     void record_query_success(double latency_ms);
-    void check_tiering();
 };
 
 } // namespace snapllm

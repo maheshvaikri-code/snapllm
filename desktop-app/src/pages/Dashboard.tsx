@@ -846,7 +846,7 @@ export default function Dashboard() {
       <motion.div variants={itemVariants}>
         <CollapsibleSection
           title="vPID L2 Context KV Cache"
-          subtitle="Pre-computed KV cache for O(1) context injection"
+          subtitle="Ingested documents. Chats have their own cache, which is not counted here."
           icon={Database}
           iconColor="text-purple-500"
           isExpanded={settings.expandedSections.includes('l2context')}
@@ -889,18 +889,18 @@ export default function Dashboard() {
           {/* L2 Context Tier Distribution */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
             <ContextTierCard
-              name="HOT (GPU)"
+              name="HOT (Memory)"
               count={contextStats?.tier_stats?.hot?.count || 0}
               sizeMb={contextStats?.tier_stats?.hot?.size_mb || 0}
               color="red"
-              description="Instant injection"
+              description="Used recently"
             />
             <ContextTierCard
-              name="WARM (CPU)"
+              name="WARM (Memory)"
               count={contextStats?.tier_stats?.warm?.count || 0}
               sizeMb={contextStats?.tier_stats?.warm?.size_mb || 0}
               color="yellow"
-              description="Fast restore"
+              description="Loaded from disk"
             />
             <ContextTierCard
               name="COLD (Disk)"
@@ -963,7 +963,7 @@ export default function Dashboard() {
               <Database className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
               <p className="text-gray-600 dark:text-gray-400 mb-2">No contexts cached yet</p>
               <p className="text-sm text-gray-500 dark:text-gray-500 mb-4">
-                Ingest documents to pre-compute KV cache for O(1) context injection
+                Ingest a document to ask about it without reading it again each time
               </p>
               <button
                 onClick={() => navigate('/contexts')}

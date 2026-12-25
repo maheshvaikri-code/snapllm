@@ -1301,7 +1301,7 @@ export const updateConfig = async (payload: ConfigUpdateRequest): Promise<Config
 // ============================================================================
 
 export interface ContextIngestRequest {
-  context_id?: string;
+  name?: string;
   model_id: string;
   content: string;
   metadata?: Record<string, unknown>;
@@ -1315,6 +1315,8 @@ export interface ContextIngestResponse {
   storage_size_mb: number;
   tier: 'hot' | 'warm' | 'cold';
   ingest_time_ms: number;
+  reused?: boolean;  // The same text was ingested before
+  saved?: boolean;   // Survives a restart
   message: string;
 }
 
@@ -1331,6 +1333,7 @@ export interface Context {
   last_accessed?: string;
   access_count?: number;
   status?: string;
+  saved?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -1353,12 +1356,15 @@ export interface ContextQueryRequest {
   top_p?: number;
   top_k?: number;
   repeat_penalty?: number;
+  chat_template_kwargs?: { enable_thinking?: boolean };
 }
 
 export interface ContextQueryResponse {
   status: string;
   context_id: string;
   response: string;
+  finish_reason?: 'stop' | 'length';
+  cut_off_by?: 'max_tokens' | 'context_size' | null;
   cache_hit: boolean;
   usage: {
     context_tokens: number;
@@ -1415,7 +1421,7 @@ export const listContexts = async (tier?: string, model_id?: string): Promise<Co
     data.contexts = data.contexts.map((ctx: any) => ({
       ...ctx,
       id: ctx.context_id || ctx.id,
-      storage_size_mb: ctx.storage_size_mb || ctx.memory_mb,
+      storage_size_mb: ctx.storage_size_mb ?? ctx.memory_mb,
     }));
   }
 
@@ -1461,7 +1467,8 @@ export const getContextStats = async (): Promise<ContextStatsResponse> => {
   return {
     status: data.status || 'success',
     total_contexts: stats.total_contexts || 0,
-    total_size_mb: stats.total_memory_mb || 0,
+    // Loaded contexts, plus those that are only on disk
+    total_size_mb: (stats.total_memory_mb || 0) + (stats.cold_memory_mb || 0),
     cache_hits: stats.cache_hits || 0,
     cache_misses: stats.cache_misses || 0,
     hit_rate: stats.hit_rate || 0,
