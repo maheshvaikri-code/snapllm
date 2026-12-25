@@ -15,9 +15,8 @@
 
 #include "snapllm/context_manager.h"
 #include "snapllm/model_manager.h"
-#include "snapllm/kv_cache_extractor.h"
+#include "snapllm/vpid_bridge.h"
 #include "snapllm/tiered_memory_allocator.h"
-#include "llama.h"  // For llama_free
 #include "nlohmann/json.hpp"
 extern "C" {
 #include "sha256.h"
@@ -41,26 +40,6 @@ extern "C" {
 #endif
 
 namespace snapllm {
-
-namespace {
-
-class ContextCacheReset {
-public:
-    ContextCacheReset(KVCacheExtractor& extractor, std::string model_name)
-        : extractor_(extractor), model_name_(std::move(model_name)) {}
-    ~ContextCacheReset() noexcept {
-        extractor_.clear_context_cache(model_name_);
-    }
-
-    ContextCacheReset(const ContextCacheReset&) = delete;
-    ContextCacheReset& operator=(const ContextCacheReset&) = delete;
-
-private:
-    KVCacheExtractor& extractor_;
-    std::string model_name_;
-};
-
-} // anonymous namespace
 
 //=============================================================================
 // Utility Functions
@@ -143,6 +122,15 @@ bool write_exact(std::ofstream& file, const void* data, size_t size) {
     return static_cast<bool>(file);
 }
 
+/// The header has room for the first 63 characters of a model ID only.
+bool identifiers_match(
+    const KVCacheFileHeader& header, const std::string& context_id, const std::string& model_id) {
+    KVCacheFileHeader expected;
+    expected.set_model_id(model_id);
+    return !model_id.empty() && header.get_context_id() == context_id &&
+           header.get_model_id() == expected.get_model_id();
+}
+
 bool read_exact(std::ifstream& file, void* data, size_t size) {
     if (size > static_cast<size_t>((std::numeric_limits<std::streamsize>::max)())) {
         return false;
@@ -171,9 +159,6 @@ ContextManager::ContextManager(
     config.cpu_capacity_bytes = 8ULL * 1024 * 1024 * 1024;  // 8GB CPU
     allocator_ = std::make_shared<TieredMemoryAllocator>(config);
 
-    // Create persistent KV extractor to avoid double-free issues
-    kv_extractor_ = std::make_unique<KVCacheExtractor>(model_manager_);
-
     std::cout << "[SnapLLM] ContextManager initialized (vPID L2)" << std::endl;
     std::cout << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
     std::cout << "[SnapLLM] Tiers: hot=" << paths_.contexts_hot.string()
@@ -193,9 +178,6 @@ ContextManager::ContextManager(
     , paths_(paths)
     , allocator_(allocator)
 {
-    // Create persistent KV extractor to avoid double-free issues
-    kv_extractor_ = std::make_unique<KVCacheExtractor>(model_manager_);
-
     std::cout << "[SnapLLM] ContextManager initialized with custom allocator (vPID L2)" << std::endl;
     std::cout << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
 
@@ -223,16 +205,11 @@ ContextManager::~ContextManager() {
 //=============================================================================
 
 ContextHandle ContextManager::generate_handle() {
-    uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
-
-    std::stringstream ss;
-    ss << "ctx_" << std::hex << std::setfill('0') << std::setw(16) << id;
-
+    // Unique across restarts, because saved contexts keep their ID
     ContextHandle handle;
-    handle.id = ss.str();
+    handle.id = generate_context_id();
     handle.valid = true;
     handle.created_at = std::chrono::system_clock::now();
-
     return handle;
 }
 
@@ -242,86 +219,166 @@ std::future<ContextHandle> ContextManager::ingest_async(const ContextSpec& spec)
     });
 }
 
-ContextHandle ContextManager::ingest_sync(const ContextSpec& spec) {
-    std::cout << "[SnapLLM] Ingesting context for model '" << spec.model_id << "'" << std::endl;
-    std::cout << "[SnapLLM] Content length: " << spec.content.size() << " chars" << std::endl;
-
-    auto start = std::chrono::high_resolution_clock::now();
-
-    // Generate handle
-    ContextHandle handle = generate_handle();
-
-    // Compute KV cache (the expensive O(n²) operation)
-    KVCache kv_cache;
-    try {
-        kv_cache = compute_kv_cache(spec.content, spec.model_id, spec.config);
-    } catch (const std::exception& e) {
-        std::cerr << "[SnapLLM] Failed to compute KV cache: " << e.what() << std::endl;
-        handle.valid = false;
-        return handle;
+std::optional<ContextHandle> ContextManager::reuse_existing(
+    const ContextSpec& spec, const std::string& content_hash,
+    const std::string& model_hash, bool& saved) {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    const auto known = hash_index_.find(spec.model_id + ":" + content_hash);
+    if (known == hash_index_.end()) return std::nullopt;
+    const auto it = contexts_.find(known->second);
+    if (it == contexts_.end() || it->second.metadata.model_hash != model_hash) {
+        return std::nullopt;
     }
-
-    // Set cache metadata
-    kv_cache.context_id = handle.id;
-    kv_cache.model_id = spec.model_id;
-
-    // Create context entry
-    ContextEntry entry;
-    entry.handle = handle;
-    entry.kv_cache = std::make_shared<KVCache>(std::move(kv_cache));
-    entry.tier = "hot";  // Start in hot tier
-    entry.dirty = true;
-
-    // Fill metadata
-    entry.metadata.id = handle.id;  // Use 'id' from ResourceMetadata base
-    entry.metadata.name = spec.name.empty() ? handle.id : spec.name;
-    entry.metadata.model_id = spec.model_id;
-    entry.metadata.shape = entry.kv_cache->shape;
-    entry.metadata.token_count = entry.kv_cache->shape.sequence_length;
-    entry.metadata.content_hash = spec.content_hash;
-    entry.metadata.source = spec.source;
-    entry.metadata.tier = "hot";
-    entry.metadata.storage_size_bytes = entry.kv_cache->memory_bytes();
+    ContextEntry& entry = it->second;
+    if (!spec.name.empty()) entry.metadata.name = spec.name;
     entry.metadata.ttl_seconds = spec.ttl_seconds;
-    entry.metadata.priority = spec.priority;
-    entry.metadata.status = ResourceStatus::Ready;
-    entry.metadata.stats.created_at = std::chrono::system_clock::now();
-    entry.metadata.stats.last_accessed = entry.metadata.stats.created_at;
+    entry.metadata.expires_at =
+        std::chrono::system_clock::now() + std::chrono::seconds(spec.ttl_seconds);
+    if (entry.dirty) {
+        entry.dirty = !save_to_disk(entry);
+        entry.metadata.saved = !entry.dirty;
+    } else {
+        save_metadata(entry);
+    }
+    saved = entry.metadata.saved;
+    update_access_locked(entry.handle.id);
+    return entry.handle;
+}
 
-    if (spec.ttl_seconds > 0) {
-        entry.metadata.expires_at = entry.metadata.stats.created_at +
-            std::chrono::seconds(spec.ttl_seconds);
+ContextHandle ContextManager::ingest_sync(const ContextSpec& spec, ContextIngestResult* result) {
+    ContextIngestResult ignored;
+    ContextIngestResult& outcome = result ? *result : ignored;
+    outcome = {};
+    ContextHandle failed;
+    failed.valid = false;
+
+    remove_expired();
+    std::cout << "[SnapLLM] Ingesting context for model '" << spec.model_id << "' ("
+              << spec.content.size() << " chars)" << std::endl;
+    const auto start = std::chrono::steady_clock::now();
+    if (!model_manager_) {
+        outcome.error = {DocumentError::Kind::ModelUnavailable, "No model is available"};
+        return failed;
     }
 
-    auto end = std::chrono::high_resolution_clock::now();
-    auto duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-
-    std::cout << "[SnapLLM] Context '" << handle.id << "' ingested in "
-              << duration_ms.count() << "ms" << std::endl;
-    std::cout << "[SnapLLM] KV cache size: "
-              << (entry.kv_cache->memory_bytes() / (1024 * 1024)) << " MB" << std::endl;
-
-    // Persist before publishing the entry. This avoids detached work and keeps
-    // blocking filesystem I/O outside the contexts lock.
-    entry.dirty = !save_to_disk(entry);
-
-    // Store in map
-    {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        contexts_[handle.id] = std::move(entry);
-        stats_.total_contexts++;
-        stats_.hot_contexts++;
-        stats_.total_memory_bytes += contexts_[handle.id].kv_cache->memory_bytes();
-        stats_.hot_memory_bytes += contexts_[handle.id].kv_cache->memory_bytes();
-
-        // MCB: Register in hash index for O(1) lookup by content
-        if (!spec.content_hash.empty()) {
-            std::string key = spec.model_id + ":" + spec.content_hash;
-            hash_index_[key] = handle.id;
+    const std::string content_hash =
+        spec.content_hash.empty() ? compute_content_hash(spec.content) : spec.content_hash;
+    const std::string model_hash = model_manager_->get_bridge()->model_file_hash(spec.model_id);
+    if (!model_hash.empty()) {
+        if (auto existing = reuse_existing(spec, content_hash, model_hash, outcome.saved)) {
+            outcome.reused = true;
+            std::cout << "[SnapLLM] Reusing context '" << existing->id << "'" << std::endl;
+            return *existing;
         }
     }
 
+    DocumentState document;
+    try {
+        outcome.error = model_manager_->read_document(
+            spec.model_id, spec.content, spec.context_size, document);
+    } catch (const std::bad_alloc&) {
+        outcome.error = {DocumentError::Kind::Failed, "Not enough memory to read this document"};
+    }
+    if (outcome.error) {
+        std::cerr << "[SnapLLM] Context not ingested: " << outcome.error.message << std::endl;
+        return failed;
+    }
+
+    const ContextHandle handle = generate_handle();
+    ContextEntry entry;
+    entry.handle = handle;
+    entry.tier = "hot";
+    entry.kv_cache = std::make_shared<KVCache>();
+    entry.kv_cache->context_id = handle.id;
+    entry.kv_cache->model_id = spec.model_id;
+    entry.kv_cache->shape.num_layers = document.num_layers;
+    entry.kv_cache->shape.num_heads = document.num_heads;
+    entry.kv_cache->shape.head_dim = document.head_dim;
+    entry.kv_cache->shape.sequence_length = static_cast<uint32_t>(document.token_count);
+    entry.kv_cache->layers.resize(1);
+    entry.kv_cache->layers[0].keys = std::move(document.data);
+    const size_t bytes = entry.kv_cache->memory_bytes();
+
+    ContextMetadata& metadata = entry.metadata;
+    metadata.id = handle.id;
+    metadata.name = spec.name.empty() ? handle.id : spec.name;
+    metadata.model_id = spec.model_id;
+    metadata.shape = entry.kv_cache->shape;
+    metadata.token_count = entry.kv_cache->shape.sequence_length;
+    metadata.content_hash = content_hash;
+    metadata.model_hash = document.model_hash;
+    metadata.precision = document.precision;
+    metadata.source = spec.source;
+    metadata.tier = "hot";
+    metadata.storage_size_bytes = bytes;
+    metadata.ttl_seconds = spec.ttl_seconds;
+    metadata.priority = spec.priority;
+    metadata.status = ResourceStatus::Ready;
+    metadata.stats.created_at = std::chrono::system_clock::now();
+    metadata.stats.last_accessed = metadata.stats.created_at;
+    metadata.expires_at = metadata.stats.created_at + std::chrono::seconds(spec.ttl_seconds);
+
+    // Persist before publishing the entry. This keeps blocking filesystem I/O
+    // outside the contexts lock.
+    entry.dirty = !save_to_disk(entry);
+    metadata.saved = outcome.saved = !entry.dirty;
+
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        contexts_[handle.id] = std::move(entry);
+        hash_index_[spec.model_id + ":" + content_hash] = handle.id;
+        stats_.total_contexts++;
+        stats_.hot_contexts++;
+        stats_.total_memory_bytes += bytes;
+        stats_.hot_memory_bytes += bytes;
+        enforce_memory_limit_locked(handle.id);
+    }
+
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    std::cout << "[SnapLLM] Context '" << handle.id << "' ingested in " << elapsed.count()
+              << " ms (" << bytes / (1024 * 1024) << " MB)" << std::endl;
     return handle;
+}
+
+void ContextManager::release_memory_locked(ContextEntry& entry) {
+    const size_t bytes = entry.kv_cache ? entry.kv_cache->memory_bytes() : 0;
+    const auto subtract = [](size_t& total, size_t amount) {
+        total = total > amount ? total - amount : 0;
+    };
+    subtract(stats_.total_memory_bytes, bytes);
+    if (entry.tier == "hot") {
+        stats_.hot_contexts--;
+        subtract(stats_.hot_memory_bytes, bytes);
+    } else if (entry.tier == "warm") {
+        stats_.warm_contexts--;
+        subtract(stats_.warm_memory_bytes, bytes);
+    } else {
+        return;  // Already on disk only
+    }
+    stats_.cold_contexts++;
+    stats_.cold_memory_bytes += entry.metadata.storage_size_bytes;
+    entry.kv_cache.reset();
+    entry.tier = entry.metadata.tier = "cold";
+    entry.metadata.status = ResourceStatus::Evicted;
+}
+
+void ContextManager::enforce_memory_limit_locked(const std::string& keep_id) {
+    while (stats_.total_memory_bytes > memory_limit_bytes_) {
+        ContextEntry* oldest = nullptr;
+        for (auto& [id, entry] : contexts_) {
+            // A context without a copy on disk would be lost
+            if (id == keep_id || !entry.kv_cache || entry.dirty) continue;
+            if (!oldest || entry.metadata.stats.last_accessed <
+                               oldest->metadata.stats.last_accessed) {
+                oldest = &entry;
+            }
+        }
+        if (!oldest) return;
+        std::cout << "[SnapLLM] Memory limit reached; context '" << oldest->handle.id
+                  << "' stays on disk only" << std::endl;
+        release_memory_locked(*oldest);
+    }
 }
 
 bool ContextManager::unload(const ContextHandle& handle) {
@@ -337,28 +394,11 @@ bool ContextManager::unload(const ContextHandle& handle) {
         if (!save_to_disk(it->second)) {
             return false;
         }
+        it->second.dirty = false;
+        it->second.metadata.saved = true;
     }
 
-    // Update stats
-    size_t mem = it->second.kv_cache ? it->second.kv_cache->memory_bytes() : 0;
-    stats_.total_memory_bytes =
-        stats_.total_memory_bytes > mem ? stats_.total_memory_bytes - mem : 0;
-
-    if (it->second.tier == "hot") {
-        stats_.hot_contexts--;
-        stats_.hot_memory_bytes -= mem;
-    } else if (it->second.tier == "warm") {
-        stats_.warm_contexts--;
-        stats_.warm_memory_bytes -= mem;
-    }
-    stats_.cold_contexts++;
-    stats_.cold_memory_bytes += it->second.metadata.storage_size_bytes;
-
-    // Clear KV cache from memory (keep metadata)
-    it->second.kv_cache.reset();
-    it->second.tier = "cold";
-    it->second.metadata.tier = "cold";
-    it->second.metadata.status = ResourceStatus::Evicted;
+    release_memory_locked(it->second);
 
     std::cout << "[SnapLLM] Context '" << handle.id << "' unloaded from memory" << std::endl;
 
@@ -408,6 +448,11 @@ bool ContextManager::remove(const ContextHandle& handle) {
     }
 
     // Remove from map
+    const auto indexed = hash_index_.find(
+        it->second.metadata.model_id + ":" + it->second.metadata.content_hash);
+    if (indexed != hash_index_.end() && indexed->second == handle.id) {
+        hash_index_.erase(indexed);
+    }
     contexts_.erase(it);
 
     std::cout << "[SnapLLM] Context '" << handle.id << "' removed completely" << std::endl;
@@ -441,13 +486,7 @@ bool ContextManager::ensure_loaded(const ContextHandle& handle) {
 
     auto it = contexts_.find(handle.id);
     if (it == contexts_.end()) {
-        // Try to load from disk
-        ContextEntry entry;
-        if (!load_from_disk(handle.id, entry)) {
-            return false;
-        }
-        contexts_[handle.id] = std::move(entry);
-        it = contexts_.find(handle.id);
+        return false;
     }
 
     if (it->second.kv_cache != nullptr) {
@@ -474,6 +513,9 @@ bool ContextManager::ensure_loaded(const ContextHandle& handle) {
     it->second.metadata.tier = "warm";
     it->second.metadata.status = ResourceStatus::Ready;
 
+    it->second.metadata.stats.last_accessed = std::chrono::system_clock::now();
+    enforce_memory_limit_locked(handle.id);
+
     std::cout << "[SnapLLM] Context '" << handle.id << "' reloaded from disk" << std::endl;
 
     return true;
@@ -483,126 +525,88 @@ bool ContextManager::ensure_loaded(const ContextHandle& handle) {
 // Query Operations
 //=============================================================================
 
+ContextQueryResult ContextManager::run_query(
+    const ContextHandle& handle,
+    const std::string& query,
+    const ContextQueryConfig& config,
+    const TokenCallback& callback
+) {
+    using Status = ContextQueryResult::Status;
+    ContextQueryResult result;
+    const auto start = std::chrono::steady_clock::now();
+    const auto fail = [&](Status status, std::string message) {
+        result.status = status;
+        result.text = "Error: " + message;
+        result.error_message = std::move(message);
+        record_cache_miss();
+        return result;
+    };
+
+    remove_expired();
+    const bool loaded = ensure_loaded(handle);
+    std::shared_ptr<const KVCache> cache;  // Stays valid if the context is removed
+    ContextMetadata metadata;
+    bool found = false;
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        const auto it = contexts_.find(handle.id);
+        found = it != contexts_.end();
+        if (found && loaded && it->second.kv_cache) {
+            update_access_locked(handle.id);
+            cache = it->second.kv_cache;
+            metadata = it->second.metadata;
+        }
+    }
+    if (!found) return fail(Status::ContextNotFound, "Context not found");
+    if (!cache || !cache->is_raw_state()) {
+        return fail(Status::ContextUnavailable,
+                    "The saved context could not be read. Delete it and ingest the document again.");
+    }
+    if (!model_manager_) return fail(Status::BackendUnavailable, "No model is available");
+
+    ChatOptions options;
+    options.max_tokens = static_cast<int>(config.max_tokens);
+    options.temperature = config.temperature;
+    options.top_p = config.top_p;
+    options.top_k = config.top_k;
+    options.repeat_penalty = config.repeat_penalty;
+    options.no_think = config.no_think;
+    options.context_size = config.context_size;
+    ChatStats stats;
+    const DocumentError error = model_manager_->query_document(
+        metadata.model_id,
+        {cache->layers[0].keys, metadata.token_count, metadata.precision, metadata.model_hash},
+        query, options, callback, stats);
+    if (error) {
+        const Status status =
+            error.kind == DocumentError::Kind::ModelUnavailable ? Status::ModelNotLoaded :
+            error.kind == DocumentError::Kind::ModelChanged ? Status::ModelChanged :
+            error.kind == DocumentError::Kind::TooLong ? Status::TooLong :
+            Status::BackendUnavailable;
+        return fail(status, error.message);
+    }
+
+    result.text = chat::visible_reply(stats.raw_reply);
+    result.cache_hit = true;
+    result.usage.context_tokens = metadata.token_count;
+    result.usage.query_tokens = static_cast<uint32_t>(stats.prompt_tokens - stats.reused_tokens);
+    result.usage.generated_tokens = static_cast<uint32_t>(stats.generated_tokens);
+    if (stats.hit_length_limit) {
+        result.cut_off_by =
+            stats.generated_tokens >= config.max_tokens ? "max_tokens" : "context_size";
+    }
+    result.latency_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    record_query_success(result.latency_ms);
+    return result;
+}
+
 ContextQueryResult ContextManager::query(
     const ContextHandle& handle,
     const std::string& query,
     const ContextQueryConfig& config
 ) {
-    ContextQueryResult result;
-    auto start = std::chrono::high_resolution_clock::now();
-
-    // Ensure context is loaded
-    if (!ensure_loaded(handle)) {
-        result.text = "Error: Context not found or could not be loaded";
-        result.status = ContextQueryResult::Status::ContextNotFound;
-        result.error_message = "context not found or could not be loaded";
-        record_cache_miss();
-        return result;
-    }
-
-    std::shared_ptr<const KVCache> cache;
-    std::string model_id;
-    std::vector<uint8_t> kv_state;
-    uint32_t context_token_count = 0;
-    {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        auto it = contexts_.find(handle.id);
-        if (it == contexts_.end() || !it->second.kv_cache) {
-            result.text = "Error: Context not available";
-            result.status = ContextQueryResult::Status::ContextUnavailable;
-            result.error_message = "context cache is unavailable";
-            stats_.cache_misses++;
-            return result;
-        }
-
-        update_access_locked(handle.id);
-        cache = it->second.kv_cache;
-        model_id = it->second.metadata.model_id;
-        context_token_count = cache->shape.sequence_length;
-        if (!cache->layers.empty()) {
-            kv_state = cache->layers[0].keys;
-        }
-    }
-
-    std::cout << "[SnapLLM] Query with cached context '" << handle.id << "'" << std::endl;
-    std::cout << "[SnapLLM] Context tokens: " << context_token_count
-              << ", query bytes: " << query.size() << std::endl;
-
-    // KVCacheExtractor owns the injected llama context. Keep injection and
-    // generation in one serialized scope so another query cannot replace it.
-    std::lock_guard<std::mutex> inference_lock(inference_mutex_);
-    ContextCacheReset context_reset(*kv_extractor_, model_id);
-
-    // Inject the pre-computed KV cache using persistent extractor
-    KVInjectionResult inject_result;
-    if (!kv_state.empty()) {
-        inject_result = kv_extractor_->inject(model_id, kv_state, 0);
-
-        if (!inject_result.success) {
-            std::cerr << "[SnapLLM] KV injection failed: " << inject_result.error_message << std::endl;
-            result.text = "Error: Failed to inject KV cache - " + inject_result.error_message;
-            result.status = ContextQueryResult::Status::CacheInjectionFailed;
-            result.error_message = inject_result.error_message;
-            result.cache_hit = false;
-            record_cache_miss();
-            return result;
-        }
-
-        std::cout << "[SnapLLM] KV cache injected in " << inject_result.inject_time_ms << "ms" << std::endl;
-    }
-
-    // Generate text using the injected vPID L2 KV cache.
-    result.cache_hit = true;
-    result.usage.context_tokens = context_token_count;
-
-    if (inject_result.ctx && model_manager_) {
-        auto bridge = model_manager_->get_bridge();
-        if (bridge) {
-            // Use the new generate_with_injected_kv method
-            // This skips context prefill and starts generating from after cached context
-            std::cout << "[SnapLLM] vPID L2 Generation: context=" << context_token_count
-                      << " tokens (skipped), query_bytes=" << query.size() << std::endl;
-
-            result.text = bridge->generate_with_injected_kv(
-                model_id,
-                inject_result.ctx,
-                query,
-                static_cast<int>(context_token_count),
-                config.max_tokens,
-                config.temperature,
-                config.top_p,
-                config.top_k,
-                config.repeat_penalty
-            );
-
-            // Estimate tokens generated (actual count is logged by generate_with_injected_kv)
-            result.usage.generated_tokens = static_cast<uint32_t>(result.text.size() / 4);
-
-            // NOTE: Do NOT free inject_result.ctx - owned by KVCacheExtractor
-        } else {
-            result.text = "[Error: VPIDBridge not available]";
-            result.status = ContextQueryResult::Status::BackendUnavailable;
-            result.error_message = "VPIDBridge not available";
-        }
-    } else {
-        result.text = "[Error: KV injection context not available]";
-        result.status = ContextQueryResult::Status::BackendUnavailable;
-        result.error_message = "KV injection context not available";
-    }
-
-    result.usage.query_tokens = static_cast<uint32_t>(query.size() / 4);  // Rough estimate
-
-    auto end = std::chrono::high_resolution_clock::now();
-    result.latency_ms = std::chrono::duration<double, std::milli>(end - start).count();
-
-    if (result.ok()) {
-        record_query_success(result.latency_ms);
-    } else {
-        result.cache_hit = false;
-        record_cache_miss();
-    }
-
-    return result;
+    return run_query(handle, query, config, [](const std::string&, int, bool) { return true; });
 }
 
 size_t ContextManager::query_streaming(
@@ -611,98 +615,9 @@ size_t ContextManager::query_streaming(
     TokenCallback callback,
     const ContextQueryConfig& config
 ) {
-    // Ensure context is loaded
-    if (!ensure_loaded(handle)) {
-        callback("Error: Context not found", -1, true);
-        record_cache_miss();
-        return 0;
-    }
-
-    std::shared_ptr<const KVCache> cache;
-    std::string model_id;
-    std::vector<uint8_t> kv_state;
-    uint32_t context_token_count = 0;
-    bool context_unavailable = false;
-    {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        auto it = contexts_.find(handle.id);
-        if (it == contexts_.end() || !it->second.kv_cache) {
-            stats_.cache_misses++;
-            context_unavailable = true;
-        } else {
-            update_access_locked(handle.id);
-            cache = it->second.kv_cache;
-            model_id = it->second.metadata.model_id;
-            context_token_count = cache->shape.sequence_length;
-            if (!cache->layers.empty()) {
-                kv_state = cache->layers[0].keys;
-            }
-        }
-    }
-    if (context_unavailable) {
-        callback("Error: Context not available", -1, true);
-        return 0;
-    }
-
-    std::cout << "[SnapLLM] Streaming query with cached context '" << handle.id << "'" << std::endl;
-    std::cout << "[SnapLLM] Context tokens: " << context_token_count << std::endl;
-
-    // If KV state is empty, we can't do cached streaming - signal caller to use regular path
-    if (kv_state.empty()) {
-        std::cout << "[SnapLLM] No KV cache data available, falling back to regular streaming" << std::endl;
-        callback("", -1, true);  // Signal no cached generation available
-        record_cache_miss();
-        return 0;
-    }
-
-    std::lock_guard<std::mutex> inference_lock(inference_mutex_);
-    ContextCacheReset context_reset(*kv_extractor_, model_id);
-
-    // Inject KV cache using persistent extractor (avoids double-free on function exit)
-    KVInjectionResult inject_result = kv_extractor_->inject(model_id, kv_state, 0);
-
-    if (!inject_result.success) {
-        callback("Error: KV injection failed - " + inject_result.error_message, -1, true);
-        record_cache_miss();
-        return 0;
-    }
-
-    std::cout << "[SnapLLM] KV cache injected for streaming in "
-              << inject_result.inject_time_ms << "ms" << std::endl;
-
-    // Get the bridge for streaming generation
-    auto bridge = model_manager_ ? model_manager_->get_bridge() : nullptr;
-    if (!bridge) {
-        callback("Error: Could not get bridge for streaming", -1, true);
-        record_cache_miss();
-        // NOTE: Do NOT free inject_result.ctx - owned by KVCacheExtractor
-        return 0;
-    }
-
-    // Perform streaming generation with the injected KV cache
-    // Wrap our void callback to match VPIDBridge's bool callback signature
-    auto bridge_callback = [&callback](const std::string& token, int token_id, bool is_eos) -> bool {
-        return callback(token, token_id, is_eos);
-    };
-
-    size_t tokens_generated = bridge->generate_streaming_with_injected_kv(
-        model_id,
-        inject_result.ctx,
-        query,
-        static_cast<int>(context_token_count),
-        bridge_callback,
-        static_cast<int>(config.max_tokens),
-        config.temperature,
-        config.top_p,
-        config.top_k,
-        config.repeat_penalty
-    );
-
-    // The scoped cache reset frees the injected context after generation.
-
-    record_query_success(0.0);
-
-    return tokens_generated;
+    const auto result = run_query(handle, query, config, callback);
+    if (!result.ok()) callback(result.text, -1, true);
+    return result.usage.generated_tokens;
 }
 
 ContextQueryResult ContextManager::query_multi(
@@ -885,7 +800,6 @@ bool ContextManager::promote(const ContextHandle& handle, const std::string& tar
 
         it->second.tier = "hot";
         it->second.metadata.tier = "hot";
-        it->second.dirty = true;
 
         std::cout << "[SnapLLM] Context '" << handle.id << "' promoted to hot tier" << std::endl;
         return true;
@@ -965,29 +879,13 @@ bool ContextManager::demote(const ContextHandle& handle, const std::string& targ
     }
 
     if (target_tier == "cold" && (current_tier == "hot" || current_tier == "warm")) {
-        // Save to disk and free memory
-        if (it->second.dirty || it->second.kv_cache) {
-            // Persist using the destination tier. Saving while the entry still
-            // says hot/warm leaves the cache in the wrong directory and makes
-            // the UI's demote action appear to succeed without a cold record.
-            const std::string previous_tier = it->second.tier;
-            it->second.tier = target_tier;
-            it->second.metadata.tier = target_tier;
+        // Free the memory only once a copy is on disk
+        if (it->second.dirty) {
             if (!save_to_disk(it->second)) {
-                it->second.tier = previous_tier;
-                it->second.metadata.tier = previous_tier;
                 return false;
             }
-            // Do not leave a duplicate higher-tier file behind: load_from_disk
-            // searches hot/warm before cold and would otherwise resurrect the
-            // stale copy after a restart.
-            std::error_code cleanup_ec;
-            fs::remove(paths_.get_context_cache_path(handle.id, previous_tier), cleanup_ec);
-            if (cleanup_ec) {
-                std::cerr << "[SnapLLM] Failed to remove previous context tier file: "
-                          << cleanup_ec.message() << std::endl;
-                return false;
-            }
+            it->second.dirty = false;
+            it->second.metadata.saved = true;
         }
 
         // Use allocator for tier demotion (to SSD = memory free)
@@ -995,22 +893,7 @@ bool ContextManager::demote(const ContextHandle& handle, const std::string& targ
             allocator_->demote(handle.id, MemoryTier::SSD_NVME);
         }
 
-        if (current_tier == "hot") {
-            stats_.hot_contexts--;
-            stats_.hot_memory_bytes -= mem;
-        } else {
-            stats_.warm_contexts--;
-            stats_.warm_memory_bytes -= mem;
-        }
-        stats_.cold_contexts++;
-        stats_.cold_memory_bytes += mem;
-
-        stats_.total_memory_bytes -= mem;
-
-        it->second.kv_cache.reset();
-        it->second.tier = "cold";
-        it->second.metadata.tier = "cold";
-        it->second.metadata.status = ResourceStatus::Evicted;
+        release_memory_locked(it->second);
 
         std::cout << "[SnapLLM] Context '" << handle.id << "' demoted to cold tier (memory freed)" << std::endl;
         return true;
@@ -1055,75 +938,33 @@ ContextManager::Stats ContextManager::get_stats() const {
 // Configuration
 //=============================================================================
 
-void ContextManager::set_tier_capacity(const std::string& tier, size_t bytes) {
-    // TODO: Store and enforce tier capacity limits
-    std::cout << "[SnapLLM] Set " << tier << " tier capacity to "
-              << (bytes / (1024 * 1024 * 1024)) << " GB" << std::endl;
+void ContextManager::set_memory_limit(size_t bytes) {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    memory_limit_bytes_ = bytes;
+    enforce_memory_limit_locked("");
 }
 
-void ContextManager::set_default_ttl(uint32_t seconds) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-    default_ttl_seconds_ = seconds;
-    std::cout << "[SnapLLM] Default TTL set to " << seconds << " seconds" << std::endl;
-}
-
-void ContextManager::set_auto_tiering(bool enabled) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-    auto_tiering_enabled_ = enabled;
-    std::cout << "[SnapLLM] Auto-tiering " << (enabled ? "enabled" : "disabled") << std::endl;
+size_t ContextManager::remove_expired() {
+    const auto now = std::chrono::system_clock::now();
+    std::vector<ContextHandle> expired;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        for (const auto& [id, entry] : contexts_) {
+            if (entry.metadata.ttl_seconds > 0 && entry.metadata.expires_at <= now) {
+                expired.push_back(entry.handle);
+            }
+        }
+    }
+    size_t removed = 0;
+    for (const auto& handle : expired) {
+        if (remove(handle)) ++removed;
+    }
+    return removed;
 }
 
 //=============================================================================
 // Private Helpers
 //=============================================================================
-
-KVCache ContextManager::compute_kv_cache(
-    const std::string& content,
-    const std::string& model_id,
-    const KVCacheConfig& config
-) {
-    (void)config;
-    std::cout << "[SnapLLM] Computing KV cache (O(n²) operation)..." << std::endl;
-
-    // Create KV cache extractor using ModelManager
-    KVCacheExtractor extractor(model_manager_);
-
-    // Check if model supports extraction
-    if (!extractor.supports_extraction(model_id)) {
-        std::cerr << "[SnapLLM] Model '" << model_id << "' does not support KV extraction" << std::endl;
-        std::cerr << "[SnapLLM] Ensure the model is loaded in ModelManager" << std::endl;
-        throw std::runtime_error(
-            "KV extraction is unavailable for the requested model");
-    }
-
-    // Configure extraction
-    KVExtractionConfig extract_config;
-    extract_config.sequence_id = 0;
-    extract_config.batch_size = 512;
-    extract_config.verbose = true;
-
-    // Extract KV cache using llama.cpp integration
-    KVExtractionResult result = extractor.extract(model_id, content, extract_config);
-
-    if (!result.success) {
-        std::cerr << "[SnapLLM] KV extraction failed: " << result.error_message << std::endl;
-        throw std::runtime_error("KV cache extraction failed: " + result.error_message);
-    }
-
-    // Convert llama.cpp state to our KVCache format
-    KVCache cache = extractor.convert_to_kv_cache(model_id, result.kv_state, result.token_count);
-    cache.model_id = model_id;
-
-    std::cout << "[SnapLLM] KV cache computed: "
-              << cache.shape.num_layers << " layers, "
-              << result.token_count << " tokens" << std::endl;
-    std::cout << "[SnapLLM] Timing - Tokenize: " << result.tokenize_time_ms << "ms, "
-              << "Prefill: " << result.prefill_time_ms << "ms, "
-              << "Extract: " << result.extract_time_ms << "ms, "
-              << "Total: " << result.total_time_ms << "ms" << std::endl;
-
-    return cache;
-}
 
 bool ContextManager::save_to_disk(const ContextEntry& entry) {
     if (!entry.kv_cache) {
@@ -1135,14 +976,13 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     header.version = kv_cache_detail::KVC_FORMAT_VERSION;
     if (entry.handle.id.empty() ||
         entry.handle.id.size() >= sizeof(header.context_id) ||
-        entry.metadata.model_id.empty() ||
-        entry.metadata.model_id.size() >= sizeof(header.model_id)) {
+        entry.metadata.model_id.empty()) {
         std::cerr << "[SnapLLM] Refusing to persist cache with invalid identifier length" << std::endl;
         return false;
     }
 
-    // Determine path based on tier
-    auto path = paths_.get_context_cache_path(entry.handle.id, entry.tier);
+    // The data never changes, so one copy serves every tier
+    const auto path = paths_.get_context_cache_path(entry.handle.id, "cold");
 
     std::cout << "[SnapLLM] Saving context '" << entry.handle.id << "' to " << path.string() << std::endl;
 
@@ -1157,14 +997,18 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     header.set_context_id(entry.handle.id);
     header.set_model_id(entry.metadata.model_id);
     header.set_shape(entry.kv_cache->shape);
-    const size_t tensor_size = entry.kv_cache->shape.layer_tensor_size();
-    const size_t data_size = entry.kv_cache->shape.total_size();
+    const bool raw_state = entry.kv_cache->is_raw_state();
+    if (raw_state) header.flags = KVCacheFileHeader::FLAG_RAW_STATE;
+    const size_t tensor_size = raw_state ? entry.kv_cache->memory_bytes()
+                                         : entry.kv_cache->shape.layer_tensor_size();
+    const size_t data_size = raw_state ? tensor_size : entry.kv_cache->shape.total_size();
     if (tensor_size == 0 || data_size == 0 ||
-        entry.kv_cache->layers.size() != entry.kv_cache->shape.num_layers) {
+        (!raw_state && entry.kv_cache->layers.size() != entry.kv_cache->shape.num_layers)) {
         std::cerr << "[SnapLLM] Refusing to persist invalid KV cache shape" << std::endl;
         return false;
     }
     for (const auto& layer : entry.kv_cache->layers) {
+        if (raw_state) break;
         if (layer.keys.size() != tensor_size || layer.values.size() != tensor_size) {
             std::cerr << "[SnapLLM] Refusing to persist inconsistent KV cache layers" << std::endl;
             return false;
@@ -1237,40 +1081,54 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
         return false;
     }
 
-    // Also save metadata JSON
-    auto meta_path = paths_.get_context_metadata_path(entry.handle.id);
-    fs::create_directories(meta_path.parent_path(), ec);
-
-    const fs::path temporary_meta_path = temporary_cache_path(meta_path);
-    std::ofstream meta_file(temporary_meta_path, std::ios::binary | std::ios::trunc);
-    if (meta_file) {
-        nlohmann::json metadata = {
-            {"context_id", entry.handle.id},
-            {"model_id", entry.metadata.model_id},
-            {"token_count", entry.metadata.token_count},
-            {"tier", entry.tier},
-            {"storage_size_bytes", entry.metadata.storage_size_bytes},
-            {"num_layers", entry.metadata.shape.num_layers},
-            {"num_heads", entry.metadata.shape.num_heads},
-            {"head_dim", entry.metadata.shape.head_dim},
-            {"sequence_length", entry.metadata.shape.sequence_length}
-        };
-        meta_file << metadata.dump(2) << '\n';
-        meta_file.flush();
-        meta_file.close();
-        if (meta_file.fail() ||
-            !replace_file_atomically(temporary_meta_path, meta_path, ec)) {
-            fs::remove(temporary_meta_path, ec);
-            std::cerr << "[SnapLLM] Failed to persist context metadata" << std::endl;
-            return false;
-        }
-    } else {
-        std::cerr << "[SnapLLM] Failed to create context metadata" << std::endl;
+    if (!save_metadata(entry)) {
+        fs::remove(path, ec);  // Unusable without its metadata
         return false;
     }
-
     std::cout << "[SnapLLM] Context saved successfully" << std::endl;
+    return true;
+}
 
+bool ContextManager::save_metadata(const ContextEntry& entry) {
+    const auto seconds = [](std::chrono::system_clock::time_point time) {
+        return std::chrono::duration_cast<std::chrono::seconds>(time.time_since_epoch()).count();
+    };
+    const auto path = paths_.get_context_metadata_path(entry.handle.id);
+    const fs::path temporary = temporary_cache_path(path);
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+
+    const ContextMetadata& metadata = entry.metadata;
+    const nlohmann::json json = {
+        {"context_id", entry.handle.id},
+        {"model_id", metadata.model_id},
+        {"model_hash", metadata.model_hash},
+        {"precision", cache_precision_name(metadata.precision)},
+        {"name", metadata.name},
+        {"source", metadata.source},
+        {"content_hash", metadata.content_hash},
+        {"priority", metadata.priority},
+        {"token_count", metadata.token_count},
+        {"storage_size_bytes", metadata.storage_size_bytes},
+        {"created_at", seconds(metadata.stats.created_at)},
+        {"ttl_seconds", metadata.ttl_seconds},
+        {"expires_at", metadata.ttl_seconds > 0 ? seconds(metadata.expires_at) : 0}
+    };
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        file << json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+        file.close();
+        if (file.fail()) {
+            std::cerr << "[SnapLLM] Failed to write context metadata" << std::endl;
+            fs::remove(temporary, ec);
+            return false;
+        }
+    }
+    if (!replace_file_atomically(temporary, path, ec)) {
+        std::cerr << "[SnapLLM] Failed to replace context metadata: " << ec.message() << std::endl;
+        fs::remove(temporary, ec);
+        return false;
+    }
     return true;
 }
 
@@ -1310,7 +1168,7 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
                       << kv_cache_detail::validation_error_message(validation_error) << std::endl;
             continue;
         }
-        if (header.get_context_id() != context_id || header.get_model_id().empty()) {
+        if (!identifiers_match(header, context_id, entry.metadata.model_id)) {
             std::cerr << "[SnapLLM] KV cache identifier mismatch" << std::endl;
             continue;
         }
@@ -1319,9 +1177,14 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         try {
             kv_cache = std::make_shared<KVCache>();
             kv_cache->context_id = header.get_context_id();
-            kv_cache->model_id = header.get_model_id();
+            kv_cache->model_id = entry.metadata.model_id;
             kv_cache->shape = header.get_shape();
-            kv_cache->allocate();
+            if (header.is_raw_state()) {
+                kv_cache->layers.resize(1);
+                kv_cache->layers[0].keys.resize(tensor_size);
+            } else {
+                kv_cache->allocate();
+            }
         } catch (const std::bad_alloc&) {
             std::cerr << "[SnapLLM] Insufficient memory to load KV cache" << std::endl;
             continue;
@@ -1329,7 +1192,7 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
             std::cerr << "[SnapLLM] KV cache allocation exceeds platform limits" << std::endl;
             continue;
         }
-        if (kv_cache->layers.size() != header.num_layers) {
+        if (!header.is_raw_state() && kv_cache->layers.size() != header.num_layers) {
             std::cerr << "[SnapLLM] Failed to allocate KV cache layers" << std::endl;
             continue;
         }
@@ -1337,7 +1200,8 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         kv_cache_detail::CRC32 data_checksum;
         bool read_succeeded = true;
         for (auto& layer : kv_cache->layers) {
-            if (layer.keys.size() != tensor_size || layer.values.size() != tensor_size ||
+            if (layer.keys.size() != tensor_size ||
+                layer.values.size() != (header.is_raw_state() ? 0 : tensor_size) ||
                 !read_exact(file, layer.keys.data(), layer.keys.size()) ||
                 !read_exact(file, layer.values.data(), layer.values.size())) {
                 read_succeeded = false;
@@ -1363,7 +1227,6 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         entry.dirty = false;
 
         entry.metadata.id = context_id;
-        entry.metadata.model_id = header.get_model_id();
         entry.metadata.shape = header.get_shape();
         entry.metadata.token_count = header.sequence_length;
         entry.metadata.tier = "warm";
@@ -1388,7 +1251,6 @@ void ContextManager::restore_persisted_contexts() {
     }
 
     int restored_count = 0;
-    size_t total_size = 0;
     uintmax_t aggregate_metadata_bytes = 0;
 
     size_t scanned_entries = 0;
@@ -1433,6 +1295,7 @@ void ContextManager::restore_persisted_contexts() {
 
         std::string model_id;
         int token_count = 0;
+        ContextMetadata saved;
         try {
             const auto metadata = nlohmann::json::parse(json_content);
             if (!metadata.is_object() ||
@@ -1441,10 +1304,24 @@ void ContextManager::restore_persisted_contexts() {
             }
             model_id = metadata.value("model_id", std::string());
             token_count = metadata.value("token_count", 0);
+            saved.name = metadata.value("name", context_id);
+            saved.source = metadata.value("source", std::string());
+            saved.content_hash = metadata.value("content_hash", std::string());
+            saved.model_hash = metadata.value("model_hash", std::string());
+            saved.priority = metadata.value("priority", std::string("normal"));
+            saved.precision = parse_cache_precision(
+                metadata.value("precision", std::string())).value_or(CachePrecision::FP16);
+            saved.ttl_seconds = metadata.value("ttl_seconds", 0U);
+            const auto time = [&metadata](const char* key) {
+                return std::chrono::system_clock::time_point(
+                    std::chrono::seconds(metadata.value(key, std::int64_t{0})));
+            };
+            saved.stats.created_at = saved.stats.last_accessed = time("created_at");
+            saved.expires_at = time("expires_at");
         } catch (const nlohmann::json::exception&) {
             continue;
         }
-        if (!is_safe_metadata_identifier(model_id) || token_count < 0) {
+        if (model_id.empty() || model_id.size() > 255 || token_count < 0) {
             continue;
         }
 
@@ -1464,8 +1341,7 @@ void ContextManager::restore_persisted_contexts() {
                     if (kv_cache_detail::validate_file_header(
                             header, cache_file_size, tensor_size) ==
                             kv_cache_detail::HeaderValidationError::None &&
-                        header.get_context_id() == context_id &&
-                        header.get_model_id() == model_id) {
+                        identifiers_match(header, context_id, model_id)) {
                         has_kv_file = true;
                         storage_size = static_cast<size_t>(header.data_size);
                         break;
@@ -1486,6 +1362,8 @@ void ContextManager::restore_persisted_contexts() {
         ctx_entry.dirty = false;
         ctx_entry.kv_cache = nullptr;  // Not loaded yet
 
+        ctx_entry.metadata = std::move(saved);
+        ctx_entry.metadata.saved = true;
         ctx_entry.metadata.id = context_id;
         ctx_entry.metadata.model_id = model_id;
         ctx_entry.metadata.token_count = token_count;
@@ -1493,24 +1371,19 @@ void ContextManager::restore_persisted_contexts() {
         ctx_entry.metadata.storage_size_bytes = storage_size;
         ctx_entry.metadata.status = ResourceStatus::Evicted;
 
+        if (!ctx_entry.metadata.content_hash.empty()) {
+            hash_index_[model_id + ":" + ctx_entry.metadata.content_hash] = context_id;
+        }
         contexts_[context_id] = std::move(ctx_entry);
         stats_.total_contexts++;
         stats_.cold_contexts++;
         stats_.cold_memory_bytes += storage_size;
-        total_size += storage_size;
         restored_count++;
-
-        // Add to hash index for model lookups
-        std::string key = model_id + ":" + context_id;
-        hash_index_[key] = context_id;
     }
 
-    if (restored_count > 0) {
-        std::cout << "[SnapLLM] Restored " << restored_count << " persisted contexts ("
-                  << (total_size / (1024 * 1024)) << " MB on disk)" << std::endl;
-    } else {
-        std::cout << "[SnapLLM] No persisted contexts to restore" << std::endl;
-    }
+    const size_t expired = remove_expired();
+    std::cout << "[SnapLLM] Restored " << restored_count - static_cast<int>(expired)
+              << " saved contexts" << std::endl;
 }
 
 void ContextManager::update_access_locked(const std::string& context_id) {
@@ -1541,21 +1414,6 @@ void ContextManager::record_query_success(double latency_ms) {
             std::memory_order_relaxed);
         query_count_.fetch_add(1, std::memory_order_relaxed);
     }
-}
-
-void ContextManager::check_tiering() {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    if (!auto_tiering_enabled_) {
-        return;
-    }
-
-    // TODO: Implement auto-tiering based on:
-    // - Access frequency
-    // - Tier capacity limits
-    // - TTL expiration
-    // - Memory pressure
-
-    // This would run periodically or on memory pressure events
 }
 
 //=============================================================================
@@ -1604,55 +1462,12 @@ ContextHandle ContextManager::find_or_create(
     const std::string& content,
     const std::string& name
 ) {
-    // Compute content hash
-    std::string content_hash = compute_content_hash(content);
-    std::string key = model_id + ":" + content_hash;
-
-    std::cout << "[SnapLLM MCB] find_or_create for model '" << model_id
-              << "', content hash: " << content_hash << std::endl;
-
-    // First, try to find existing context.
-    {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        auto it = hash_index_.find(key);
-        if (it != hash_index_.end()) {
-            auto ctx_it = contexts_.find(it->second);
-            if (ctx_it != contexts_.end()) {
-                std::cout << "[SnapLLM MCB] Cache HIT! Reusing context '"
-                          << ctx_it->second.handle.id << "'" << std::endl;
-                stats_.cache_hits++;
-                update_access_locked(ctx_it->second.handle.id);
-
-                return ctx_it->second.handle;
-            }
-        }
-    }
-
-    // Not found - need to ingest (this is the expensive O(n²) operation)
-    std::cout << "[SnapLLM MCB] Cache MISS. Ingesting new context..." << std::endl;
-    record_cache_miss();
-
-    // Create spec for ingestion
     ContextSpec spec;
     spec.content = content;
     spec.model_id = model_id;
-    spec.content_hash = content_hash;
-    spec.name = name.empty() ? ("auto_" + content_hash.substr(0, 8)) : name;
-    spec.priority = "high";  // Auto-created contexts are high priority
-
-    // Ingest synchronously (computes KV cache)
-    ContextHandle handle = ingest_sync(spec);
-
-    if (handle.valid) {
-        // Add to hash index for future lookups
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        hash_index_[key] = handle.id;
-
-        std::cout << "[SnapLLM MCB] Created new context '" << handle.id
-                  << "', indexed for future reuse" << std::endl;
-    }
-
-    return handle;
+    spec.name = name;
+    spec.priority = "high";
+    return ingest_sync(spec);
 }
 
 } // namespace snapllm

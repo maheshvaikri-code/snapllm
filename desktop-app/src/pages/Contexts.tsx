@@ -52,6 +52,7 @@ import {
   deleteContext,
   promoteContext,
   demoteContext,
+  handleApiError,
   ContextListResponse,
   ContextStatsResponse,
   ContextIngestResponse,
@@ -68,7 +69,7 @@ import { Button, IconButton, Badge, Card, Toggle, Modal } from '../components/ui
 // ============================================================================
 
 interface IngestFormData {
-  context_id: string;
+  name: string;
   model_id: string;
   content: string;
 }
@@ -90,9 +91,9 @@ const TIER_COLORS = {
 };
 
 const TIER_DESCRIPTIONS = {
-  hot: 'GPU VRAM - resident cache',
-  warm: 'CPU RAM - loaded cache',
-  cold: 'SSD/Disk - Persistent storage (~10ms)',
+  hot: 'In memory, used recently',
+  warm: 'In memory, loaded from disk',
+  cold: 'On disk only, loaded when queried',
 };
 
 // ============================================================================
@@ -112,10 +113,11 @@ export default function Contexts() {
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Ingest form
   const [ingestForm, setIngestForm] = useState<IngestFormData>({
-    context_id: '',
+    name: '',
     model_id: '',
     content: '',
   });
@@ -154,8 +156,9 @@ export default function Contexts() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['contexts'] });
       queryClient.invalidateQueries({ queryKey: ['contextStats'] });
+      setNotice(data.reused || data.saved === false ? data.message : null);
       setShowIngestModal(false);
-      setIngestForm({ context_id: '', model_id: '', content: '' });
+      setIngestForm({ name: '', model_id: '', content: '' });
     },
   });
 
@@ -164,13 +167,16 @@ export default function Contexts() {
       queryContext(contextId, request),
     onSuccess: (data) => {
       setQueryResult(data);
+      queryClient.invalidateQueries({ queryKey: ['contexts'] });
       queryClient.invalidateQueries({ queryKey: ['contextStats'] });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: deleteContext,
+    onError: (error) => setActionError(handleApiError(error)),
     onSuccess: () => {
+      setActionError(null);
       queryClient.invalidateQueries({ queryKey: ['contexts'] });
       queryClient.invalidateQueries({ queryKey: ['contextStats'] });
     },
@@ -178,7 +184,9 @@ export default function Contexts() {
 
   const promoteMutation = useMutation({
     mutationFn: promoteContext,
+    onError: (error) => setActionError(handleApiError(error)),
     onSuccess: () => {
+      setActionError(null);
       queryClient.invalidateQueries({ queryKey: ['contexts'] });
       queryClient.invalidateQueries({ queryKey: ['contextStats'] });
     },
@@ -191,19 +199,15 @@ export default function Contexts() {
       queryClient.invalidateQueries({ queryKey: ['contexts'] });
       queryClient.invalidateQueries({ queryKey: ['contextStats'] });
     },
-    onError: (error) => {
-      setActionError(error instanceof Error ? error.message : 'Unable to demote context');
-    },
+    onError: (error) => setActionError(handleApiError(error)),
   });
 
   // Filtered contexts
   const filteredContexts = useMemo(() => {
     if (!contextList?.contexts) return [];
     return contextList.contexts.filter((ctx) => {
-      if (searchQuery && !ctx.id.toLowerCase().includes(searchQuery.toLowerCase())) {
-        return false;
-      }
-      return true;
+      const search = searchQuery.toLowerCase();
+      return ctx.id.toLowerCase().includes(search) || !!ctx.name?.toLowerCase().includes(search);
     });
   }, [contextList, searchQuery]);
 
@@ -211,7 +215,7 @@ export default function Contexts() {
   const handleIngest = () => {
     if (!ingestForm.model_id || !ingestForm.content.trim()) return;
     ingestMutation.mutate({
-      context_id: ingestForm.context_id || undefined,
+      name: ingestForm.name.trim() || undefined,
       model_id: ingestForm.model_id,
       content: ingestForm.content,
     });
@@ -226,6 +230,7 @@ export default function Contexts() {
         query: queryForm.query,
         max_tokens: queryForm.max_tokens,
         temperature: queryForm.temperature,
+        chat_template_kwargs: { enable_thinking: false },
       },
     });
   };
@@ -241,6 +246,7 @@ export default function Contexts() {
   const openQueryModal = (ctx: Context) => {
     setSelectedContext(ctx);
     setQueryResult(null);
+    queryMutation.reset();
     setQueryForm({ query: '', max_tokens: 512, temperature: 0.7 });
     setShowQueryModal(true);
   };
@@ -258,7 +264,7 @@ export default function Contexts() {
               vPID L2 Contexts
             </h1>
             <p className="text-surface-500">
-              Pre-computed KV cache for O(1) context injection
+              Documents the model has read once, ready for any number of questions
             </p>
           </div>
         </div>
@@ -377,7 +383,7 @@ export default function Contexts() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search contexts by ID..."
+                placeholder="Search contexts by name or ID..."
                 className="w-full pl-10 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
             </div>
@@ -389,8 +395,8 @@ export default function Contexts() {
             className="px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="">All Tiers</option>
-            <option value="hot">Hot (GPU)</option>
-            <option value="warm">Warm (CPU)</option>
+            <option value="hot">Hot (memory)</option>
+            <option value="warm">Warm (memory)</option>
             <option value="cold">Cold (Disk)</option>
           </select>
 
@@ -409,6 +415,15 @@ export default function Contexts() {
 
       {/* Context List */}
       <Card className="overflow-hidden">
+        {notice && (
+          <div role="status" className="m-4 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
+            <Info className="h-4 w-4 shrink-0" />
+            <span>{notice}</span>
+            <button className="ml-auto" onClick={() => setNotice(null)} aria-label="Dismiss message">
+              <XCircle className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {actionError && (
           <div role="alert" className="m-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">
             <AlertCircle className="h-4 w-4 shrink-0" />
@@ -463,7 +478,7 @@ export default function Contexts() {
                       <div>
                         <div className="flex items-center gap-2">
                           <p className="font-medium text-surface-900 dark:text-white">
-                            {ctx.id}
+                            {ctx.name || ctx.id}
                           </p>
                           <button
                             onClick={() => copyContextId(ctx.id)}
@@ -476,6 +491,9 @@ export default function Contexts() {
                             )}
                           </button>
                         </div>
+                        {ctx.name && ctx.name !== ctx.id && (
+                          <p className="text-xs text-surface-400">{ctx.id}</p>
+                        )}
                         <div className="flex items-center gap-3 text-sm text-surface-500">
                           <span className="flex items-center gap-1">
                             <Cpu className="w-3 h-3" />
@@ -502,6 +520,8 @@ export default function Contexts() {
                       <Badge variant={ctx.tier === 'hot' ? 'error' : ctx.tier === 'warm' ? 'warning' : 'default'}>
                         {ctx.tier.toUpperCase()}
                       </Badge>
+
+                      {ctx.saved === false && <Badge variant="warning">NOT SAVED</Badge>}
 
                       {ctx.tier !== 'hot' && (
                         <IconButton
@@ -530,7 +550,7 @@ export default function Contexts() {
                         icon={<Trash2 className="w-4 h-4 text-red-500" />}
                         label="Delete"
                         onClick={() => {
-                          if (confirm(`Delete context "${ctx.id}"?`)) {
+                          if (confirm(`Delete context "${ctx.name || ctx.id}"?`)) {
                             deleteMutation.mutate(ctx.id);
                           }
                         }}
@@ -554,13 +574,14 @@ export default function Contexts() {
         <div className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-              Context ID (optional)
+              Name (optional)
             </label>
             <input
               type="text"
-              value={ingestForm.context_id}
-              onChange={(e) => setIngestForm({ ...ingestForm, context_id: e.target.value })}
-              placeholder="Auto-generated if empty..."
+              value={ingestForm.name}
+              maxLength={255}
+              onChange={(e) => setIngestForm({ ...ingestForm, name: e.target.value })}
+              placeholder="e.g. Company handbook"
               className="w-full px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
           </div>
@@ -597,12 +618,12 @@ export default function Contexts() {
             </p>
           </div>
 
-          <div className="flex items-center justify-between pt-4 border-t border-surface-200 dark:border-surface-700">
+          <div className="flex items-center justify-between gap-4 pt-4 border-t border-surface-200 dark:border-surface-700">
             <p className="text-xs text-surface-500">
-              This will pre-compute the KV cache for O(1) context injection.
-              Large contexts may take time to process (O(n^2)).
+              The model reads the text once and keeps the result on disk. The
+              Conversation Size in Settings limits how long it can be.
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
               <Button variant="ghost" onClick={() => setShowIngestModal(false)}>
                 Cancel
               </Button>
@@ -629,7 +650,7 @@ export default function Contexts() {
           {ingestMutation.isError && (
             <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm flex items-start gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span>{(ingestMutation.error as Error)?.message || 'Failed to ingest context'}</span>
+              <span>{handleApiError(ingestMutation.error)}</span>
             </div>
           )}
         </div>
@@ -639,7 +660,7 @@ export default function Contexts() {
       <Modal
         isOpen={showQueryModal}
         onClose={() => setShowQueryModal(false)}
-        title={`Query with Context: ${selectedContext?.id}`}
+        title={`Query with Context: ${selectedContext?.name || selectedContext?.id}`}
         size="lg"
       >
         <div className="space-y-4">
@@ -756,6 +777,17 @@ export default function Contexts() {
                 <span>Generated: {queryResult.usage?.generated_tokens || 0} tokens</span>
               </div>
 
+              {queryResult.finish_reason === 'length' && (
+                <div role="status" className="mb-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200 text-sm flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>
+                    {queryResult.cut_off_by === 'context_size'
+                      ? 'The answer was cut off because the context is full. Raise Conversation Size in Settings.'
+                      : 'The answer was cut off at Max Tokens. Raise it to get a longer answer.'}
+                  </span>
+                </div>
+              )}
+
               {/* Response */}
               <div className="p-4 rounded-lg bg-surface-50 dark:bg-surface-800">
                 <MarkdownRenderer
@@ -769,7 +801,7 @@ export default function Contexts() {
           {queryMutation.isError && (
             <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm flex items-start gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span>{(queryMutation.error as Error)?.message || 'Query failed'}</span>
+              <span>{handleApiError(queryMutation.error)}</span>
             </div>
           )}
         </div>

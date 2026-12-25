@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 
@@ -244,16 +245,25 @@ std::string render(const llama_model* model, const std::vector<ChatMessageData>&
     return add_reply_start ? text + "Assistant:" : text;
 }
 
-std::vector<int32_t> tokenize(const llama_model* model, const std::string& text) {
+std::vector<int32_t> tokenize(const llama_model* model, const std::string& text,
+                              bool prompt_start = true, bool parse_markup = true) {
     const llama_vocab* vocab = llama_model_get_vocab(model);
     const auto bytes = static_cast<int32_t>(text.size());
-    const int32_t count = -llama_tokenize(vocab, text.c_str(), bytes, nullptr, 0, true, true);
+    const int32_t count = -llama_tokenize(
+        vocab, text.c_str(), bytes, nullptr, 0, prompt_start, parse_markup);
     std::vector<int32_t> tokens(static_cast<size_t>(std::max(count, 0)));
     if (tokens.empty() ||
-        llama_tokenize(vocab, text.c_str(), bytes, tokens.data(), count, true, true) < 0) {
+        llama_tokenize(vocab, text.c_str(), bytes, tokens.data(), count,
+                       prompt_start, parse_markup) < 0) {
         return {};
     }
     return tokens;
+}
+
+/// Whether a request to skip reasoning means anything to this model.
+bool understands_no_think(const llama_model* model) {
+    const char* chat_template = llama_model_chat_template(model, nullptr);
+    return !chat_template || std::string(chat_template).find("think") != std::string::npos;
 }
 
 /// The conversation as the model sees it, from message `start` on.
@@ -263,9 +273,7 @@ std::vector<int32_t> build_prompt(
     bool add_reply_start) {
     std::string system;
     std::vector<ChatMessageData> view(1);
-    const char* chat_template = llama_model_chat_template(model, nullptr);
-    const bool mark_no_think =
-        no_think && (!chat_template || std::string(chat_template).find("think") != std::string::npos);
+    const bool mark_no_think = no_think && understands_no_think(model);
 
     for (size_t i = 0; i < messages.size(); ++i) {
         ChatMessageData message = messages[i];
@@ -300,21 +308,8 @@ bool is_system(const ChatMessageData& message) {
     return message.role == "system" || message.role == "developer";
 }
 
-/// Reads the part of `prompt` that the session does not hold yet.
-bool load_prompt(ChatSession& session, const std::vector<int32_t>& prompt, size_t& reused) {
-    llama_memory_t memory = llama_get_memory(session.context);
-    // The last token is always read again: its output starts the reply
-    size_t keep = std::min(chat::common_prefix(session.tokens, prompt), prompt.size() - 1);
-    // Some models cannot drop only the end of their memory
-    if (keep > 0 && (!llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(keep), -1) ||
-                     llama_memory_seq_pos_min(memory, 0) != 0)) {
-        keep = 0;
-    }
-    if (keep == 0) llama_memory_clear(memory, true);
-    session.tokens.resize(keep);
-    reused = keep;
-
-    std::vector<int32_t> pending(prompt.begin() + static_cast<std::ptrdiff_t>(keep), prompt.end());
+/// Appends tokens to what the session holds.
+bool read_tokens(ChatSession& session, std::vector<int32_t> pending) {
     const size_t batch_size = llama_n_batch(session.context);
     for (size_t done = 0; done < pending.size(); done += batch_size) {
         const size_t count = std::min(batch_size, pending.size() - done);
@@ -330,22 +325,32 @@ bool load_prompt(ChatSession& session, const std::vector<int32_t>& prompt, size_
     return true;
 }
 
+/// Reads the part of `prompt` that the session does not hold yet.
+bool load_prompt(ChatSession& session, const std::vector<int32_t>& prompt, size_t& reused) {
+    llama_memory_t memory = llama_get_memory(session.context);
+    // The last token is always read again: its output starts the reply
+    size_t keep = std::min(chat::common_prefix(session.tokens, prompt), prompt.size() - 1);
+    // Some models cannot drop only the end of their memory
+    if (keep > 0 && (!llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(keep), -1) ||
+                     llama_memory_seq_pos_min(memory, 0) != 0)) {
+        keep = 0;
+    }
+    if (keep == 0) llama_memory_clear(memory, true);
+    session.tokens.resize(keep);
+    reused = keep;
+
+    return read_tokens(
+        session, {prompt.begin() + static_cast<std::ptrdiff_t>(keep), prompt.end()});
+}
+
 double elapsed_ms(std::chrono::steady_clock::time_point since) {
     return std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - since).count();
 }
 
-/// Loads the prompt and generates. Returns false if the session is unusable.
-bool run_chat(ChatSession& session, const std::vector<int32_t>& prompt,
-              const ChatOptions& options, const TokenCallback& callback, ChatStats& stats) {
-    const auto prefill_start = std::chrono::steady_clock::now();
-    stats.prompt_tokens = prompt.size();
-    if (!load_prompt(session, prompt, stats.reused_tokens)) {
-        stats.error = "The model could not read the conversation";
-        return false;
-    }
-    stats.prefill_ms = elapsed_ms(prefill_start);
-
+/// Writes a reply to what was read last. Returns false if the session is unusable.
+bool generate_reply(ChatSession& session, const ChatOptions& options,
+                    const TokenCallback& callback, ChatStats& stats) {
     const llama_vocab* vocab = llama_model_get_vocab(llama_get_model(session.context));
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_penalties(
@@ -388,6 +393,19 @@ bool run_chat(ChatSession& session, const std::vector<int32_t>& prompt,
     stats.generation_ms = elapsed_ms(generation_start);
     callback("", -1, true);
     return usable;
+}
+
+/// Loads the prompt and generates. Returns false if the session is unusable.
+bool run_chat(ChatSession& session, const std::vector<int32_t>& prompt,
+              const ChatOptions& options, const TokenCallback& callback, ChatStats& stats) {
+    const auto prefill_start = std::chrono::steady_clock::now();
+    stats.prompt_tokens = prompt.size();
+    if (!load_prompt(session, prompt, stats.reused_tokens)) {
+        stats.error = "The model could not read the conversation";
+        return false;
+    }
+    stats.prefill_ms = elapsed_ms(prefill_start);
+    return generate_reply(session, options, callback, stats);
 }
 
 }  // namespace
@@ -531,6 +549,173 @@ bool VPIDBridge::compact_chat(
     }
     return_chat_session(model_name, std::move(session));
     return complete;
+}
+
+// =============================================================================
+// Documents that are read once and queried many times
+// =============================================================================
+
+namespace {
+
+constexpr const char* kDocumentHeading =
+    "\n\nUse the following document to answer the user's questions.\n\n";
+constexpr const char* kDocumentMark = "SNAPLLM-DOCUMENT-GOES-HERE";
+constexpr const char* kQuestionMark = "SNAPLLM-QUESTION-GOES-HERE";
+constexpr size_t kDocumentReplyRoom = 512;
+
+/// The model's chat format around a document and a question about it.
+struct DocumentFrame {
+    std::string before;   // Up to the document
+    std::string between;  // From the document to the question
+    std::string after;    // From the question to the reply
+};
+
+DocumentFrame document_frame(const llama_model* model) {
+    const std::string text = render(
+        model,
+        {{"system", std::string(kDefaultSystemPrompt) + kDocumentHeading + kDocumentMark},
+         {"user", kQuestionMark}},
+        true);
+    const std::string document_mark = kDocumentMark;
+    const std::string question_mark = kQuestionMark;
+    const auto document = text.find(document_mark);
+    const auto question = text.find(question_mark);
+    if (document == std::string::npos || question == std::string::npos || question < document) {
+        // The template drops system messages; use a plain format instead
+        return {std::string(kDefaultSystemPrompt) + kDocumentHeading, "\n\nUser: ", "\n\nAssistant:"};
+    }
+    const auto between = document + document_mark.size();
+    return {text.substr(0, document), text.substr(between, question - between),
+            text.substr(question + question_mark.size())};
+}
+
+void append(std::vector<int32_t>& tokens, const std::vector<int32_t>& more) {
+    tokens.insert(tokens.end(), more.begin(), more.end());
+}
+
+/// Tokens the model can handle at most; 0 in the file means unknown.
+size_t model_limit(const llama_model* model) {
+    const int32_t trained = llama_model_n_ctx_train(model);
+    return trained > 0 ? static_cast<size_t>(trained) : static_cast<size_t>(INT32_MAX);
+}
+
+}  // namespace
+
+llama_model* VPIDBridge::find_model(const std::string& model_name, std::string& file_hash) const {
+    std::lock_guard<std::mutex> lock(models_mutex_);
+    const auto model = loaded_models_.find(model_name);
+    if (model == loaded_models_.end()) return nullptr;
+    const auto hash = model_file_hashes_.find(model_name);
+    file_hash = hash == model_file_hashes_.end() ? std::string() : hash->second;
+    return model->second;
+}
+
+std::string VPIDBridge::model_file_hash(const std::string& model_name) const {
+    std::lock_guard<std::mutex> lock(models_mutex_);
+    const auto hash = model_file_hashes_.find(model_name);
+    return hash == model_file_hashes_.end() ? std::string() : hash->second;
+}
+
+DocumentError VPIDBridge::read_document(
+    const std::string& model_name, const std::string& content, int context_size,
+    DocumentState& document) {
+    using Kind = DocumentError::Kind;
+    // The slot also keeps the model from being unloaded until this returns
+    ChatSlot slot(*this);
+    const llama_model* model = find_model(model_name, document.model_hash);
+    if (!model) return {Kind::ModelUnavailable, "Model '" + model_name + "' is not loaded"};
+
+    auto tokens = tokenize(model, document_frame(model).before);
+    // Text in a document is never treated as chat markup
+    append(tokens, tokenize(model, content, false, false));
+
+    const size_t limit = std::min(static_cast<size_t>(std::max(context_size, 0)), model_limit(model));
+    const size_t room = std::min(kDocumentReplyRoom, limit / 4);
+    if (tokens.size() + room > limit) {
+        const bool model_decides = model_limit(model) <= static_cast<size_t>(std::max(context_size, 0));
+        return {Kind::TooLong,
+                "This document has " + std::to_string(tokens.size()) + " tokens, but only " +
+                std::to_string(limit - room) + " fit. " +
+                (model_decides ? "That is the limit of this model. Split the document."
+                               : "Split the document or raise Conversation Size in Settings.")};
+    }
+
+    ChatSession session;
+    document.precision = cache_precision();
+    session.context = create_inference_context(
+        model_name, static_cast<int>(tokens.size()), 512, document.precision);
+    if (!session.context) return {Kind::Failed, "Not enough memory to read this document"};
+    if (!read_tokens(session, tokens)) return {Kind::Failed, "The model could not read this document"};
+
+    const size_t size = llama_state_seq_get_size(session.context, 0);
+    document.data.resize(size);
+    if (size == 0 ||
+        llama_state_seq_get_data(session.context, document.data.data(), size, 0) != size) {
+        return {Kind::Failed, "This model's context cannot be saved"};
+    }
+    document.token_count = tokens.size();
+    document.num_layers = static_cast<uint32_t>(std::max(llama_model_n_layer(model), 1));
+    document.num_heads = static_cast<uint32_t>(std::max(llama_model_n_head(model), 1));
+    document.head_dim = std::max(
+        static_cast<uint32_t>(llama_model_n_embd(model)) / document.num_heads, 1U);
+    return {};
+}
+
+DocumentError VPIDBridge::query_document(
+    const std::string& model_name, const DocumentRef& document, const std::string& query,
+    const ChatOptions& options, const TokenCallback& callback, ChatStats& stats) {
+    using Kind = DocumentError::Kind;
+    ChatSlot slot(*this);
+    std::string hash;
+    const llama_model* model = find_model(model_name, hash);
+    if (!model) return {Kind::ModelUnavailable, "Model '" + model_name + "' is not loaded"};
+    if (hash != document.model_hash) {
+        return {Kind::ModelChanged, "This context was made with a different model file than the one "
+                                    "now loaded as '" + model_name + "'. Ingest the document again."};
+    }
+
+    const auto prefill_start = std::chrono::steady_clock::now();
+    const auto frame = document_frame(model);
+    auto question = tokenize(model, frame.between, false);
+    append(question, tokenize(model, query, false, false));
+    const bool no_think = options.no_think && understands_no_think(model);
+    append(question, tokenize(model, (no_think ? "\n/no_think" : "") + frame.after, false));
+
+    // A saved document stays usable after the size in Settings was lowered
+    const size_t used = document.token_count + question.size();
+    const size_t limit = std::min(
+        std::max(static_cast<size_t>(std::max(options.context_size, 0)),
+                 document.token_count + 2 * kDocumentReplyRoom),
+        model_limit(model));
+    if (used + 16 > limit) {
+        return {Kind::TooLong, "This question is too long: the document and the question have " +
+                               std::to_string(used) + " tokens, and " + std::to_string(limit) +
+                               " fit including the answer."};
+    }
+
+    // Only as large as this answer needs
+    const size_t size = std::min(limit, used + static_cast<size_t>(std::max(options.max_tokens, 1)));
+    ChatSession session;
+    session.context = create_inference_context(
+        model_name, static_cast<int>(size), 512, document.precision);
+    if (!session.context) return {Kind::Failed, "Not enough memory to open this context"};
+    if (llama_state_seq_set_data(
+            session.context, document.data.data(), document.data.size(), 0) != document.data.size()) {
+        return {Kind::Failed, "This context does not fit the model as it is loaded now. "
+                              "Ingest the document again."};
+    }
+    session.tokens.resize(document.token_count);
+    if (!read_tokens(session, question)) return {Kind::Failed, "The model could not read the question"};
+    stats.prompt_tokens = used;
+    stats.reused_tokens = document.token_count;
+    stats.prefill_ms = elapsed_ms(prefill_start);
+
+    generate_reply(session, options, callback, stats);
+    std::cout << "[Context] " << document.token_count << " document tokens reused, "
+              << question.size() << " read in " << stats.prefill_ms << " ms, "
+              << stats.generated_tokens << " generated in " << stats.generation_ms << " ms" << std::endl;
+    if (!stats.error.empty()) return {Kind::Failed, stats.error};
+    return {};
 }
 
 }  // namespace snapllm

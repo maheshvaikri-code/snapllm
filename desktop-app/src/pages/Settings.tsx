@@ -321,7 +321,7 @@ export default function SettingsPage() {
 
   const restartServer = async () => {
     if (!window.confirm(
-      'Restart the server? Loaded models and ingested contexts are released, and you will need to load them again.',
+      'Restart the server? Loaded models are released, and you will need to load them again. Ingested contexts stay on disk.',
     )) return;
     setDaemonBusy(true);
     setDaemonError(null);
@@ -874,7 +874,7 @@ export default function SettingsPage() {
                   value={formState?.chat_context_size || ''}
                   onChange={(event) => updateField('chat_context_size', event.target.value)}
                   error={errors.chat_context_size}
-                  hint="How much of a chat the model can see. Larger sizes use more memory."
+                  hint="How much of a chat or an ingested document the model can see. Larger sizes use more memory."
                 />
                 <Input
                   label="Compact When Full (%)"

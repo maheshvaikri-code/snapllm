@@ -16,7 +16,6 @@ set(SNAPLLM_SOURCES
     daemon_manager.cpp
     context_manager.cpp         # vPID L2 - KV Cache persistence
     file_cache_store.cpp        # vPID L2 - File-based cache storage
-    kv_cache_extractor.cpp      # vPID L2 - KV extraction from llama.cpp
     tiered_memory_allocator.cpp # vPID L2 - GPU/CPU tiered memory allocation
     auto_tiering.cpp            # vPID L2 - Automatic tier promotion/demotion
     compression.cpp             # vPID L2 - LZ4/ZSTD compression for KV cache
@@ -221,6 +220,17 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME context_lifecycle COMMAND snapllm_context_lifecycle_test)
+
+    add_executable(snapllm_context_model_test
+        ${CMAKE_SOURCE_DIR}/tests/context_model_test.cpp
+    )
+    target_link_libraries(snapllm_context_model_test PRIVATE snapllm)
+    target_include_directories(snapllm_context_model_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_options(snapllm_context_model_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME context_model COMMAND snapllm_context_model_test)
 
     add_executable(snapllm_model_lifecycle_test
         ${CMAKE_SOURCE_DIR}/tests/model_lifecycle_test.cpp

@@ -259,3 +259,58 @@ test('responsive: primary routes avoid horizontal document overflow', async ({ p
   }
 });
 
+test('contexts page explains reused documents, cut-off answers and errors', async ({ page }) => {
+  const context = {
+    context_id: 'ctx_1', model_id: 'demo', name: 'Handbook', token_count: 2931,
+    memory_mb: 0, storage_size_mb: 219, tier: 'cold', saved: true, access_count: 2, status: 'on_disk',
+  };
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/models/', (route) => reply(route, {
+    status: 'success', count: 1, current_model: 'demo',
+    models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
+  }));
+  await page.route('**/api/v1/contexts', (route) => reply(route, {
+    status: 'success', contexts: [context], count: 1, total_memory_mb: 0,
+  }));
+  await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
+    status: 'success', stats: { total_contexts: 1, cold_contexts: 1, cold_memory_mb: 219 },
+  }));
+  let ingested: Record<string, unknown> = {};
+  await page.route('**/api/v1/contexts/ingest', (route) => {
+    ingested = route.request().postDataJSON();
+    return reply(route, { ...context, status: 'success', reused: true, message: 'The existing context is used.' });
+  });
+  let answered = false;
+  await page.route('**/api/v1/contexts/ctx_1/query', (route) => {
+    if (answered) {
+      return reply(route, { error: { message: "Load the model 'demo' to use this context", code: 409 } }, 409);
+    }
+    answered = true;
+    return reply(route, {
+      status: 'success', context_id: 'ctx_1', response: 'Employees get 20 days', cache_hit: true,
+      finish_reason: 'length', cut_off_by: 'max_tokens', latency_ms: 12, total_time_ms: 12,
+      usage: { context_tokens: 2931, query_tokens: 8, generated_tokens: 5, total_tokens: 2944 },
+    });
+  });
+
+  await page.goto('/contexts');
+  await expect(page.getByText('Handbook')).toBeVisible();
+  await expect(page.getByText('219.0 MB').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Ingest Context' }).first().click();
+  await page.getByPlaceholder('e.g. Company handbook').fill('Handbook');
+  await page.locator('select').last().selectOption('demo');
+  await page.getByPlaceholder('Enter the context content').fill('Employees get 20 days of vacation.');
+  await page.getByRole('button', { name: 'Ingest Context' }).last().click();
+  await expect(page.getByText('The existing context is used.')).toBeVisible();
+  expect(ingested).toMatchObject({ name: 'Handbook', model_id: 'demo' });
+
+  await page.getByRole('button', { name: 'Query', exact: true }).click();
+  await page.getByPlaceholder('Enter your query').fill('How many days?');
+  await page.getByRole('button', { name: 'Send Query' }).click();
+  await expect(page.getByText('The answer was cut off at Max Tokens.')).toBeVisible();
+  await page.getByRole('button', { name: 'Send Query' }).click();
+  await expect(page.getByText("Load the model 'demo' to use this context")).toBeVisible();
+});

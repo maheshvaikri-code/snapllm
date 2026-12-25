@@ -661,6 +661,10 @@ The Context API pre-computes KV caches and uses hash-indexed context lookup.
 Only the lookup is expected O(1); generation still depends on the query and
 cached context.
 
+Contexts are saved in the workspace (`contexts/`) and survive a restart. They
+work only with the model file and model ID they were made with. The saved data is
+derived from the document, so protect the workspace like the document itself.
+
 ### Ingest Context
 
 ```
@@ -683,7 +687,12 @@ POST /api/v1/contexts/ingest
 | `content` | string | Yes | - | Document text to ingest |
 | `model_id` | string | Yes | - | Model to use for KV computation |
 | `name` | string | No | auto | Human-readable name |
-| `ttl_seconds` | integer | No | 86400 | Time-to-live in seconds |
+| `ttl_seconds` | integer | No | 0 | Delete after this many seconds; 0 keeps it until deleted |
+
+The document, the question and the answer share the Conversation Size from
+Settings (`chat_context_size`, default 8192 tokens, at most 32768 or the model's
+own limit). Longer documents are rejected with `context_too_long`. Ingesting the
+same text again for the same model returns the existing context.
 
 #### Response
 
@@ -694,9 +703,14 @@ POST /api/v1/contexts/ingest
   "token_count": 5000,
   "storage_size_mb": 125.5,
   "tier": "hot",
+  "reused": false,
+  "saved": true,
   "ingest_time_ms": 1500.5
 }
 ```
+
+`saved` is `false` if the context could not be written to disk. It then works
+only until the server stops.
 
 ### Query Context
 
@@ -720,6 +734,8 @@ POST /api/v1/contexts/{context_id}/query
   "status": "success",
   "context_id": "ctx_abc123def456",
   "response": "According to the handbook, employees receive 20 days of paid vacation...",
+  "finish_reason": "stop",
+  "cut_off_by": null,
   "cache_hit": true,
   "usage": {
     "context_tokens": 5000,
@@ -729,6 +745,11 @@ POST /api/v1/contexts/{context_id}/query
   "latency_ms": 15.2
 }
 ```
+
+For an incomplete answer, `finish_reason` is `length` and `cut_off_by` is
+`max_tokens` or `context_size`. Status 409 means the context's model is not
+loaded (or a different file is loaded under its ID). Send
+`"chat_template_kwargs": {"enable_thinking": false}` to skip reasoning.
 
 ### List Contexts
 
@@ -752,6 +773,10 @@ POST /api/v1/contexts/{context_id}/demote
   "tier": "hot"  // or "warm" or "cold"
 }
 ```
+
+`hot` (used recently) and `warm` (loaded from disk) contexts are in memory; `cold`
+ones are only on disk and are loaded when queried. Loaded contexts use at most
+2 GB; beyond that, the ones not used for longest become cold.
 
 ### Delete Context
 

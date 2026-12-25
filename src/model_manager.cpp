@@ -301,6 +301,26 @@ void ModelManager::chat(const std::string& model_name,
     bridge_->generate_chat(model_name, messages, callback, options, stats);
 }
 
+DocumentError ModelManager::read_document(
+    const std::string& model_name, const std::string& content, int context_size,
+    DocumentState& document) {
+    if (!is_loaded(model_name) || !ensure_model_in_gpu(model_name)) {
+        return {DocumentError::Kind::ModelUnavailable,
+                "Load the model '" + model_name + "' first"};
+    }
+    return bridge_->read_document(model_name, content, context_size, document);
+}
+
+DocumentError ModelManager::query_document(
+    const std::string& model_name, const DocumentRef& document, const std::string& query,
+    const ChatOptions& options, const TokenCallback& callback, ChatStats& stats) {
+    if (!is_loaded(model_name) || !ensure_model_in_gpu(model_name)) {
+        return {DocumentError::Kind::ModelUnavailable,
+                "Load the model '" + model_name + "' to use this context"};
+    }
+    return bridge_->query_document(model_name, document, query, options, callback, stats);
+}
+
 void ModelManager::print_cache_stats() const {
     std::vector<std::string> models;
     std::string current_model;

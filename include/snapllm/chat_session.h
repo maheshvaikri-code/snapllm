@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "cache_precision.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -44,6 +46,33 @@ struct ChatStats {
     bool hit_length_limit = false;
     std::string raw_reply;         ///< Reply including any reasoning markup
     std::string error;             ///< Empty on success
+};
+
+/// A document as the model holds it after reading it.
+struct DocumentState {
+    std::vector<uint8_t> data;     ///< llama.cpp sequence state
+    size_t token_count = 0;
+    CachePrecision precision = CachePrecision::FP8;
+    std::string model_hash;        ///< SHA-256 of the model file that read it
+    uint32_t num_layers = 0;
+    uint32_t num_heads = 0;
+    uint32_t head_dim = 0;
+};
+
+/// A saved document, without copying its data.
+struct DocumentRef {
+    const std::vector<uint8_t>& data;
+    size_t token_count;
+    CachePrecision precision;
+    std::string model_hash;
+};
+
+struct DocumentError {
+    enum class Kind { None, TooLong, ModelUnavailable, ModelChanged, Failed };
+    Kind kind = Kind::None;
+    std::string message;           ///< Suitable for the user
+
+    explicit operator bool() const { return kind != Kind::None; }
 };
 
 namespace chat {

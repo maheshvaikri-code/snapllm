@@ -1834,7 +1834,6 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         }
 
         // MCB: Option to enable L2 Context caching
-        // Memory leak in KVCacheExtractor fixed - contexts now cached per model
         bool use_context_cache = body.value("use_context_cache", true);
 
         // Qwen3 and other reasoning models honor this flag through their chat
@@ -4666,7 +4665,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
         }
         int ttl_seconds = 0;
         if (!read_bounded_integer(
-                body, "ttl_seconds", 86400, 0, 31536000,
+                body, "ttl_seconds", 0, 0, 31536000,
                 ttl_seconds, validation_error)) {
             send_error(res, validation_error);
             return;
@@ -4680,6 +4679,10 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
         spec.source = source;
         spec.ttl_seconds = static_cast<uint32_t>(ttl_seconds);
         spec.priority = priority;
+        {
+            std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+            spec.context_size = config_.chat_context_size;
+        }
 
         // Configure KV cache
         if (dtype == "fp32") spec.config.dtype = KVDataType::FP32;
@@ -4695,13 +4698,23 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
         auto start_time = std::chrono::high_resolution_clock::now();
 
         // Ingest context (synchronous for now)
-        ContextHandle handle = context_manager_->ingest_sync(spec);
+        ContextIngestResult outcome;
+        ContextHandle handle = context_manager_->ingest_sync(spec, &outcome);
 
         auto end_time = std::chrono::high_resolution_clock::now();
         double ingest_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
 
         if (!handle.valid) {
-            send_error(res, "Failed to ingest context", "ingest_failed", 500);
+            switch (outcome.error.kind) {
+                case DocumentError::Kind::TooLong:
+                    send_error(res, outcome.error.message, "context_too_long", 400);
+                    break;
+                case DocumentError::Kind::ModelUnavailable:
+                    send_error(res, outcome.error.message, "model_not_loaded", 409);
+                    break;
+                default:
+                    send_error(res, outcome.error.message, "ingest_failed", 500);
+            }
             return;
         }
 
@@ -4714,12 +4727,18 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
             {"model_id", model_id},
             {"token_count", metadata ? metadata->token_count : 0},
             {"storage_size_mb", metadata ? (metadata->storage_size_bytes / (1024.0 * 1024.0)) : 0.0},
-            {"tier", "hot"},
+            {"name", metadata ? metadata->name : ""},
+            {"tier", metadata ? metadata->tier : "hot"},
+            {"reused", outcome.reused},
+            {"saved", outcome.saved},
             {"ingest_time_ms", ingest_time_ms},
-            {"message", "Context ingested successfully. KV cache pre-computed for reuse."}
+            {"message", std::string(outcome.reused
+                ? "This text was ingested before; the existing context is used."
+                : "Context ingested successfully.") + (outcome.saved ? ""
+                : " It could not be saved to disk and will be lost when the server stops.")}
         };
 
-        send_json(res, dump_response(response), 201);
+        send_json(res, dump_response(response), outcome.reused ? 200 : 201);
         std::cout << "[Server] Context '" << handle.id << "' ingested in " << ingest_time_ms << "ms" << std::endl;
 
     } catch (const json::exception&) {
@@ -4731,6 +4750,8 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
 
 void SnapLLMServer::handle_context_list(const httplib::Request& req, httplib::Response& res) {
     try {
+        context_manager_->remove_expired();
+
         // Get filter parameters
         std::string tier = req.get_param_value("tier");
         std::string model_id = req.get_param_value("model_id");
@@ -4755,9 +4776,12 @@ void SnapLLMServer::handle_context_list(const httplib::Request& req, httplib::Re
                 {"name", metadata ? metadata->name : ""},
                 {"token_count", status.token_count},
                 {"memory_mb", status.memory_bytes / (1024.0 * 1024.0)},
+                {"storage_size_mb", metadata ? metadata->storage_size_bytes / (1024.0 * 1024.0) : 0.0},
                 {"tier", status.tier},
-                {"access_count", status.access_count},
-                {"status", status.state == ResourceStatus::Ready ? "ready" : "loading"}
+                {"saved", metadata && metadata->saved},
+                {"access_count", metadata ? metadata->stats.access_count : 0},
+                {"status", status.state == ResourceStatus::Ready ? "ready" :
+                           status.state == ResourceStatus::Evicted ? "on_disk" : "loading"}
             };
             contexts_array.push_back(ctx);
         }
@@ -4803,13 +4827,14 @@ void SnapLLMServer::handle_context_get(const httplib::Request& req, httplib::Res
                 {"priority", metadata->priority},
                 {"ttl_seconds", metadata->ttl_seconds},
                 {"is_compressed", metadata->is_compressed},
+                {"saved", metadata->saved},
                 {"shape", {
                     {"num_layers", metadata->shape.num_layers},
                     {"num_heads", metadata->shape.num_heads},
                     {"head_dim", metadata->shape.head_dim},
                     {"sequence_length", metadata->shape.sequence_length}
                 }},
-                {"access_count", status.access_count},
+                {"access_count", metadata->stats.access_count},
                 {"is_loaded", context_manager_->is_loaded(handle)},
                 {"state", status.state == ResourceStatus::Ready ? "ready" :
                          status.state == ResourceStatus::Loading ? "loading" : "unloaded"}
@@ -4877,6 +4902,19 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             return;
         }
         config.stream = body.value("stream", false);
+        if (body.contains("chat_template_kwargs")) {
+            const auto& kwargs = body["chat_template_kwargs"];
+            if (!kwargs.is_object() || (kwargs.contains("enable_thinking") &&
+                                        !kwargs["enable_thinking"].is_boolean())) {
+                send_error(res, "'chat_template_kwargs.enable_thinking' must be a boolean");
+                return;
+            }
+            config.no_think = !kwargs.value("enable_thinking", true);
+        }
+        {
+            std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+            config.context_size = config_.chat_context_size;
+        }
 
         std::cout << "[Server] Query with context '" << context_id
                   << "' (" << query.size() << " bytes)" << std::endl;
@@ -4888,6 +4926,9 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
         if (!result.ok()) {
             const int status =
                 result.status == ContextQueryResult::Status::ContextNotFound ? 404 :
+                result.status == ContextQueryResult::Status::TooLong ? 400 :
+                result.status == ContextQueryResult::Status::ModelNotLoaded ||
+                result.status == ContextQueryResult::Status::ModelChanged ? 409 :
                 result.status == ContextQueryResult::Status::Unsupported ? 501 : 503;
             send_error(
                 res,
@@ -4904,6 +4945,8 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             {"status", "success"},
             {"context_id", context_id},
             {"response", result.text},
+            {"finish_reason", result.cut_off_by.empty() ? "stop" : "length"},
+            {"cut_off_by", result.cut_off_by.empty() ? json(nullptr) : json(result.cut_off_by)},
             {"cache_hit", result.cache_hit},
             {"usage", {
                 {"context_tokens", result.usage.context_tokens},
@@ -4990,7 +5033,13 @@ void SnapLLMServer::handle_context_promote(const httplib::Request& req, httplib:
             send_json(res, dump_response(response));
             std::cout << "[Server] Context '" << context_id << "' promoted to " << target_tier << " tier" << std::endl;
         } else {
-            send_error(res, "Failed to promote context (invalid tier transition)", "promote_failed", 400);
+            const auto current = context_manager_->get_status(handle).tier;
+            const bool possible = (target_tier == "hot" && current != "hot") ||
+                                  (target_tier == "warm" && current == "cold");
+            send_error(res, possible
+                    ? "The saved context could not be read. Delete it and ingest the document again."
+                    : "A " + current + " context cannot be promoted to " + target_tier,
+                "promote_failed", possible ? 500 : 400);
         }
 
     } catch (const json::exception&) {
@@ -5030,7 +5079,13 @@ void SnapLLMServer::handle_context_demote(const httplib::Request& req, httplib::
             send_json(res, dump_response(response));
             std::cout << "[Server] Context '" << context_id << "' demoted to " << target_tier << " tier" << std::endl;
         } else {
-            send_error(res, "Failed to demote context (invalid tier transition)", "demote_failed", 400);
+            const auto current = context_manager_->get_status(handle).tier;
+            const bool possible = (target_tier == "cold" && current != "cold") ||
+                                  (target_tier == "warm" && current == "hot");
+            send_error(res, possible
+                    ? "The context could not be saved to disk, so it stays in memory"
+                    : "A " + current + " context cannot be demoted to " + target_tier,
+                "demote_failed", possible ? 500 : 400);
         }
 
     } catch (const json::exception&) {
@@ -5042,6 +5097,7 @@ void SnapLLMServer::handle_context_demote(const httplib::Request& req, httplib::
 
 void SnapLLMServer::handle_context_stats(const httplib::Request& req, httplib::Response& res) {
     try {
+        context_manager_->remove_expired();
         auto stats = context_manager_->get_stats();
 
         json response = {
@@ -5063,17 +5119,17 @@ void SnapLLMServer::handle_context_stats(const httplib::Request& req, httplib::R
             }},
             {"tiering_summary", {
                 {"hot_tier", {
-                    {"description", "GPU-ready KV caches for reuse"},
+                    {"description", "In memory, used recently"},
                     {"contexts", stats.hot_contexts},
                     {"memory_mb", stats.hot_memory_bytes / (1024.0 * 1024.0)}
                 }},
                 {"warm_tier", {
-                    {"description", "CPU memory KV caches for fast reload"},
+                    {"description", "In memory, loaded from disk"},
                     {"contexts", stats.warm_contexts},
                     {"memory_mb", stats.warm_memory_bytes / (1024.0 * 1024.0)}
                 }},
                 {"cold_tier", {
-                    {"description", "Disk-persisted KV caches for capacity"},
+                    {"description", "On disk only; loaded when queried"},
                     {"contexts", stats.cold_contexts},
                     {"memory_mb", stats.cold_memory_bytes / (1024.0 * 1024.0)}
                 }}

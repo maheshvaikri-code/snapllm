@@ -519,10 +519,12 @@ Request:
 {
   "content": "Your large document text here...",
   "model_id": "llama3",
-  "name": "company-handbook",
-  "ttl_seconds": 86400
+  "name": "company-handbook"
 }
 ```
+
+The context is saved on disk and survives a restart. How long the document can be
+depends on Conversation Size in Settings.
 
 Response:
 ```json
