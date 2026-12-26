@@ -41,6 +41,8 @@
   admins. The web UI shows each role only its pages. Existing keys stay users.
 - Add `GET /api/v1/metrics` for Prometheus: requests, tokens, response times, waiting
   requests, connected servers and costs. `docs/monitoring` has a configuration and alerts.
+- Add `scripts/benchmark.py`, which measures a running server. The README has new diagrams and
+  measured results.
 - Add an Audit Log page. Unloading a model is recorded as `model.unload`, and giving a key a
   role is recorded with the role.
 - **Security:** API keys of other servers are stored encrypted. Set
