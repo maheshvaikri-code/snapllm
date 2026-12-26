@@ -5,13 +5,14 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import clsx from 'clsx';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Waypoints, X } from 'lucide-react';
 import {
-  deleteRoute, handleApiError, listModels, listRoutes, saveRoute,
-  type ModelRoute, type ModelRouteSettings,
+  deleteRoute, handleApiError, listModels, listRoutes, listServers, saveRoute,
+  type ModelRoute, type ModelRouteSettings, type RemoteServer, type RouteMode,
 } from '../lib/api';
 import {
-  Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
+  Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner,
 } from '../components/ui';
 
 const EXAMPLES = [
@@ -20,7 +21,32 @@ const EXAMPLES = [
   { name: 'claude-*', title: 'Claude Code', text: 'Answers every model name that starts with claude-' },
 ];
 
-type Editing = { route: ModelRoute | null; name: string };
+const MODES: Array<{ value: RouteMode; title: string; text: string }> = [
+  { value: 'order', title: 'In order', text: 'The first model answers. The others step in if it fails.' },
+  { value: 'overflow', title: 'Overflow', text: 'The first model answers until it is full, then the next one.' },
+  { value: 'share', title: 'Share', text: 'Chats are spread over all models. A conversation stays with the one that knows it.' },
+];
+
+const MODE_SUMMARY: Record<RouteMode, string> = {
+  order: '',
+  overflow: ' · goes to the next one when full',
+  share: ' · shares chats between all',
+};
+
+type Editing = { route: ModelRoute | null; name: string; models?: string[]; mode?: RouteMode };
+
+/** Models that several servers have, with a name for a route over them. */
+const sharedModels = (servers: RemoteServer[]) => {
+  const found = new Map<string, string[]>();
+  for (const server of servers) {
+    for (const model of server.models) {
+      found.set(model, [...(found.get(model) ?? []), `${server.name}/${model}`]);
+    }
+  }
+  return [...found]
+    .filter(([, models]) => models.length > 1)
+    .map(([model, models]) => ({ name: model.slice(model.lastIndexOf('/') + 1), models }));
+};
 
 export default function Routes() {
   const queryClient = useQueryClient();
@@ -39,6 +65,10 @@ export default function Routes() {
     onSettled: reload,
   });
 
+  const { data: servers } = useQuery({ queryKey: ['servers'], queryFn: listServers });
+  const shared = sharedModels(servers?.servers ?? [])
+    .filter(({ name }) => !routes?.some((route) => route.name === name))
+    .slice(0, 3);
   const examples = EXAMPLES.filter(({ name }) => !routes?.some((route) => route.name === name));
 
   return (
@@ -48,8 +78,8 @@ export default function Routes() {
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Routes</h1>
           <p className="text-surface-500">
             A route is a name that apps can use in place of a model. Change the models behind it
-            here, and the apps need no change. If the first model is not loaded or fails, the next
-            one answers.
+            here, and the apps need no change. If a model is not loaded or fails, another one of the
+            route answers.
           </p>
         </div>
         <Button onClick={() => setEditing({ route: null, name: '' })} disabled={!routes}>
@@ -80,7 +110,7 @@ export default function Routes() {
                 {route.active_model
                   ? <>Now answered by <span className="text-surface-900 dark:text-surface-100">{route.active_model}</span></>
                   : 'None of its models is loaded, so requests fail'}
-                {route.prefer_idle && ' · skips busy models'}
+                {MODE_SUMMARY[route.mode]}
               </p>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -108,10 +138,23 @@ export default function Routes() {
         </Card>
       ))}
 
-      {routes && examples.length > 0 && (
+      {routes && examples.length + shared.length > 0 && (
         <section aria-label="Examples" className="space-y-3">
           <h2 className="text-sm font-medium text-surface-500">Examples to start from</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {shared.map(({ name, models }) => (
+              <button
+                key={`shared-${name}`}
+                type="button"
+                onClick={() => setEditing({ route: null, name, models, mode: 'share' })}
+                className="card p-4 flex flex-col justify-start text-left hover:border-brand-400 dark:hover:border-brand-500"
+              >
+                <span className="block font-medium text-surface-900 dark:text-white break-all">Share {name}</span>
+                <span className="block text-sm text-surface-500 mt-1">
+                  {models.length} servers have this model. Spread the chats over them.
+                </span>
+              </button>
+            ))}
             {examples.map(({ name, title, text }) => (
               <button
                 key={name}
@@ -161,13 +204,13 @@ export default function Routes() {
   );
 }
 
-function RouteForm({ route, name: initialName, onClose, onSaved }: Editing & {
+function RouteForm({ route, name: initialName, models: initialModels, mode: initialMode, onClose, onSaved }: Editing & {
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [name, setName] = useState(initialName);
-  const [chosen, setChosen] = useState<string[]>(route?.models.map((model) => model.name) ?? []);
-  const [preferIdle, setPreferIdle] = useState(route?.prefer_idle ?? false);
+  const [chosen, setChosen] = useState<string[]>(route?.models.map((model) => model.name) ?? initialModels ?? []);
+  const [mode, setMode] = useState<RouteMode>(route?.mode ?? initialMode ?? 'order');
   const [otherModel, setOtherModel] = useState('');
 
   const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
@@ -176,7 +219,7 @@ function RouteForm({ route, name: initialName, onClose, onSaved }: Editing & {
 
   const save = useMutation({
     mutationFn: () => {
-      const settings: ModelRouteSettings = { name: name.trim(), models: chosen, prefer_idle: preferIdle };
+      const settings: ModelRouteSettings = { name: name.trim(), models: chosen, mode };
       return saveRoute(settings, route?.name);
     },
     onSuccess: onSaved,
@@ -230,7 +273,7 @@ function RouteForm({ route, name: initialName, onClose, onSaved }: Editing & {
         />
 
         <fieldset className="space-y-3">
-          <legend className="label">Models, first choice at the top</legend>
+          <legend className="label">{mode === 'share' ? 'Models' : 'Models, first choice at the top'}</legend>
           {chosen.length === 0 && <p className="text-sm text-surface-500">Add at least one model.</p>}
           <ol className="space-y-2" aria-label="Chosen models">
             {chosen.map((model, index) => (
@@ -279,12 +322,28 @@ function RouteForm({ route, name: initialName, onClose, onSaved }: Editing & {
           </div>
         </fieldset>
 
-        <Toggle
-          checked={preferIdle}
-          onChange={setPreferIdle}
-          label="Skip busy models"
-          description="While the first model is answering someone else, use the next free one."
-        />
+        <fieldset className="space-y-2">
+          <legend className="label">Who answers</legend>
+          {MODES.map(({ value, title, text }) => (
+            <label
+              key={value}
+              className={clsx('flex items-start gap-3 p-3 rounded-lg border cursor-pointer',
+                mode === value ? 'border-brand-500' : 'border-surface-200 dark:border-surface-700')}
+            >
+              <input
+                type="radio"
+                name="mode"
+                className="mt-1"
+                checked={mode === value}
+                onChange={() => setMode(value)}
+              />
+              <span>
+                <span className="block text-sm font-medium text-surface-900 dark:text-white">{title}</span>
+                <span className="block text-sm text-surface-500">{text}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
       </form>
     </Modal>

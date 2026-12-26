@@ -60,9 +60,16 @@ ModelRouteStore::ModelRouteStore(std::filesystem::path path) : path_(std::move(p
         const json content = json::parse(input);
         if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
         for (const auto& item : content.at("routes")) {
+            RouteMode mode = RouteMode::Order;
+            if (item.contains("mode")) {
+                const auto known = parse_route_mode(item["mode"].get<std::string>());
+                if (!known) throw std::runtime_error("unknown mode");
+                mode = *known;
+            } else if (item.value("prefer_idle", false)) {  // Before there were modes
+                mode = RouteMode::Overflow;
+            }
             routes_.push_back({item.at("name").get<std::string>(),
-                               item.at("models").get<std::vector<std::string>>(),
-                               item.at("prefer_idle").get<bool>()});
+                               item.at("models").get<std::vector<std::string>>(), mode});
         }
     } catch (const std::exception& e) {
         routes_.clear();
@@ -80,7 +87,7 @@ bool ModelRouteStore::write(std::vector<ModelRoute> routes, std::string& error) 
     json items = json::array();
     for (const auto& route : routes) {
         items.push_back({{"name", route.name}, {"models", route.models},
-                         {"prefer_idle", route.prefer_idle}});
+                         {"mode", route_mode_name(route.mode)}});
     }
     const json content = {{"version", kFileVersion}, {"routes", std::move(items)}};
     if (!security::write_private_file(
@@ -158,17 +165,18 @@ ModelChoice choose_models(const ModelChoiceInput& input, const std::optional<Mod
     using Problem = ModelChoice::Problem;
     const std::string not_allowed = "This API key may not use the model '" + input.requested + "'";
     if (contains(input.loaded, input.requested) && (!route || input.may_use(input.requested))) {
-        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed};
-        return {{input.requested}, Problem::None, {}};
+        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed, {}};
+        return {{input.requested}, Problem::None, {}, {}};
     }
     if (!route) {
-        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed};
-        return {{}, Problem::NotLoaded, "Requested model is not loaded: " + input.requested};
+        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed, {}};
+        return {{}, Problem::NotLoaded, "Requested model is not loaded: " + input.requested, {}};
     }
 
     // A key that may use the route may use its models through it
     const bool whole_route = input.may_use(route->name);
     ModelChoice choice;
+    choice.mode = route->mode;
     bool any_allowed = false;
     std::string names;
     for (const auto& model : route->models) {
@@ -177,18 +185,10 @@ ModelChoice choose_models(const ModelChoiceInput& input, const std::optional<Mod
         names += (names.empty() ? "" : ", ") + model;
         if (contains(input.loaded, model)) choice.models.push_back(model);
     }
-    if (!any_allowed) return {{}, Problem::NotAllowed, not_allowed};
+    if (!any_allowed) return {{}, Problem::NotAllowed, not_allowed, {}};
     if (choice.models.empty()) {
         return {{}, Problem::NotLoaded,
-                "No model of the route '" + route->name + "' is loaded. Load one of: " + names};
-    }
-    if (route->prefer_idle) {
-        std::vector<std::pair<size_t, std::string>> by_load;
-        for (auto& model : choice.models) by_load.emplace_back(input.busy(model), std::move(model));
-        std::stable_sort(by_load.begin(), by_load.end(),
-                         [](const auto& a, const auto& b) { return a.first < b.first; });
-        choice.models.clear();
-        for (auto& entry : by_load) choice.models.push_back(std::move(entry.second));
+                "No model of the route '" + route->name + "' is loaded. Load one of: " + names, {}};
     }
     return choice;
 }

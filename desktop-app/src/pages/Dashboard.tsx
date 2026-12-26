@@ -70,7 +70,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHealth, useModels, useServerStatus, useCacheStats, useContextStats, useContextList } from '../hooks/useApi';
 import { handleApiError, getApiBaseUrl, getMetrics, isTauriAvailable } from '../lib/api';
-import { ensureDaemonRunning } from '../lib/daemon';
+import { ensureDaemonRunning, startCommand } from '../lib/daemon';
 
 // ============================================================================
 // Types & Interfaces
@@ -593,7 +593,7 @@ export default function Dashboard() {
                       : 'A browser cannot start local processes; keep the SnapLLM daemon running and retry.'}
                   </p>
                   <code className="block mt-2 text-xs bg-red-100 dark:bg-red-900/50 p-2 rounded-lg text-red-700 dark:text-red-300">
-                    snapllm --daemon --host 127.0.0.1 --port 6930 --cors-origin http://127.0.0.1:9780 --cors-origin http://localhost:9780
+                    {startCommand()}
                   </code>
                 </div>
                 <button

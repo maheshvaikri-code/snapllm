@@ -92,10 +92,12 @@ export default function Servers() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-semibold text-surface-900 dark:text-white break-all">{server.name}</h2>
                 <Badge variant={STATES[server.state].variant}>{STATES[server.state].label}</Badge>
+                {server.enabled && server.paused_seconds > 0 && <Badge variant="warning">Paused</Badge>}
               </div>
               <p className="text-sm text-surface-500 break-all">
                 {server.url}
                 {server.state === 'online' && ` · answers in ${Math.max(1, Math.round(server.latency_ms))} ms`}
+                {server.state === 'online' && ` · ${server.active_chats} of ${server.parallel} chats`}
               </p>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -119,6 +121,11 @@ export default function Servers() {
           </div>
           {server.state === 'offline' && server.error && (
             <Alert variant="warning" className="mt-4">{server.error}</Alert>
+          )}
+          {server.enabled && server.paused_seconds > 0 && (
+            <Alert variant="warning" className="mt-4">
+              Routes use other servers for {server.paused_seconds} s, because it {server.pause_reason}
+            </Alert>
           )}
           {server.state === 'online' && (
             server.models.length === 0
@@ -201,10 +208,11 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
   const [apiKey, setApiKey] = useState('');
   const [removeKey, setRemoveKey] = useState(false);
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
+  const [parallel, setParallel] = useState(String(server?.parallel ?? 8));
 
   const save = useMutation({
     mutationFn: () => {
-      const settings: RemoteServerSettings = { name: name.trim(), url: url.trim(), enabled };
+      const settings: RemoteServerSettings = { name: name.trim(), url: url.trim(), enabled, parallel: Number(parallel) };
       if (apiKey.trim() || removeKey) settings.api_key = removeKey ? '' : apiKey.trim();
       return saveServer(settings, server?.name);
     },
@@ -218,7 +226,9 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
   const urlError = address.startsWith('https://') && !httpsSupported
     ? 'This build of SnapLLM cannot use https:// addresses' : undefined;
   const renamed = server !== null && trimmed !== server.name;
-  const invalid = !trimmed || !address || nameError !== undefined || urlError !== undefined;
+  const parallelError = /^\d{1,4}$/.test(parallel) && Number(parallel) >= 1 && Number(parallel) <= 1000
+    ? undefined : 'Use a whole number from 1 to 1000';
+  const invalid = !trimmed || !address || [nameError, urlError, parallelError].some((error) => error !== undefined);
 
   return (
     <Modal
@@ -272,6 +282,16 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
         {server?.has_api_key && (
           <Toggle checked={removeKey} onChange={setRemoveKey} label="Remove the saved key" />
         )}
+        <Input
+          label="Chats at the same time"
+          type="number"
+          min={1}
+          max={1000}
+          value={parallel}
+          onChange={(e) => setParallel(e.target.value)}
+          hint="Routes that share chats give a server with a higher number more of them. 8 suits one graphics card."
+          error={parallelError}
+        />
         <Toggle
           checked={enabled}
           onChange={setEnabled}
