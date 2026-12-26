@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { isTauriAvailable } from './api';
+import { getApiBaseUrl, isTauriAvailable } from './api';
 
 export type DaemonAction = 'start' | 'stop' | 'status';
 
@@ -7,6 +7,20 @@ export const daemonCommand = async (action: DaemonAction): Promise<string> => {
   if (!isTauriAvailable()) throw new Error('Daemon controls are available in SnapLLM Desktop.');
   const command = action === 'start' ? 'daemon_start' : action === 'stop' ? 'daemon_stop' : 'daemon_status';
   return invoke<string>(command);
+};
+
+// The command that starts a server at the address this page uses. A page from
+// another address also has to be allowed to call it.
+export const startCommand = (
+  apiAddress: string = getApiBaseUrl(),
+  pageOrigin: string = window.location.origin,
+): string => {
+  const api = new URL(apiAddress, pageOrigin);
+  const port = api.port || (api.protocol === 'https:' ? '443' : '80');
+  const command = `snapllm --daemon --port ${port}`;
+  return /^https?:/.test(pageOrigin) && pageOrigin !== api.origin
+    ? `${command} --cors-origin ${pageOrigin}`
+    : command;
 };
 
 const daemonHealthUrl = 'http://127.0.0.1:6930/health';

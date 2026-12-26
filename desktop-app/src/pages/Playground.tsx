@@ -34,6 +34,7 @@ import {
   getRuntimeRequestHeaders,
   listModels,
 } from '../lib/api';
+import { startCommand } from '../lib/daemon';
 import { Badge, Button, Card, IconButton, Input, SearchInput, Tabs } from '../components/ui';
 // ============================================================================
 // Types
@@ -878,7 +879,7 @@ export default function Playground() {
               </p>
               <div className="flex items-center gap-4 mt-2">
                 <button
-                  onClick={() => copyToClipboard('snapllm.exe --daemon --port 6930')}
+                  onClick={() => copyToClipboard(startCommand())}
                   className="text-xs text-amber-700 dark:text-amber-200 hover:underline flex items-center gap-1"
                 >
                   <Terminal className="w-3 h-3" />

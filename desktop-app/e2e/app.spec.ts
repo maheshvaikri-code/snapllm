@@ -37,6 +37,9 @@ test('all public UI routes render without runtime errors', async ({ page }) => {
     contentType: 'application/json',
     body: JSON.stringify({ status: 'ok', version: '1.18.0' }),
   }));
+  // The Models page reports a failed folder scan in the console, so without
+  // this the result depends on how quickly the missing daemon is noticed.
+  await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: [] } }));
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {

@@ -8,6 +8,8 @@
   wrong API keys. Read it with `GET /api/v1/audit` and the admin key.
 - Limit wrong API keys to 20 per minute and address. A correct key always works.
 - Add an `X-Request-Id` header to responses, and to error messages in the server output.
+- When the server is offline, the web UI shows the command for the address it uses,
+  instead of always port 6930.
 - The web UI can no longer be embedded in other sites, and it no longer loads its fonts
   from Google: they are included.
 - Add named API keys, so each person or app can have its own key. A key can be

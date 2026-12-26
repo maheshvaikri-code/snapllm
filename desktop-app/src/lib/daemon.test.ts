@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ensureDaemonRunning } from './daemon';
+import { ensureDaemonRunning, startCommand } from './daemon';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (command: string) => command === 'daemon_status' ? 'running (pid 42)' : 'attached'),
@@ -22,5 +22,16 @@ describe('daemon lifecycle bridge', () => {
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:6930/health', { cache: 'no-store' });
 
     vi.unstubAllGlobals();
+  });
+});
+
+describe('startCommand', () => {
+  it('uses the port of the address this page uses', () => {
+    expect(startCommand('http://127.0.0.1:6931', 'http://127.0.0.1:6931')).toBe('snapllm --daemon --port 6931');
+  });
+
+  it('allows a page from another address', () => {
+    expect(startCommand('http://127.0.0.1:6930', 'http://localhost:9780'))
+      .toBe('snapllm --daemon --port 6930 --cors-origin http://localhost:9780');
   });
 });
