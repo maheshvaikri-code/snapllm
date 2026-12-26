@@ -73,7 +73,8 @@ public:
     std::string generate_for_model(const std::string& model_name, const std::string& prompt,
                                    size_t max_tokens = 100, size_t* actual_tokens = nullptr,
                                    float temperature = 0.8f, float top_p = 0.95f,
-                                   int top_k = 40, float repeat_penalty = 1.1f);
+                                   int top_k = 40, float repeat_penalty = 1.1f,
+                                   size_t* prompt_tokens = nullptr);
     std::vector<std::string> generate_batch(const std::vector<std::string>& prompts, size_t max_tokens = 100);
 
     // Parallel batch processing with per-prompt chat messages and sampling parameters

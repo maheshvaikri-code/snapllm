@@ -466,6 +466,8 @@ interface ModalProps {
   size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
   children: ReactNode;
   footer?: ReactNode;
+  /** False: only a button in the footer closes it */
+  dismissible?: boolean;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -476,6 +478,7 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'md',
   children,
   footer,
+  dismissible = true,
 }) => {
   const sizeClasses = {
     sm: 'max-w-sm',
@@ -487,7 +490,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   React.useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && dismissible) onClose();
     };
     if (isOpen) {
       document.addEventListener('keydown', handleEscape);
@@ -497,7 +500,7 @@ export const Modal: React.FC<ModalProps> = ({
       document.removeEventListener('keydown', handleEscape);
       document.body.style.overflow = '';
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, dismissible]);
 
   return (
     <AnimatePresence>
@@ -508,7 +511,7 @@ export const Modal: React.FC<ModalProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onClose}
+            onClick={dismissible ? onClose : undefined}
           />
           <div className="modal-container">
             <motion.div
@@ -530,12 +533,14 @@ export const Modal: React.FC<ModalProps> = ({
                       <p className="text-sm text-surface-500 mt-1">{description}</p>
                     )}
                   </div>
-                  <IconButton
-                    icon={<X className="w-5 h-5" />}
-                    label="Close"
-                    onClick={onClose}
-                    size="sm"
-                  />
+                  {dismissible && (
+                    <IconButton
+                      icon={<X className="w-5 h-5" />}
+                      label="Close"
+                      onClick={onClose}
+                      size="sm"
+                    />
+                  )}
                 </div>
               )}
               <div className="modal-body">{children}</div>
@@ -844,6 +849,8 @@ interface ToggleProps {
   description?: string;
   disabled?: boolean;
   size?: 'sm' | 'md' | 'lg';
+  /** Name for screen readers when there is no label */
+  ariaLabel?: string;
 }
 
 export const Toggle: React.FC<ToggleProps> = ({
@@ -853,6 +860,7 @@ export const Toggle: React.FC<ToggleProps> = ({
   description,
   disabled,
   size = 'md',
+  ariaLabel,
 }) => {
   const sizes = {
     sm: { track: 'w-8 h-4', thumb: 'w-3 h-3', translate: 'translate-x-4' },
@@ -876,6 +884,7 @@ export const Toggle: React.FC<ToggleProps> = ({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={ariaLabel}
         disabled={disabled}
         onClick={handleClick}
         className={clsx(

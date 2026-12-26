@@ -24,6 +24,8 @@ import {
   Zap,
   Cpu,
   BarChart3,
+  KeyRound,
+  Coins,
 } from 'lucide-react';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { Badge, Tooltip, Avatar } from '../ui';
@@ -73,7 +75,14 @@ const navigationGroups = [
       { path: '/docs/api', icon: BookOpen, label: 'API Docs', description: 'Local API endpoint reference' },
     ],
   },
-  // Enterprise section removed - no backend implementation (Team, Audit, Security)
+  {
+    id: 'access',
+    label: 'Access & Usage',
+    items: [
+      { path: '/keys', icon: KeyRound, label: 'API Keys', description: 'Keys and limits for people and apps' },
+      { path: '/usage', icon: Coins, label: 'Usage', description: 'Requests and tokens per day' },
+    ],
+  },
 ];
 
 const bottomNavItems = [

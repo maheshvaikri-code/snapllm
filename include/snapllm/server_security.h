@@ -21,6 +21,12 @@ constexpr std::size_t kMaximumApiKeyBytes = 4096;
 std::string generate_api_key();
 
 /**
+ * Atomically replace a file, readable by the owner only. Creates its folder.
+ * Returns false when the content could not be stored completely.
+ */
+bool write_private_file(const std::filesystem::path& path, std::string_view content);
+
+/**
  * Atomically replace the API key file, readable by the owner only.
  * Returns false when the key could not be stored completely.
  */

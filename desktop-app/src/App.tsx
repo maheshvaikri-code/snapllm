@@ -21,6 +21,8 @@ import Contexts from './pages/Contexts';
 import Playground from './pages/Playground';
 import BatchProcessing from './pages/BatchProcessing';
 import Metrics from './pages/Metrics';
+import ApiKeys from './pages/ApiKeys';
+import Usage from './pages/Usage';
 import SettingsPage from './pages/Settings';
 import AboutPage from './pages/About';
 import Help from './pages/Help';
@@ -61,6 +63,10 @@ function App() {
               <Route path="/playground" element={<Playground />} />
               <Route path="/batch" element={<BatchProcessing />} />
               <Route path="/metrics" element={<Metrics />} />
+
+              {/* Access */}
+              <Route path="/keys" element={<ApiKeys />} />
+              <Route path="/usage" element={<Usage />} />
 
               {/* Settings & Help */}
               <Route path="/settings" element={<SettingsPage />} />

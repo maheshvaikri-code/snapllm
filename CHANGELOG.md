@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add named API keys, so each person or app can have its own key. A key can be
+  limited to some models, to requests per minute, and to tokens per day and month.
+  Named keys can use models but cannot change settings, load models or read
+  ingested contexts. Create them on the new API Keys page or with `/api/v1/keys`.
+- Add a Usage page: requests, input and output tokens per day, key and model, with
+  a CSV download. Also at `/api/v1/usage`. Usage is kept after a restart, for 400
+  days, as daily totals; prompts and replies are not stored.
 - `/v1/messages` uses the model's own chat format, like `/v1/chat/completions`.
   Before, replies could repeat the question or contain "Human:" and "Assistant:".
   It also keeps the chat loaded between messages, follows the Conversation Size

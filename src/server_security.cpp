@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <fstream>
 #include <limits>
 #include <random>
@@ -382,14 +383,17 @@ std::string generate_api_key() {
 }
 
 bool write_api_key_file(const std::filesystem::path& path, std::string_view api_key) {
-    if (path.empty() || !meets_api_key_policy(api_key)) return false;
+    return meets_api_key_policy(api_key) && write_private_file(path, std::string(api_key) + "\n");
+}
+
+bool write_private_file(const std::filesystem::path& path, std::string_view contents) {
+    if (path.empty()) return false;
     std::error_code error;
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), error);
     }
     std::filesystem::path temporary = path;
     temporary += ".tmp." + std::to_string(std::random_device{}());
-    const std::string contents = std::string(api_key) + "\n";
 #ifdef _WIN32
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     output << contents;
@@ -400,8 +404,12 @@ bool write_api_key_file(const std::filesystem::path& path, std::string_view api_
     const int file = ::open(
         temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (file < 0) return false;
-    bool written = ::write(file, contents.data(), contents.size()) ==
-                   static_cast<ssize_t>(contents.size());
+    bool written = true;
+    while (written && !contents.empty()) {
+        const ssize_t count = ::write(file, contents.data(), contents.size());
+        if (count > 0) contents.remove_prefix(static_cast<std::size_t>(count));
+        else written = count < 0 && errno == EINTR;
+    }
     written = ::fsync(file) == 0 && written;
     written = ::close(file) == 0 && written;
 #endif

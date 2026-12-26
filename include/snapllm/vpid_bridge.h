@@ -167,6 +167,7 @@ struct BatchPromptItem {
  */
 struct BatchResult {
     std::string generated_text;
+    size_t prompt_tokens = 0;
     size_t tokens_generated = 0;
     double latency_ms = 0.0;
     bool success = true;
@@ -346,6 +347,7 @@ public:
      * @param model_name Model to use for generation
      * @param prompt Input prompt text
      * @param max_tokens Maximum tokens to generate
+     * @param prompt_tokens Receives the length of the prompt with its chat template
      * @return Generated text string
      */
     std::string generate_text(
@@ -356,7 +358,8 @@ public:
         float temperature = 0.8f,
         float top_p = 0.95f,
         int top_k = 40,
-        float repeat_penalty = 1.1f
+        float repeat_penalty = 1.1f,
+        size_t* prompt_tokens = nullptr
     );
 
     /**

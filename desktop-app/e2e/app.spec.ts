@@ -18,6 +18,8 @@ const routes = [
   ['/playground', 'API Playground'],
   ['/batch', 'Batch Processing'],
   ['/metrics', 'Metrics'],
+  ['/keys', 'API Keys'],
+  ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
   ['/about', 'About'],
   ['/help', 'Help'],
@@ -66,6 +68,8 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['API Playground', '/playground'],
     ['Batch Processing', '/batch'],
     ['Metrics', '/metrics'],
+    ['API Keys', '/keys'],
+    ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
     ['Server Settings', '/settings'],
     ['About', '/about'],
@@ -339,4 +343,99 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
   await expect(page.getByText('The answer was cut off at Max Tokens.')).toBeVisible();
   await page.getByRole('button', { name: 'Send Query' }).click();
   await expect(page.getByText("Load the model 'demo' to use this context")).toBeVisible();
+});
+
+test('API keys page creates a key, shows it once and validates limits', async ({ page }) => {
+  const none = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0 };
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const keys: Array<Record<string, unknown>> = [];
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/models/', (route) => reply(route, {
+    status: 'success', count: 1, current_model: 'demo',
+    models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
+  }));
+  let sent: Record<string, unknown> = {};
+  await page.route('**/api/v1/keys', (route) => {
+    if (route.request().method() === 'GET') {
+      return reply(route, { keys, key_required: false, server_date: '2026-01-30' });
+    }
+    sent = route.request().postDataJSON();
+    const key = {
+      ...sent, id: 'key_1', hint: 'cdef', created_at: 1, enabled: true, last_used_at: null,
+      today: { ...none, total_tokens: 900 }, this_month: none,
+    };
+    keys.push(key);
+    return reply(route, { api_key: 'snapllm_secret_cdef', key }, 201);
+  });
+  await page.route('**/api/v1/keys/key_1', (route) => {
+    if (route.request().method() === 'DELETE') keys.length = 0;
+    else Object.assign(keys[0], route.request().postDataJSON());
+    return reply(route, { status: 'success', key: keys[0] });
+  });
+
+  await page.goto('/keys');
+  await expect(page.getByText('Limits are voluntary on this server')).toBeVisible();
+  await page.getByRole('button', { name: 'New key' }).click();
+  const create = page.getByRole('button', { name: 'Create key' });
+  await expect(create).toBeDisabled();
+  await page.getByLabel('Name', { exact: true }).fill('Chatbot');
+  await page.getByLabel('Only these').check();
+  await expect(create).toBeDisabled();
+  await page.getByLabel('demo', { exact: true }).check();
+  await page.getByLabel('Tokens per day').fill('1.5');
+  await expect(page.getByText(/Enter a whole number/)).toBeVisible();
+  await expect(create).toBeDisabled();
+  await page.getByLabel('Tokens per day').fill('1000');
+  await create.click();
+
+  await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
+  expect(sent).toEqual({
+    name: 'Chatbot', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
+  });
+  await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
+  await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'I have copied the key' }).click();
+  await expect(page.getByText('snapllm_secret_cdef')).toHaveCount(0);
+  await expect(page.getByText('900 of 1,000')).toBeVisible();
+
+  await page.getByRole('switch', { name: 'Chatbot is on' }).click();
+  await expect(page.getByText('Off', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete Chatbot' }).click();
+  await page.getByRole('button', { name: 'Delete key' }).click();
+  await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
+test('usage page filters by key and downloads a CSV file', async ({ page }) => {
+  const row = (date: string, key: string, model: string, input: number, output: number) => ({
+    date, key_id: key, key_name: key === 'admin' ? 'Admin' : 'Chatbot', model, requests: 2,
+    input_tokens: input, cached_tokens: input / 2, output_tokens: output, total_tokens: input + output, latency_ms: 5,
+  });
+  let csvUrl = '';
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/api/v1/usage?**', (route) => {
+    if (route.request().url().includes('format=csv')) {
+      csvUrl = route.request().url();
+      return route.fulfill({ contentType: 'text/csv', body: 'date\n' });
+    }
+    return route.fulfill({ json: {
+      from: '2026-01-01', to: '2026-01-30', server_date: '2026-01-30',
+      rows: [row('2026-01-29', 'admin', 'large', 1000, 500), row('2026-01-30', 'key_1', 'small', 200, 34)],
+    } });
+  });
+
+  await page.goto('/usage');
+  const total = page.getByText('Total tokens').locator('..');
+  await expect(total).toContainText('1,734');
+  await expect(page.locator('.usage-chart svg path[d^="M"]').first()).toBeVisible();
+  await page.getByLabel('API key').selectOption({ label: 'Chatbot' });
+  await expect(total).toContainText('234');
+  await expect(page.getByText('large')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show table' }).click();
+  await expect(page.getByRole('columnheader', { name: 'Day' })).toBeVisible();
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download CSV' }).click();
+  expect((await download).suggestedFilename()).toBe('snapllm-usage-2026-01-01-to-2026-01-30.csv');
+  expect(csvUrl).toContain('key_id=key_1');
 });

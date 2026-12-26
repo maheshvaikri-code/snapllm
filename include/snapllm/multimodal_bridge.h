@@ -60,6 +60,7 @@ struct MultimodalResult {
     std::string error_message;
     double encoding_time_ms = 0;
     double generation_time_ms = 0;
+    int prompt_tokens = 0;      ///< Text and image tokens of the request
     int tokens_generated = 0;
     float tokens_per_second = 0;
 };

@@ -365,6 +365,8 @@ MultimodalResult MultimodalBridge::generate(
     // Clear KV cache
     llama_memory_clear(llama_get_memory(impl_->ctx), true);
 
+    result.prompt_tokens = static_cast<int>(mtmd_helper_get_n_tokens(chunks));
+
     // Evaluate all chunks using mtmd helper (handles batching + M-RoPE)
     llama_pos n_past = 0;
     llama_pos new_n_past = 0;

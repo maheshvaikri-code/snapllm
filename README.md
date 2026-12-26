@@ -338,6 +338,10 @@ use an exact Origin allowlist; add trusted origins with repeatable
 origins are not accepted. Model and workspace paths are canonicalized and must
 remain inside their configured roots.
 
+The key above is the admin key. Give people and apps their own keys on the
+**API Keys** page, with optional limits. See
+[Named API Keys and Usage](DEVELOPER_GUIDE.md#named-api-keys-and-usage).
+
 ### Endpoints Overview
 
 #### Health & Status
@@ -358,6 +362,14 @@ remain inside their configured roots.
 | POST | `/api/v1/models/unload` | Unload a model |
 | DELETE | `/api/v1/models/{id}` | Delete a model |
 | POST | `/api/v1/models/scan` | Scan folder for models |
+
+#### API Keys & Usage
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/keys` | List or create named API keys |
+| POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
+| GET | `/api/v1/usage` | Requests and tokens per day, key and model (JSON or CSV) |
 
 #### Text Generation
 
