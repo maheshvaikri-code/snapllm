@@ -106,6 +106,7 @@ struct ServerConfig {
     std::string ui_dir = "";                 ///< Web UI static files directory (auto-detected)
     CachePrecision cache_precision = CachePrecision::FP8; ///< KV cache storage precision
     int chat_context_size = 8192;            ///< Tokens a conversation may use
+    bool cloud_providers = false;            ///< Chats may go to providers on the internet
     int parallel_chats = 4;                  ///< Chats with a model that are answered at the same time
     int chat_memory = 1;                     ///< Conversations of full size that fit into memory
     bool context_compaction = true;          ///< Summarise older messages of long chats
@@ -261,12 +262,15 @@ private:
     ModelChoice resolve_model(const std::string& name, const std::vector<std::string>& loaded,
                               const Caller& caller);
     /// The loaded text models, followed by those on other servers.
-    std::vector<std::string> text_models() const;
+    std::vector<std::string> text_models(bool with_cloud = true) const;
+    /// Whether a request may use providers on the internet, if they are switched on.
+    static bool may_use_cloud(const Caller& caller, const httplib::Request& req);
     /// The text models that a request may use. Sends an error and returns an empty
     /// choice if there is none. Models on other servers are only used if the
     /// request names them or a route with them.
     ModelChoice pick_text_models(const RouteRequest& request, const Caller& caller,
-                                 httplib::Response& res, bool local_only = false);
+                                 httplib::Response& res, bool local_only = false,
+                                 bool with_cloud = false);
     /// Chats in progress by server name; those on this computer under "".
     std::map<std::string, size_t> chats_in_progress();
     /// The models of a choice, best first at this moment.

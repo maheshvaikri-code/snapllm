@@ -28,6 +28,7 @@ Complete API reference and integration guide for developers.
 - [Authentication](#authentication)
 - [Model Routes](#model-routes)
 - [Other Servers](#other-servers)
+- [Cloud Providers](#cloud-providers)
 - [Backup and Restore](#backup-and-restore)
 - [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
@@ -177,6 +178,8 @@ once, because the server stores only a hash of it.
 | `allowed_models` | Model names; an empty list allows all models |
 | `requests_per_minute` | 0 means no limit |
 | `tokens_per_day`, `tokens_per_month` | Input plus output tokens; 0 means no limit |
+| `allow_cloud` | `true` lets the key use [cloud providers](#cloud-providers); `false` if left out |
+| `cost_per_month` | Budget for cloud models in US dollars; 0 means no limit |
 | `enabled` | `false` pauses the key (only when changing a key) |
 
 `POST /api/v1/keys/{id}` changes only the settings it is given, and
@@ -207,7 +210,8 @@ curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
 
 `cached_tokens` is the part of `input_tokens` that was still loaded from an earlier
 message. Images count as requests without tokens. Summaries made by context
-compaction are not counted. Keys and usage are kept in `keys.json` and `usage.json`
+compaction are not counted. `cost` is in US dollars and only counts
+[cloud providers](#cloud-providers). Keys and usage are kept in `keys.json` and `usage.json`
 next to the server's config file. Usage is saved within about three seconds, for 400
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
@@ -338,7 +342,8 @@ key; a new address needs the key again. Use `previous_name` to rename it.
 such as Tailscale. Chats and keys are not encrypted on `http://`, so use it only in a
 network you trust. Servers on the internet need `https://`. The Docker images support
 it; other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`. In Docker, a server on
-the same computer is at `http://host.docker.internal:<port>`, not `localhost`.
+the same computer is at `http://host.docker.internal:<port>`, not `localhost`. Public
+internet addresses must be connected as [cloud providers](#cloud-providers).
 
 **Stored keys:** the servers are stored in `servers.json` next to the config file. Their
 API keys are encrypted with the key in `encryption_key` in the same folder, which SnapLLM
@@ -355,6 +360,57 @@ export SNAPLLM_ENCRYPTION_KEY_FILE=/safe/place/snapllm_key
 Set it before you connect servers. With another or a lost encryption key, enter the API
 keys of the servers again. Files of earlier builds with readable keys are encrypted at the
 first start.
+
+## Cloud Providers
+
+SnapLLM can also use paid models of providers with an OpenAI-compatible API, such as
+OpenAI, OpenRouter, Mistral, Groq, Together or Anthropic. **This is off by default, and no
+provider is contacted until you allow it.** Three things are needed:
+
+1. Switch on **Allow Cloud Providers** in Settings (`cloud_providers` in
+   `POST /api/v1/config`).
+2. Connect the provider on the **Servers** page, and choose its models and their prices.
+3. Allow cloud providers for each named API key that may use them (`allow_cloud`). The
+   admin key may always use them.
+
+```bash
+curl -X POST http://localhost:6930/api/v1/servers \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "openrouter", "url": "https://openrouter.ai/api/v1", "cloud": true,
+       "api_key": "key-of-your-account", "monthly_budget": 20,
+       "cloud_models": [{"name": "maker/model", "input_price": 0.3,
+                         "cached_price": 0.03, "output_price": 1.2}]}'
+```
+
+The model is then called `openrouter/maker/model`, in chats and in routes. A route can
+have a local model first and a cloud model as reserve.
+
+- **Prices** are in US dollars per million tokens. Copy them from the provider's price
+  list. Without `cached_price`, cached input costs as much as other input. OpenRouter
+  reports its prices, so the Servers page fills them in; they are not updated later.
+- **Only chosen models** can be used. `offered_models` in `GET /api/v1/servers` lists what
+  the provider has.
+- **Budgets** are per calendar month, for a provider (`monthly_budget`) and for an API key
+  (`cost_per_month`). Before a chat starts, its highest likely cost is set aside. If that
+  does not fit, the answer is 429, or the next model of the route is used. A lower
+  `max_tokens` sets less aside.
+- **Costs are calculated** from your prices and the reported tokens, and estimated if the
+  provider reports none. The provider's bill decides, so also set a limit in your account
+  there.
+- **Renaming a provider** starts its monthly count again, because usage is kept by name.
+- **What is sent:** the messages, the model name, the token limit, `temperature` and
+  `top_p`. Names of API keys and of your computers are not sent.
+- **https is needed.** The Docker images support it; other builds need OpenSSL 3 and
+  `-DSNAPLLM_HTTPS=ON`.
+
+### Chats That Must Not Leave the Network
+
+A named API key without `allow_cloud` cannot reach a provider, whatever model or route it
+names; a route then uses only its other models. With any key, the header
+`X-SnapLLM-Local-Only: 1` does the same for one request. SnapLLM passes it on to other
+SnapLLM servers. A server of another kind in your network could itself forward chats to
+the internet, and SnapLLM cannot detect that.
 
 ## Backup and Restore
 

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -42,6 +43,8 @@ struct ChatOptions {
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent
     std::string via;               ///< SnapLLM servers that already passed this request on
+    bool allow_cloud = false;      ///< The chat may leave this network
+    double cost_per_month = 0.0;   ///< Budget of the API key in US dollars, 0 for no limit
 };
 
 struct ChatStats {
@@ -55,6 +58,8 @@ struct ChatStats {
     std::string error;             ///< Empty on success
     int error_status = 400;        ///< HTTP status for the error
     bool may_retry = false;        ///< The error may be gone a moment later
+    double cost = 0.0;             ///< US dollars, for cloud models
+    std::shared_ptr<void> reserved_budget;  ///< Hold it until the cost is recorded
 };
 
 /// A conversation that is kept loaded for the next message.

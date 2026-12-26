@@ -71,6 +71,7 @@ export type SettingsFormState = {
   parallel_chats: string;
   chat_memory: string;
   context_compaction: boolean;
+  cloud_providers: boolean;
   compaction_percent: string;
 };
 
@@ -128,6 +129,7 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     parallel_chats: String(config.parallel_chats ?? 4),
     chat_memory: String(config.chat_memory ?? 1),
     context_compaction: config.context_compaction ?? true,
+    cloud_providers: config.cloud_providers ?? false,
     compaction_percent: String(config.compaction_percent ?? 75),
   };
 };
@@ -256,6 +258,7 @@ export const buildConfigUpdatePayload = (
       parallel_chats: Number(formState.parallel_chats),
       chat_memory: Number(formState.chat_memory),
       context_compaction: formState.context_compaction,
+      cloud_providers: formState.cloud_providers,
       compaction_percent: Number(formState.compaction_percent),
     },
   };
@@ -881,6 +884,12 @@ export default function SettingsPage() {
             </div>
             <div className="border-t border-surface-200 dark:border-surface-700 pt-4 space-y-4">
               <Toggle
+                checked={formState?.cloud_providers ?? false}
+                onChange={(value) => updateField('cloud_providers', value)}
+                label="Allow Cloud Providers"
+                description="When off, SnapLLM sends no chat to a provider on the internet, whatever routes and API keys say. Connect providers on the Servers page."
+              />
+              <Toggle
                 checked={formState?.context_compaction ?? true}
                 onChange={(value) => updateField('context_compaction', value)}
                 label="Context Compaction"
@@ -1035,7 +1044,6 @@ export default function SettingsPage() {
                 <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Build Highlights</h2>
                 <p className="text-sm text-surface-500">What this local build is optimized for.</p>
               </div>
-              <Badge variant="default">Local-only</Badge>
             </div>
             <div className="grid grid-cols-1 gap-3">
               <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800 flex items-center gap-3">

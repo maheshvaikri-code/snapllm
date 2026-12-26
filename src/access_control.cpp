@@ -74,7 +74,9 @@ json to_json(const ApiKey& key) {
         {"allowed_models", key.limits.allowed_models},
         {"requests_per_minute", key.limits.requests_per_minute},
         {"tokens_per_day", key.limits.tokens_per_day},
-        {"tokens_per_month", key.limits.tokens_per_month}
+        {"tokens_per_month", key.limits.tokens_per_month},
+        {"allow_cloud", key.limits.allow_cloud},
+        {"cost_per_month", key.limits.cost_per_month}
     };
 }
 
@@ -91,6 +93,8 @@ ApiKey key_from_json(const json& item) {
     key.limits.requests_per_minute = item.at("requests_per_minute").get<uint64_t>();
     key.limits.tokens_per_day = item.at("tokens_per_day").get<uint64_t>();
     key.limits.tokens_per_month = item.at("tokens_per_month").get<uint64_t>();
+    key.limits.allow_cloud = item.value("allow_cloud", false);
+    key.limits.cost_per_month = item.value("cost_per_month", 0.0);
     return key;
 }
 
@@ -284,6 +288,7 @@ UsageAmount& UsageAmount::operator+=(const UsageAmount& other) {
     cached_tokens += other.cached_tokens;
     output_tokens += other.output_tokens;
     latency_ms += other.latency_ms;
+    cost += other.cost;
     return *this;
 }
 
@@ -315,6 +320,7 @@ UsageStore::Content UsageStore::parse(std::istream& input) {
         amount.cached_tokens = item.at("cached_tokens").get<uint64_t>();
         amount.output_tokens = item.at("output_tokens").get<uint64_t>();
         amount.latency_ms = item.at("latency_ms").get<double>();
+        amount.cost = item.value("cost", 0.0);
         result.days[item.at("date").get<std::string>()]
                    [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>()}] += amount;
     }
@@ -394,6 +400,45 @@ std::optional<UsageStore::Refusal> UsageStore::admit(
     return std::nullopt;
 }
 
+std::shared_ptr<void> UsageStore::reserve(const std::string& key_id, double key_limit,
+                                          const std::string& server, double server_limit, double cost,
+                                          std::string& error) {
+    const std::string month = date().substr(0, 8) + "01";
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (key_limit > 0.0 && total_locked(month, key_id).cost + reserved_by_key_[key_id] + cost > key_limit) {
+        error = "The budget of this API key for this month does not cover another chat with a cloud model";
+        return nullptr;
+    }
+    if (server_limit > 0.0 && server_cost_locked(month, server) + reserved_by_server_[server] + cost > server_limit) {
+        error = "The budget of '" + server + "' for this month does not cover this chat";
+        return nullptr;
+    }
+    reserved_by_key_[key_id] += cost;
+    reserved_by_server_[server] += cost;
+    return std::shared_ptr<void>(static_cast<void*>(this), [this, key_id, server, cost](void*) {
+        std::lock_guard<std::mutex> release_lock(mutex_);
+        reserved_by_key_[key_id] = std::max(0.0, reserved_by_key_[key_id] - cost);
+        reserved_by_server_[server] = std::max(0.0, reserved_by_server_[server] - cost);
+    });
+}
+
+double UsageStore::server_cost(const std::string& server) const {
+    const std::string month = date().substr(0, 8) + "01";
+    std::lock_guard<std::mutex> lock(mutex_);
+    return server_cost_locked(month, server);
+}
+
+double UsageStore::server_cost_locked(const std::string& from, const std::string& server) const {
+    const std::string prefix = server + "/";
+    double cost = 0.0;
+    for (auto day = days_.lower_bound(from); day != days_.end(); ++day) {
+        for (const auto& [who, amount] : day->second) {
+            if (who.second.compare(0, prefix.size(), prefix) == 0) cost += amount.cost;
+        }
+    }
+    return cost;
+}
+
 std::vector<UsageRow> UsageStore::rows(const std::string& from, const std::string& to,
                                        const std::string& key_id) const {
     std::vector<UsageRow> result;
@@ -467,6 +512,7 @@ bool UsageStore::flush() {
                     {"cached_tokens", amount.cached_tokens}, {"output_tokens", amount.output_tokens},
                     {"latency_ms", amount.latency_ms}
                 });
+                if (amount.cost > 0.0) rows.back()["cost"] = amount.cost;
             }
         }
         content = {{"version", kFileVersion}, {"rows", std::move(rows)}, {"last_used", last_used_}};
@@ -496,14 +542,14 @@ void UsageStore::write_loop() {
 
 std::string usage_csv(const std::vector<UsageRow>& rows,
                       const std::function<std::string(const std::string&)>& key_name) {
-    std::string text = "date,key,key_id,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens\r\n";
+    std::string text = "date,key,key_id,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd\r\n";
     for (const auto& row : rows) {
         text += row.date + "," + csv_field(key_name(row.key_id)) + "," + csv_field(row.key_id) + "," +
                 csv_field(row.model) + "," + std::to_string(row.amount.requests) + "," +
                 std::to_string(row.amount.input_tokens) + "," +
                 std::to_string(row.amount.cached_tokens) + "," +
                 std::to_string(row.amount.output_tokens) + "," +
-                std::to_string(row.amount.tokens()) + "\r\n";
+                std::to_string(row.amount.tokens()) + "," + std::to_string(row.amount.cost) + "\r\n";
     }
     return text;
 }

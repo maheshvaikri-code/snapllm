@@ -26,11 +26,11 @@ AddressKind ipv4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
 }
 
 /// Fails if the address may be used.
-std::string refused(const std::string& text) {
+std::string refused(const std::string& text, bool internet = true) {
     std::string error;
     const auto url = parse_server_url(text, error);
     if (!url) return "not an address";
-    return resolve_allowed(*url, error) ? "" : error;
+    return resolve_allowed(*url, internet, error) ? "" : error;
 }
 }  // namespace
 
@@ -85,5 +85,8 @@ int main() {
 #endif
 
     if (failures == 0) std::cout << "All remote address tests passed" << std::endl;
+    check(refused("https://8.8.8.8", true).empty(), "a provider");
+    check(refused("https://8.8.8.8", false).find("cloud provider") != std::string::npos, "the internet needs permission");
+    check(refused("http://10.0.0.5", false).empty(), "private networks do not");
     return failures == 0 ? 0 : 1;
 }

@@ -353,7 +353,7 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
 });
 
 test('API keys page creates a key, shows it once and validates limits', async ({ page }) => {
-  const none = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0 };
+  const none = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0, cost: 0 };
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   const keys: Array<Record<string, unknown>> = [];
@@ -394,17 +394,23 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await expect(page.getByText(/Enter a whole number/)).toBeVisible();
   await expect(create).toBeDisabled();
   await page.getByLabel('Tokens per day').fill('1000');
+  await page.getByRole('switch', { name: 'Allow cloud providers' }).click();
+  await page.getByLabel(/Cloud budget/).fill('7,5');
+  await expect(create).toBeDisabled();
+  await page.getByLabel(/Cloud budget/).fill('7.5');
   await create.click();
 
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
   expect(sent).toEqual({
     name: 'Chatbot', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
+    allow_cloud: true, cost_per_month: 7.5,
   });
   await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
   await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'I have copied the key' }).click();
   await expect(page.getByText('snapllm_secret_cdef')).toHaveCount(0);
   await expect(page.getByText('900 of 1,000')).toBeVisible();
+  await expect(page.getByText('$0 of $7.50')).toBeVisible();
 
   await page.getByRole('switch', { name: 'Chatbot is on' }).click();
   await expect(page.getByText('Off', { exact: true })).toBeVisible();
@@ -487,7 +493,7 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
 test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   const row = (date: string, key: string, model: string, input: number, output: number) => ({
     date, key_id: key, key_name: key === 'admin' ? 'Admin' : 'Chatbot', model, requests: 2,
-    input_tokens: input, cached_tokens: input / 2, output_tokens: output, total_tokens: input + output, latency_ms: 5,
+    input_tokens: input, cached_tokens: input / 2, output_tokens: output, total_tokens: input + output, latency_ms: 5, cost: input / 1000,
   });
   let csvUrl = '';
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
@@ -505,6 +511,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   await page.goto('/usage');
   const total = page.getByText('Total tokens').locator('..');
   await expect(total).toContainText('1,734');
+  await expect(page.getByText('$1.20 for cloud models')).toBeVisible();
   await expect(page.locator('.usage-chart svg path[d^="M"]').first()).toBeVisible();
   await page.getByLabel('API key').selectOption({ label: 'Chatbot' });
   await expect(total).toContainText('234');
@@ -630,5 +637,59 @@ test('settings create and restore a backup', async ({ page }) => {
   await expect(page.getByText(/Server restarted/)).toBeVisible();
   expect(restored).toEqual({
     backup: '{"format":"snapllm-backup","data":"abc"}', passphrase: 'several random words', parts: ['settings', 'keys'],
+  });
+});
+
+test('servers page connects a cloud provider with prices and a budget', async ({ page }) => {
+  const reply = (route: Route, body: unknown) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  let servers: Array<Record<string, unknown>> = [];
+  let sent: Record<string, unknown> = {};
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/config', (route) => reply(route, { status: 'success', cloud_providers: false }));
+  await page.route('**/api/v1/servers', (route) => {
+    if (route.request().method() === 'GET') return reply(route, { status: 'success', servers, https_supported: true });
+    sent = route.request().postDataJSON();
+    const chosen = sent.cloud_models as Array<{ name: string }>;
+    servers = [{
+      ...sent, has_api_key: true, state: 'online', error: null, latency_ms: 80, active_chats: 0,
+      models: chosen.map((model) => model.name), paused_seconds: 0, pause_reason: null, spent_this_month: 1.25,
+      offered_models: [
+        { name: 'org/big', input_price: 3, cached_price: 0.3, output_price: 15 },
+        { name: 'org/unknown', input_price: 0, cached_price: 0, output_price: 0 },
+      ],
+    }];
+    return reply(route, { status: 'success', server: servers[0] });
+  });
+
+  await page.goto('/servers');
+  await expect(page.getByText(/They are switched off/)).toBeVisible();
+  await page.getByRole('button', { name: 'OpenRouter' }).click();
+  await expect(page.getByLabel('Address')).toHaveValue('https://openrouter.ai/api');
+  await page.getByLabel('API key').fill('secret');
+  await page.getByLabel(/Budget per month/).fill('20');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+
+  const name = page.getByLabel('Name of a model');  // The form stays open to choose models
+  await name.fill('org/big');
+  await name.press('Enter');
+  await expect(page.getByTestId('model-org/big').getByLabel('Output')).toHaveValue('15');
+  await name.fill('org/unknown');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();  // Without prices, costs and budgets would be wrong
+  const unknown = page.getByTestId('model-org/unknown');
+  await unknown.getByLabel('Input', { exact: true }).fill('0.5');
+  await unknown.getByLabel('Output').fill('2');
+  await save.click();
+  const card = page.getByTestId('server-openrouter');
+  await expect(card.getByText('$1.25 this month of $20')).toBeVisible();
+  await expect(card.getByText('org/unknown')).toBeVisible();
+  expect(sent).toEqual({
+    name: 'openrouter', url: 'https://openrouter.ai/api', enabled: true, parallel: 8, previous_name: 'openrouter',
+    cloud: true, monthly_budget: 20, cloud_models: [
+      { name: 'org/big', input_price: 3, cached_price: 0.3, output_price: 15 },
+      { name: 'org/unknown', input_price: 0.5, cached_price: 0.5, output_price: 2 },
+    ],
   });
 });

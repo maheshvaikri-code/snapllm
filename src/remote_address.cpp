@@ -150,7 +150,7 @@ AddressKind classify_address(const std::array<uint8_t, 16>& bytes) {
     return AddressKind::Forbidden;
 }
 
-std::optional<std::string> resolve_allowed(const ServerUrl& url, std::string& error) {
+std::optional<std::string> resolve_allowed(const ServerUrl& url, bool internet, std::string& error) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -171,6 +171,10 @@ std::optional<std::string> resolve_allowed(const ServerUrl& url, std::string& er
         const AddressKind kind = classify_address(address_bytes(item->ai_addr));
         if (kind == AddressKind::Forbidden) {
             error = "SnapLLM does not connect to this kind of address";
+            continue;
+        }
+        if (kind == AddressKind::Internet && !internet) {
+            error = "This address is on the internet. Connect it as a cloud provider.";
             continue;
         }
         if (kind == AddressKind::Internet && !url.https) {

@@ -17,6 +17,7 @@ const form: SettingsFormState = {
   cache_precision: 'fp4',
   chat_context_size: '16384',
   parallel_chats: '6',
+  cloud_providers: false,
   chat_memory: '2',
   context_compaction: false,
   compaction_percent: '60',

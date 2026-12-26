@@ -198,13 +198,38 @@ void check_usage(const fs::path& root) {
                "a damaged usage file is kept aside");
     }
 
+    {
+        const auto file = root / "budget.json";
+        std::string error;
+        {
+            UsageStore usage(file, clock);
+            UsageAmount spent = tokens(10, 10);
+            spent.cost = 4.0;
+            usage.record("a", "cloud/big", spent);
+            expect(usage.server_cost("cloud") == 4.0 && usage.server_cost("clou") == 0.0, "cost per provider");
+            auto first = usage.reserve("a", 10.0, "cloud", 0.0, 4.0, error);
+            expect(first && !usage.reserve("a", 10.0, "cloud", 0.0, 4.0, error) && !error.empty(),
+                   "running chats count against the budget of a key");
+            expect(!usage.reserve("b", 0.0, "cloud", 9.0, 2.0, error), "and against that of a provider");
+            expect(usage.reserve("b", 1.0, "other", 9.0, 1.0, error) != nullptr, "others have their own budget");
+            first.reset();
+            expect(usage.reserve("a", 10.0, "cloud", 10.0, 6.0, error) != nullptr, "free again afterwards");
+            expect(usage.reserve("a", 0.0, "cloud", 0.0, 1e6, error) != nullptr, "no limits");
+        }
+        now += 40 * 86400;
+        UsageStore usage(file, clock);
+        expect(usage.server_cost("cloud") == 0.0 && usage.reserve("a", 4.0, "cloud", 4.0, 4.0, error) != nullptr,
+               "a new month");
+        expect(usage.rows("2000-01-01", "2100-01-01", "a").at(0).amount.cost == 4.0, "the cost is stored");
+    }
+
     expect(UsageStore::is_date("2026-02-28") && !UsageStore::is_date("2026-2-28") &&
                !UsageStore::is_date("2026-13-01") && !UsageStore::is_date("2026-02-2x") &&
                !UsageStore::is_date(""),
            "dates are checked");
     const auto csv = usage_csv({{"2026-01-31", "a", "small", tokens(3, 4, 1)}},
                                [](const std::string&) { return "=SUM(1), \"x\""; });
-    expect(csv.find("2026-01-31,\"'=SUM(1), \"\"x\"\"\",a,small,1,3,1,4,7\r\n") != std::string::npos,
+    expect(csv.find("2026-01-31,\"'=SUM(1), \"\"x\"\"\",a,small,1,3,1,4,7,0.000000\r\n") != std::string::npos,
            "CSV text cannot run as a formula: " + csv);
 }
 

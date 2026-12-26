@@ -43,6 +43,18 @@ bool read_limit(const json& body, const char* field, uint64_t maximum, uint64_t&
     return true;
 }
 
+/// Reads an amount of money if the request has it. Null means 0.
+bool read_amount(const json& body, const char* field, double maximum, double& value, std::string& error) {
+    if (!body.contains(field)) return true;
+    const json& input = body[field];
+    if (!input.is_null() && (!input.is_number() || !(input.get<double>() >= 0.0) || input.get<double>() > maximum)) {
+        error = "'" + std::string(field) + "' must be an amount in US dollars";
+        return false;
+    }
+    value = input.is_null() ? 0.0 : input.get<double>();
+    return true;
+}
+
 /// Changes only the settings that the request has.
 bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKeyLimits& limits,
                        std::string& error) {
@@ -85,17 +97,27 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
         }
         limits.allowed_models = std::move(allowed);
     }
+    if (body.contains("allow_cloud")) {
+        if (!body["allow_cloud"].is_boolean()) {
+            error = "'allow_cloud' must be a boolean";
+            return false;
+        }
+        limits.allow_cloud = body["allow_cloud"].get<bool>();
+    }
     return read_limit(body, "requests_per_minute", kMaximumRequestsPerMinute,
                       limits.requests_per_minute, error) &&
            read_limit(body, "tokens_per_day", kMaximumTokens, limits.tokens_per_day, error) &&
-           read_limit(body, "tokens_per_month", kMaximumTokens, limits.tokens_per_month, error);
+           read_limit(body, "tokens_per_month", kMaximumTokens, limits.tokens_per_month, error) &&
+           read_amount(body, "cost_per_month", servers_file::kMaxBudget, limits.cost_per_month, error);
 }
 
 json limits_json(const ApiKeyLimits& limits) {
     return {{"allowed_models", limits.allowed_models},
             {"requests_per_minute", limits.requests_per_minute},
             {"tokens_per_day", limits.tokens_per_day},
-            {"tokens_per_month", limits.tokens_per_month}};
+            {"tokens_per_month", limits.tokens_per_month},
+            {"allow_cloud", limits.allow_cloud},
+            {"cost_per_month", limits.cost_per_month}};
 }
 
 json amount_json(const UsageAmount& amount) {
@@ -104,7 +126,8 @@ json amount_json(const UsageAmount& amount) {
             {"cached_tokens", amount.cached_tokens},
             {"output_tokens", amount.output_tokens},
             {"total_tokens", amount.tokens()},
-            {"latency_ms", amount.latency_ms}};
+            {"latency_ms", amount.latency_ms},
+            {"cost", amount.cost}};
 }
 
 json key_json(const ApiKey& key, const UsageStore& usage) {
@@ -121,14 +144,57 @@ json key_json(const ApiKey& key, const UsageStore& usage) {
     return result;
 }
 
+json models_json(const std::vector<CloudModel>& models) {
+    json list = json::array();
+    for (const auto& model : models) {
+        list.push_back({{"name", model.name}, {"input_price", model.input_price},
+                        {"cached_price", model.cached_price}, {"output_price", model.output_price}});
+    }
+    return list;
+}
+
+/// Reads the cloud settings of a server. Without a price for cached input it costs the same.
+bool read_cloud_settings(const json& body, RemoteServer& server, std::string& error) {
+    if (body.contains("cloud") && !body["cloud"].is_null()) {
+        if (!body["cloud"].is_boolean()) {
+            error = "'cloud' must be a boolean";
+            return false;
+        }
+        server.cloud = body["cloud"].get<bool>();
+    }
+    if (!server.cloud) return true;
+    if (!read_amount(body, "monthly_budget", servers_file::kMaxBudget, server.monthly_budget, error)) return false;
+    const json models = body.value("cloud_models", json::array());
+    if (!models.is_array()) {
+        error = "'cloud_models' must be a list";
+        return false;
+    }
+    for (const auto& item : models) {
+        CloudModel model;
+        if (!item.is_object() || !item.contains("name") || !item["name"].is_string() ||
+            !item.contains("input_price") || !item.contains("output_price")) {
+            error = "Each of 'cloud_models' needs 'name', 'input_price' and 'output_price'";
+            return false;
+        }
+        model.name = item["name"].get<std::string>();
+        if (!read_amount(item, "input_price", servers_file::kMaxPrice, model.input_price, error)) return false;
+        model.cached_price = model.input_price;
+        if (!read_amount(item, "cached_price", servers_file::kMaxPrice, model.cached_price, error) ||
+            !read_amount(item, "output_price", servers_file::kMaxPrice, model.output_price, error)) return false;
+        server.cloud_models.push_back(std::move(model));
+    }
+    return true;
+}
+
 /// Everything except the API key.
-json server_json(const RemoteServers::Entry& entry, const std::map<std::string, size_t>& chats) {
+json server_json(const RemoteServers::Entry& entry, const std::map<std::string, size_t>& chats,
+                 const UsageStore& usage) {
     using State = RemoteServerStatus::State;
     const auto& [server, status] = entry;
     const char* state = !server.enabled ? "off" : status.state == State::Online ? "online"
         : status.state == State::Offline ? "offline" : "checking";
     const auto active = chats.find(server.name);
-    return {{"name", server.name},
+    json result = {{"name", server.name},
             {"url", server.url},
             {"enabled", server.enabled},
             {"parallel", server.parallel},
@@ -140,7 +206,14 @@ json server_json(const RemoteServers::Entry& entry, const std::map<std::string, 
             {"error", status.error.empty() ? json(nullptr) : json(status.error)},
             {"models", status.models},
             {"latency_ms", status.latency_ms},
-            {"checked_at", status.checked_at > 0 ? json(status.checked_at) : json(nullptr)}};
+            {"checked_at", status.checked_at > 0 ? json(status.checked_at) : json(nullptr)},
+            {"cloud", server.cloud}};
+    if (!server.cloud) return result;
+    result["cloud_models"] = models_json(server.cloud_models);
+    result["offered_models"] = models_json(status.offered);
+    result["monthly_budget"] = server.monthly_budget;
+    result["spent_this_month"] = usage.server_cost(server.name);
+    return result;
 }
 
 }  // namespace
@@ -372,7 +445,7 @@ void SnapLLMServer::handle_route_delete(const httplib::Request&, httplib::Respon
 void SnapLLMServer::handle_servers_list(const httplib::Request&, httplib::Response& res) {
     json servers = json::array();
     const auto chats = chats_in_progress();
-    for (const auto& entry : remote_->list()) servers.push_back(server_json(entry, chats));
+    for (const auto& entry : remote_->list()) servers.push_back(server_json(entry, chats, *usage_));
     send_json(res, dump({{"status", "success"},
                          {"servers", servers},
                          {"https_supported", RemoteServers::https_supported()}}));
@@ -406,11 +479,18 @@ void SnapLLMServer::handle_server_save(const httplib::Request& req, httplib::Res
         }
         parallel = value.get<int>();
     }
-    const RemoteServer server{body["name"].get<std::string>(), body["url"].get<std::string>(), {},
-                              has("enabled") ? body["enabled"].get<bool>() : true, parallel, {}};
+    RemoteServer server;
+    server.name = body["name"].get<std::string>();
+    server.url = body["url"].get<std::string>();
+    server.enabled = has("enabled") ? body["enabled"].get<bool>() : true;
+    server.parallel = parallel;
     std::optional<std::string> api_key;
     if (has("api_key")) api_key = body["api_key"].get<std::string>();
     std::string error;
+    if (!read_cloud_settings(body, server, error)) {
+        send_error(res, error);
+        return;
+    }
     if (!remote_->save(server, api_key, has("previous_name") ? body["previous_name"].get<std::string>() : "",
                        error)) {
         send_error(res, error);
@@ -424,7 +504,7 @@ void SnapLLMServer::handle_server_check(const httplib::Request&, httplib::Respon
     if (remote_->check(name)) {
         for (const auto& entry : remote_->list()) {
             if (entry.server.name != name) continue;
-            send_json(res, dump({{"status", "success"}, {"server", server_json(entry, chats_in_progress())}}));
+            send_json(res, dump({{"status", "success"}, {"server", server_json(entry, chats_in_progress(), *usage_)}}));
             return;
         }
     }

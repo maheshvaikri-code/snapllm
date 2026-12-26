@@ -1,7 +1,7 @@
 import type { UsageAmount, UsageRow } from './api';
 
 export type UsageTotals = Pick<
-  UsageAmount, 'requests' | 'input_tokens' | 'cached_tokens' | 'output_tokens'
+  UsageAmount, 'requests' | 'input_tokens' | 'cached_tokens' | 'output_tokens' | 'cost'
 >;
 
 export interface UsageGroup extends UsageTotals {
@@ -10,7 +10,7 @@ export interface UsageGroup extends UsageTotals {
 }
 
 const emptyTotals = (): UsageTotals => ({
-  requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0,
+  requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, cost: 0,
 });
 
 const add = (total: UsageTotals, row: UsageTotals): void => {
@@ -18,6 +18,7 @@ const add = (total: UsageTotals, row: UsageTotals): void => {
   total.input_tokens += row.input_tokens;
   total.cached_tokens += row.cached_tokens;
   total.output_tokens += row.output_tokens;
+  total.cost += row.cost ?? 0;
 };
 
 export const tokensOf = (usage: UsageTotals): number => usage.input_tokens + usage.output_tokens;
@@ -65,6 +66,12 @@ export const compactNumber = (value: number): string =>
   value < 10_000
     ? value.toLocaleString('en-US')
     : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+
+/** $0 / <$0.01 / $1.25 / $1,250 */
+export const dollars = (value: number): string => {
+  if (value > 0 && value < 0.01) return '<$0.01';
+  return `$${value.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
+};
 
 export const shortDate = (date: string): string =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {

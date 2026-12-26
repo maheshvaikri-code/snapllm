@@ -1529,6 +1529,7 @@ export interface ConfigValues {
   cache_precision?: CachePrecision;
   chat_context_size?: number;
   parallel_chats?: number;
+  cloud_providers?: boolean;
   chat_memory?: number;
   context_compaction?: boolean;
   compaction_percent?: number;
@@ -1576,6 +1577,7 @@ export interface ConfigUpdateRequest {
     cache_precision?: CachePrecision;
     chat_context_size?: number;
     parallel_chats?: number;
+    cloud_providers?: boolean;
     chat_memory?: number;
     context_compaction?: boolean;
     compaction_percent?: number;
@@ -1621,6 +1623,8 @@ export interface UsageAmount {
   output_tokens: number;
   total_tokens: number;
   latency_ms: number;
+  /** US dollars, for models of cloud providers */
+  cost: number;
 }
 
 /** 0 and an empty list mean "no limit". */
@@ -1630,6 +1634,10 @@ export interface ApiKeySettings {
   requests_per_minute: number;
   tokens_per_day: number;
   tokens_per_month: number;
+  /** Chats may go to cloud providers */
+  allow_cloud: boolean;
+  /** US dollars */
+  cost_per_month: number;
 }
 
 export interface NamedApiKey extends ApiKeySettings {
@@ -1727,6 +1735,14 @@ export const deleteRoute = async (name: string): Promise<void> => {
 // Other Servers
 // ============================================================================
 
+/** Prices are US dollars per million tokens */
+export interface CloudModel {
+  name: string;
+  input_price: number;
+  cached_price: number;
+  output_price: number;
+}
+
 export interface RemoteServerSettings {
   name: string;
   url: string;
@@ -1735,6 +1751,11 @@ export interface RemoteServerSettings {
   parallel: number;
   /** Left out to keep the saved key; empty to remove it */
   api_key?: string;
+  /** On the internet: only `cloud_models` can be used */
+  cloud?: boolean;
+  cloud_models?: CloudModel[];
+  /** US dollars, 0 for no limit */
+  monthly_budget?: number;
 }
 
 export interface RemoteServer {
@@ -1753,6 +1774,12 @@ export interface RemoteServer {
   /** Routes prefer other servers for this long */
   paused_seconds: number;
   pause_reason: string | null;
+  cloud?: boolean;
+  cloud_models?: CloudModel[];
+  /** All models of the provider; prices are 0 if it does not report them */
+  offered_models?: CloudModel[];
+  monthly_budget?: number;
+  spent_this_month?: number;
 }
 
 export const listServers = async (): Promise<{ servers: RemoteServer[]; https_supported: boolean }> =>

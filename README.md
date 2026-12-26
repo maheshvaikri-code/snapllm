@@ -387,6 +387,10 @@ usage counts; see [Other Servers](DEVELOPER_GUIDE.md#other-servers).
 | POST | `/api/v1/servers/{name}/check` | Ask a server for its models now |
 | DELETE | `/api/v1/servers/{name}` | Delete a server |
 
+Paid models of OpenAI, OpenRouter, Mistral, Groq and others can be used the same way, with
+prices and monthly budgets. They are off by default, and each API key needs permission; see
+[Cloud Providers](DEVELOPER_GUIDE.md#cloud-providers).
+
 #### API Keys & Usage
 
 | Method | Endpoint | Description |

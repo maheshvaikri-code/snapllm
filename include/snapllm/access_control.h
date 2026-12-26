@@ -17,6 +17,7 @@
 #include <functional>
 #include <istream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -34,6 +35,8 @@ struct ApiKeyLimits {
     uint64_t requests_per_minute = 0;
     uint64_t tokens_per_day = 0;       ///< Input and output, by server date
     uint64_t tokens_per_month = 0;     ///< Input and output, by calendar month
+    bool allow_cloud = false;          ///< Chats may leave this network
+    double cost_per_month = 0.0;       ///< US dollars for cloud models
 };
 
 struct ApiKey {
@@ -98,6 +101,7 @@ struct UsageAmount {
     uint64_t cached_tokens = 0;        ///< Part of the input that was still loaded
     uint64_t output_tokens = 0;
     double latency_ms = 0.0;           ///< Sum over the requests
+    double cost = 0.0;                 ///< US dollars for cloud models
 
     uint64_t tokens() const { return input_tokens + output_tokens; }
     UsageAmount& operator+=(const UsageAmount& other);
@@ -131,6 +135,15 @@ public:
     /// request may still exceed a token limit, because its length is not known.
     std::optional<Refusal> admit(const std::string& key_id, const ApiKeyLimits& limits);
 
+    /// Sets money aside for a chat with a cloud model, so that chats at the same time
+    /// cannot exceed a budget together. It is free again when the result is destroyed,
+    /// which must be after `record`. Limits of 0 mean "no limit". On refusal returns
+    /// nothing and explains why.
+    std::shared_ptr<void> reserve(const std::string& key_id, double key_limit, const std::string& server,
+                                  double server_limit, double cost, std::string& error);
+    /// This month's cost of the models called "<server>/...".
+    double server_cost(const std::string& server) const;
+
     /// Rows from `from` to `to` inclusive, oldest first. An empty key means all keys.
     std::vector<UsageRow> rows(const std::string& from, const std::string& to,
                                const std::string& key_id = {}) const;
@@ -157,6 +170,7 @@ private:
     void load();
     UsageAmount total_locked(const std::string& from, const std::string& key_id) const;
     void write_loop();
+    double server_cost_locked(const std::string& from, const std::string& server) const;
 
     std::filesystem::path path_;
     Clock clock_;
@@ -164,6 +178,8 @@ private:
     std::map<std::string, Day> days_;
     std::unordered_map<std::string, int64_t> last_used_;
     std::unordered_map<std::string, std::deque<std::time_t>> recent_;  ///< Last minute
+    std::map<std::string, double> reserved_by_key_;
+    std::map<std::string, double> reserved_by_server_;
     bool changed_ = false;
     bool stopping_ = false;
     std::mutex file_mutex_;

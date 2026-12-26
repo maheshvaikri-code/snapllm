@@ -399,6 +399,7 @@ static json build_persisted_config(const ServerConfig& config) {
             {"parallel_chats", config.parallel_chats},
             {"chat_memory", config.chat_memory},
             {"context_compaction", config.context_compaction},
+            {"cloud_providers", config.cloud_providers},
             {"compaction_percent", config.compaction_percent}
         }}
     };
@@ -448,6 +449,7 @@ static json editable_config_json(const ServerConfig& config) {
         {"cache_precision", cache_precision_name(config.cache_precision)},
         {"chat_context_size", config.chat_context_size},
         {"context_compaction", config.context_compaction},
+        {"cloud_providers", config.cloud_providers},
         {"compaction_percent", config.compaction_percent}
     };
 }
@@ -759,6 +761,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
+    remote_->set_cloud_allowed(config_.cloud_providers);
 
     // Initialize context manager (vPID L2)
     context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
@@ -857,6 +860,7 @@ void SnapLLMServer::record_chat_metrics(const Caller& caller, const std::string&
     amount.cached_tokens = stats.reused_tokens;
     amount.output_tokens = stats.generated_tokens;
     amount.latency_ms = stats.prefill_ms + stats.generation_ms;
+    amount.cost = stats.cost;
     record_usage(caller, model_id, amount);
     if (model_id.empty() || stats.generation_ms <= 0.0) return;
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
@@ -980,9 +984,14 @@ void SnapLLMServer::send_choice_error(const ModelChoice& choice, httplib::Respon
                forbidden ? 403 : 422);
 }
 
-std::vector<std::string> SnapLLMServer::text_models() const {
+bool SnapLLMServer::may_use_cloud(const Caller& caller, const httplib::Request& req) {
+    return (caller.role == Caller::Role::Admin || caller.limits.allow_cloud) &&
+           !req.has_header(RemoteServers::kLocalOnlyHeader);
+}
+
+std::vector<std::string> SnapLLMServer::text_models(bool with_cloud) const {
     auto models = manager_->get_loaded_models();
-    for (auto& name : remote_->models()) {
+    for (auto& name : remote_->models(with_cloud)) {
         // A loaded model comes before one with the same name on another server
         if (std::find(models.begin(), models.end(), name) == models.end()) models.push_back(std::move(name));
     }
@@ -990,8 +999,9 @@ std::vector<std::string> SnapLLMServer::text_models() const {
 }
 
 ModelChoice SnapLLMServer::pick_text_models(
-    const RouteRequest& request, const Caller& caller, httplib::Response& res, bool local_only) {
-    const auto loaded = local_only ? manager_->get_loaded_models() : text_models();
+    const RouteRequest& request, const Caller& caller, httplib::Response& res, bool local_only,
+    bool with_cloud) {
+    const auto loaded = local_only ? manager_->get_loaded_models() : text_models(with_cloud);
     if (request.requested_model.empty()) {
         const auto automatic = choose_scheduled_model(request, caller);
         if (automatic.accepted) return {{automatic.model}, {}, {}, {}};
@@ -1010,6 +1020,11 @@ ModelChoice SnapLLMServer::pick_text_models(
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
             send_error(res, "Models on other servers can only be used with /v1/chat/completions "
                             "and /v1/messages", "route_rejected", 422);
+            return {};
+        }
+        if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
+            !resolve_model(request.requested_model, text_models(), caller).models.empty()) {
+            send_error(res, "This API key may not use models of cloud providers", "permission_error", 403);
             return {};
         }
         send_choice_error(choice, res);
@@ -1060,7 +1075,20 @@ void SnapLLMServer::chat_with_fallback(
             return callback(token, token_id, is_done);
         };
         if (!manager_->is_loaded(model) && remote_->server_of(model)) {
-            remote_->chat(model, messages, guarded, options, stats);
+            std::shared_ptr<void> reserved;
+            std::string refusal;
+            if (const auto cost = remote_->highest_cost(model, messages, options.max_tokens)) {
+                const auto server = remote_->server_of(model);
+                reserved = usage_->reserve(options.owner, options.cost_per_month, server ? server->server.name : "",
+                                           server ? server->server.monthly_budget : 0.0, *cost, refusal);
+            }
+            if (refusal.empty()) {
+                remote_->chat(model, messages, guarded, options, stats);
+                stats.reserved_budget = std::move(reserved);
+            } else {
+                stats.error = refusal;
+                stats.error_status = 429;
+            }
         } else if (!acquire_inference_gate(config_.timeout_seconds * 1000, model)) {
             stats.error = "Server busy - too many concurrent inference requests. Please retry.";
             stats.error_status = 503;
@@ -1073,6 +1101,13 @@ void SnapLLMServer::chat_with_fallback(
             return true;
         }
         if (wrote) return true;
+        if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
+            UsageAmount lost;
+            lost.input_tokens = stats.prompt_tokens;
+            lost.output_tokens = stats.generated_tokens;
+            lost.cost = std::exchange(stats.cost, 0.0);
+            usage_->record(options.owner, model, lost);
+        }
         std::cerr << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
         if (first_error.empty()) {
             first_error = stats.error;
@@ -2089,7 +2124,7 @@ void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::R
         send_error(res, "This address leads back to the same server", "loop_detected", 508);
         return;
     }
-    auto models = via.empty() ? text_models() : manager_->get_loaded_models();
+    auto models = via.empty() ? text_models(may_use_cloud(caller, req)) : manager_->get_loaded_models();
     std::string current = manager_->get_current_model();
     int64_t timestamp = get_timestamp();
 
@@ -2178,7 +2213,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     }
 
     if (type_filter.empty() || type_filter == "llm" || type_filter == "text") {
-        for (const auto& name : remote_->models()) {
+        for (const auto& name : remote_->models(may_use_cloud(caller, req))) {
             if (!caller.may_use(name) ||
                 std::find(models.begin(), models.end(), name) != models.end()) continue;
             double tokens_per_second = 0.0;
@@ -2293,7 +2328,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 return;
             }
         }
-        const ModelChoice usable_models = pick_text_models(route_request, caller, res);
+        const ModelChoice usable_models = pick_text_models(
+            route_request, caller, res, false, may_use_cloud(caller, req));
         if (usable_models.models.empty()) return;
         ToolRequest tool_request;
         if (!read_openai_tools(body, tool_request, validation_error)) {
@@ -2384,6 +2420,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         options.reuse_session = use_context_cache;
         options.no_think = !enable_thinking;
         options.owner = caller.key_id;
+        options.allow_cloud = may_use_cloud(caller, req);
+        options.cost_per_month = caller.limits.cost_per_month;
         options.sampling = sent_sampling(body);
         options.via = via;
         if (body.contains("context_compaction")) {
@@ -2553,6 +2591,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
+                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
                            stats.error_status);
                 return;
@@ -2641,7 +2680,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const ModelChoice usable_models = pick_text_models(route_request, caller, res);
+        const ModelChoice usable_models = pick_text_models(
+            route_request, caller, res, false, may_use_cloud(caller, req));
         if (usable_models.models.empty()) return;
         bool stream = body.value("stream", false);
         int max_tokens = 0;
@@ -2856,6 +2896,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         options.top_k = top_k > 0 ? top_k : 40;
         options.no_think = !extended_thinking_enabled;
         options.owner = caller.key_id;
+        options.allow_cloud = may_use_cloud(caller, req);
+        options.cost_per_month = caller.limits.cost_per_month;
         options.sampling = sent_sampling(body);
 
         if (stream) {
@@ -2963,6 +3005,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
                     if (!stats.error.empty()) {
                         total_errors_++;
+                        if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
                         send_event("error", {
                             {"type", "error"},
                             {"error", {{"type", messages_error_type(stats)}, {"message", stats.error}}}
@@ -3036,6 +3079,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
+                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
                 res.status = stats.error_status == 503 ? 529 : stats.error_status;  // Anthropic's "overloaded"
                 res.set_content(dump_response(json{
                     {"type", "error"},
@@ -3236,6 +3280,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         if (!update_int("parallel_chats", updated.parallel_chats, 1, 16)) return;
         if (!update_int("chat_memory", updated.chat_memory, 1, 16)) return;
         if (!update_bool("context_compaction", updated.context_compaction)) return;
+        if (!update_bool("cloud_providers", updated.cloud_providers)) return;
         if (!update_int("compaction_percent", updated.compaction_percent, 50, 90)) return;
 
         for (const auto& field : config_.launch_managed_fields) {
@@ -3306,6 +3351,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.chat_memory = updated.chat_memory;
             config_.context_compaction = updated.context_compaction;
             config_.compaction_percent = updated.compaction_percent;
+            config_.cloud_providers = updated.cloud_providers;
             restart_required = pending_restart_fields(saved_config_, config_);
         }
         const auto bridge = manager_->get_bridge();
@@ -3316,6 +3362,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (bridge) bridge->set_max_concurrent_inferences(slots);
         }
         apply_chat_limits(updated.parallel_chats, updated.chat_memory);
+        remote_->set_cloud_allowed(updated.cloud_providers);
         if (bridge) bridge->set_cache_precision(updated.cache_precision);
 
         json response = {

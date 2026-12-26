@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 
@@ -19,7 +20,7 @@ using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t kMaxModelNameBytes = 300;
-constexpr size_t kMaxModelsPerServer = 500;
+constexpr size_t kMaxModelsPerServer = 1000;
 constexpr size_t kMaxListBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxErrorBytes = 64 * 1024;
 constexpr size_t kMaxLineBytes = 4 * 1024 * 1024;
@@ -27,6 +28,8 @@ constexpr size_t kMaxReplyBytes = 64 * 1024 * 1024;
 constexpr uint64_t kMaxPlausibleTokens = 100'000'000;
 constexpr int kConnectSeconds = 5;
 constexpr auto kCheckEvery = std::chrono::seconds(30);
+constexpr int64_t kCheckProviderSeconds = 600;
+constexpr int64_t kCheckOfflineProviderSeconds = 120;
 constexpr int kFailuresBeforePause = 3;
 constexpr int kPauseSeconds = 30;           // Doubles each time
 constexpr int kMaxPauseSeconds = 300;
@@ -95,13 +98,60 @@ int read_seconds_header(const std::string& text) {
     return digits ? std::stoi(text) : 0;  // It can also be a date, which model servers do not use
 }
 
+int64_t unix_time() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+/// Providers differ in the fields that they accept, and some refuse unknown ones.
+struct ProviderRules {
+    const char* host;
+    const char* token_limit;
+    bool asks_for_usage;        ///< Knows stream_options
+};
+constexpr ProviderRules kProviderRules[] = {
+    {"api.openai.com", "max_completion_tokens", true},  // Refuses max_tokens for reasoning models
+    {"api.groq.com", "max_completion_tokens", true},
+    {"api.anthropic.com", "max_completion_tokens", true},
+    {"api.mistral.ai", "max_tokens", false},
+};
+ProviderRules rules_of(const std::string& address) {
+    std::string error;
+    const auto url = parse_server_url(address, error);
+    for (const auto& rules : kProviderRules) {
+        if (url && url->host == rules.host) return rules;
+    }
+    return {"", "max_tokens", true};
+}
+
+/// A price per token, written as text, as OpenRouter does it. Returned per million.
+double read_price(const json& model, const char* field) {
+    const json* prices = find(model, "pricing");
+    if (!prices) return 0.0;
+    try {
+        const double price = std::stod(find_text(*prices, field)) * 1e6;
+        return price >= 0.0 && price <= servers_file::kMaxPrice ? std::round(price * 1e6) / 1e6 : 0.0;
+    } catch (const std::exception&) {
+        return 0.0;
+    }
+}
+
 /// Sends a request and passes the body of a successful answer to `receive`.
 Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
-           const std::string& body, const std::string& via, int read_seconds,
+           const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
+           int read_seconds,
            const std::function<bool(const char*, size_t)>& receive) {
     Reply reply;
     if (!server.unreadable_key.empty()) {
         reply.problem = "The saved API key cannot be decrypted. Enter it again.";
+        return reply;
+    }
+    if (server.cloud && !cloud_allowed) {
+        reply.problem = "Cloud providers are switched off in Settings";
+        return reply;
+    }
+    if (server.cloud && local_only) {
+        reply.problem = "This chat may not leave the network";
         return reply;
     }
     const auto url = parse_server_url(server.url, reply.problem);
@@ -110,7 +160,7 @@ Reply send(const RemoteServer& server, const std::string& method, const std::str
         reply.problem = "This build of SnapLLM cannot use https:// addresses";
         return reply;
     }
-    const auto address = resolve_allowed(*url, reply.problem);
+    const auto address = resolve_allowed(*url, server.cloud, reply.problem);
     if (!address) return reply;
 
     httplib::Client client(url->origin());
@@ -128,8 +178,13 @@ Reply send(const RemoteServer& server, const std::string& method, const std::str
     request.method = method;
     request.path = url->path + path;
     request.headers = {{"Accept", "application/json, text/event-stream"},
-                       {"User-Agent", "SnapLLM"},
-                       {RemoteServers::kViaHeader, via}};
+                       {"User-Agent", "SnapLLM"}};
+    if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
+    if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
+    if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers
+        request.set_header("x-api-key", server.api_key);
+        request.set_header("anthropic-version", "2023-06-01");
+    }
     if (!server.api_key.empty()) request.set_header("Authorization", "Bearer " + server.api_key);
     if (!body.empty()) {
         request.body = body;
@@ -428,11 +483,12 @@ std::vector<RemoteServers::Entry> RemoteServers::list() const {
     return entries;
 }
 
-std::vector<std::string> RemoteServers::models() const {
+std::vector<std::string> RemoteServers::models(bool with_cloud) const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::string> names;
     for (const auto& slot : slots_) {
         if (!slot.entry.server.enabled || slot.entry.status.state != RemoteServerStatus::State::Online) continue;
+        if (slot.entry.server.cloud && (!with_cloud || !cloud_allowed_)) continue;
         for (const auto& model : slot.entry.status.models) names.push_back(slot.entry.server.name + "/" + model);
     }
     return names;
@@ -476,7 +532,7 @@ RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
     status.state = RemoteServerStatus::State::Offline;
     std::string body;
     const auto start = Clock::now();
-    const Reply reply = send(server, "GET", "/v1/models", {}, instance_id_, 10,
+    const Reply reply = send(server, "GET", "/v1/models", {}, instance_id_, cloud_allowed_, false, 10,
                              [&](const char* data, size_t length) {
                                  body.append(data, length);
                                  return body.size() <= kMaxListBytes;
@@ -508,7 +564,17 @@ RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
         if (id.empty() || id.size() > kMaxModelNameBytes || !is_printable(id) ||
             std::find(status.models.begin(), status.models.end(), id) != status.models.end()) continue;
         status.models.push_back(id);
+        if (server.cloud) {
+            CloudModel offer{id, read_price(model, "prompt"), 0.0, read_price(model, "completion")};
+            offer.cached_price = read_price(model, "input_cache_read");
+            if (offer.cached_price == 0.0) offer.cached_price = offer.input_price;
+            status.offered.push_back(std::move(offer));
+        }
         if (status.models.size() >= kMaxModelsPerServer) break;
+    }
+    if (server.cloud) {
+        status.models.clear();
+        for (const auto& model : server.cloud_models) status.models.push_back(model.name);
     }
     status.state = RemoteServerStatus::State::Online;
     return status;
@@ -542,7 +608,16 @@ bool RemoteServers::check(const std::string& name) {
     return true;
 }
 
-void RemoteServers::check_all() {
+void RemoteServers::set_cloud_allowed(bool allowed) {
+    if (cloud_allowed_.exchange(allowed) == allowed) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        check_now_ = true;
+    }
+    wake_.notify_all();
+}
+
+void RemoteServers::check_all(bool all) {
     std::vector<Slot> slots;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -552,20 +627,29 @@ void RemoteServers::check_all() {
     std::vector<std::thread> threads;
     for (const auto& slot : slots) {
         if (!slot.entry.server.enabled) continue;
+        const auto& status = slot.entry.status;
+        if (slot.entry.server.cloud && status.checked_at > 0 && !all) {
+            const bool online = status.state == RemoteServerStatus::State::Online;
+            const int64_t age = unix_time() - status.checked_at;
+            if (age < (online ? kCheckProviderSeconds : kCheckOfflineProviderSeconds)) continue;
+        }
         threads.emplace_back([this, &slot] { set_status(slot.revision, ask(slot.entry.server)); });
     }
     for (auto& thread : threads) thread.join();
 }
 
 void RemoteServers::monitor() {
+    bool all = true;
     while (true) {
         try {
-            check_all();
+            check_all(all);
         } catch (const std::exception& e) {
             std::cerr << "[Servers] The check failed: " << e.what() << std::endl;
         }
         std::unique_lock<std::mutex> lock(mutex_);
-        if (wake_.wait_for(lock, kCheckEvery, [this] { return stopping_; })) return;
+        wake_.wait_for(lock, kCheckEvery, [this] { return stopping_ || check_now_; });
+        if (stopping_) return;
+        all = std::exchange(check_now_, false);
     }
 }
 
@@ -632,13 +716,29 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         fail(502, "is not connected");
         return;
     }
+    const RemoteServer& server = slot->entry.server;
+    const std::string model_name = model.substr(slash + 1);
+    const CloudModel* priced = nullptr;
+    for (const auto& candidate : server.cloud_models) {
+        if (candidate.name == model_name) priced = &candidate;
+    }
+    if (server.cloud && (!cloud_allowed_ || !options.allow_cloud || !priced)) {
+        fail(403, !cloud_allowed_ ? "is a cloud provider, and those are switched off in Settings"
+                  : !options.allow_cloud ? "is a cloud provider, and this chat may not leave the network"
+                                         : "has no model '" + model_name + "' that may be used");
+        return;
+    }
 
-    json body = {{"model", model.substr(slash + 1)},
-                 {"messages", json::array()},
-                 {"max_tokens", options.max_tokens},
-                 {"stream", true},
-                 // With every piece: a reply that is stopped early has no last one
-                 {"stream_options", {{"include_usage", true}, {"continuous_usage_stats", true}}}};
+    json body = {{"model", model_name}, {"messages", json::array()}, {"stream", true}};
+    if (server.cloud) {
+        const ProviderRules rules = rules_of(server.url);
+        body[rules.token_limit] = options.max_tokens;
+        if (rules.asks_for_usage) body["stream_options"] = {{"include_usage", true}};
+    } else {
+        body["max_tokens"] = options.max_tokens;
+        // With every piece: a reply that is stopped early has no last one
+        body["stream_options"] = {{"include_usage", true}, {"continuous_usage_stats", true}};
+    }
     size_t prompt_bytes = 0;
     for (const auto& message : messages) {
         prompt_bytes += message.content.size();
@@ -646,11 +746,12 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     }
     // Settings the client left out are up to the server, which knows its model best
     for (const auto& [name, value] : options.sampling) {
+        if (server.cloud && name != "temperature" && name != "top_p") continue;  // Not known everywhere
         const bool whole = name == "top_k";
         body[name] = whole ? json(static_cast<int>(value)) : json(value);
         if (name == "repeat_penalty") body["repetition_penalty"] = value;  // vLLM and SGLang
     }
-    if (options.no_think) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+    if (options.no_think && !server.cloud) body["chat_template_kwargs"] = {{"enable_thinking", false}};
 
     const auto start = Clock::now();
     std::optional<Clock::time_point> first;
@@ -664,7 +765,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     const std::string via = options.via.empty() ? instance_id_ : options.via + "," + instance_id_;
     const Reply reply = send(slot->entry.server, "POST", "/v1/chat/completions",
                              body.dump(-1, ' ', false, json::error_handler_t::replace), via,
-                             timeout_seconds_,
+                             cloud_allowed_, !options.allow_cloud, timeout_seconds_,
                              [&](const char* data, size_t length) { return stream.push(data, length); });
 
     if (reply.status == 0) {
@@ -698,6 +799,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         stats.prompt_tokens = prompt_bytes / 4 + 1;
         stats.generated_tokens = stream.pieces();
     }
+    if (priced) stats.cost = priced->cost(stats.prompt_tokens, stats.reused_tokens, stats.generated_tokens);
     if (!stream.error().empty()) {
         fail_for_now(502, stream.error());
         return;
@@ -705,6 +807,20 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     chat_worked(slot->revision);
     if (stream.stopped()) stats.hit_length_limit = false;
     callback("", -1, true);
+}
+
+std::optional<double> RemoteServers::highest_cost(
+    const std::string& model, const std::vector<ChatMessageData>& messages, int max_tokens) const {
+    const auto entry = server_of(model);
+    if (!entry || !entry->server.cloud) return std::nullopt;
+    const std::string name = model.substr(entry->server.name.size() + 1);
+    size_t bytes = 0;
+    for (const auto& message : messages) bytes += message.content.size() + 16;
+    for (const auto& priced : entry->server.cloud_models) {
+        // Text rarely has more than one token for every two bytes
+        if (priced.name == name) return priced.cost(bytes / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens)));
+    }
+    return 0.0;  // Refused later
 }
 
 }  // namespace snapllm
