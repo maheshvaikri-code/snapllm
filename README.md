@@ -363,6 +363,17 @@ The key above is the admin key. Give people and apps their own keys on the
 | DELETE | `/api/v1/models/{id}` | Delete a model |
 | POST | `/api/v1/models/scan` | Scan folder for models |
 
+#### Routes
+
+A route is a name such as `fast` that apps can use in place of a model. If its first
+model is not loaded or fails, the next one answers. Set them up on the **Routes** page;
+see [Model Routes](DEVELOPER_GUIDE.md#model-routes).
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/routes` | List routes, or create or change one |
+| DELETE | `/api/v1/routes/{name}` | Delete a route |
+
 #### API Keys & Usage
 
 | Method | Endpoint | Description |

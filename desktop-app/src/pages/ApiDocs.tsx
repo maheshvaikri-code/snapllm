@@ -240,6 +240,17 @@ data: [DONE]`,
   -d '{"name": "Website chatbot", "tokens_per_day": 100000}'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/routes',
+      description: 'Create or change a route (admin key needed): a name that apps can use in place of a model. The first loaded model answers; if it fails, the next one does. A name ending in * matches every name that starts this way. GET lists the routes; DELETE /api/v1/routes/{name} removes one.',
+      requestBody: JSON.stringify({ name: 'fast', models: ['small-model', 'big-model'], prefer_idle: false }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', name: 'fast' }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/routes \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "fast", "models": ["small-model", "big-model"]}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/usage',
       description: 'Requests and tokens per day, key and model. Choose the period with days, or from and to; add format=csv for a spreadsheet. A named key sees only its own usage.',

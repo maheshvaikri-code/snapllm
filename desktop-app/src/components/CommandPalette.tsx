@@ -28,6 +28,7 @@ import {
   Command,
   Cpu,
   KeyRound,
+  Waypoints,
   Coins,
 } from 'lucide-react';
 import { useAppStore, useModelStore, useChatStore } from '../store';
@@ -72,6 +73,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     { id: 'nav-models', title: 'Go to Model Hub', icon: Boxes, category: 'Navigation', shortcut: '⌘M', action: () => { navigate('/models'); onClose(); } },
     { id: 'nav-compare', title: 'Go to A/B Compare', icon: GitCompare, category: 'Navigation', action: () => { navigate('/compare'); onClose(); } },
     { id: 'nav-switch', title: 'Go to Quick Switch', icon: Zap, category: 'Navigation', action: () => { navigate('/switch'); onClose(); } },
+    { id: 'nav-routes', title: 'Go to Routes', icon: Waypoints, category: 'Navigation', keywords: ['fallback', 'alias', 'claude'], action: () => { navigate('/routes'); onClose(); } },
     { id: 'nav-playground', title: 'Go to API Playground', icon: Code2, category: 'Navigation', action: () => { navigate('/playground'); onClose(); } },
     { id: 'nav-metrics', title: 'Go to Metrics', icon: BarChart3, category: 'Navigation', action: () => { navigate('/metrics'); onClose(); } },
     { id: 'nav-keys', title: 'Go to API Keys', icon: KeyRound, category: 'Navigation', action: () => { navigate('/keys'); onClose(); } },

@@ -19,6 +19,7 @@
 
 #include "snapllm/server.h"
 #include "snapllm/server_limits.h"
+#include "snapllm/reply_parser.h"
 #include "snapllm/server_security.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
@@ -564,11 +565,6 @@ static bool read_text_content(const json& value, std::string& text) {
     return true;
 }
 
-static std::string trim_blank(const std::string& text) {
-    const size_t first = text.find_first_not_of(" \r\n\t");
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \r\n\t") - first + 1);
-}
 // Shared DiffusionBridge instance (initialized lazily)
 #ifdef SNAPLLM_HAS_DIFFUSION
 static DiffusionBridge* get_diffusion_bridge(const std::string& workspace_root) {
@@ -766,6 +762,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     const fs::path access_dir = fs::path(config_.config_path).parent_path();
     api_keys_ = std::make_unique<ApiKeyStore>(access_dir / "keys.json");
     usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
+    routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
     instance_id_ = security::generate_api_key().substr(0, 16);
 
     // Initialize context manager (vPID L2)
@@ -941,11 +938,84 @@ std::string SnapLLMServer::default_model_for(const Caller& caller) const {
     return caller.may_use(current) ? current : std::string();
 }
 
-bool SnapLLMServer::check_model_allowed(const Caller& caller, const std::string& model,
-                                        httplib::Response& res) {
-    if (model.empty() || caller.may_use(model)) return true;
-    send_error(res, "This API key may not use the model '" + model + "'", "permission_error", 403);
-    return false;
+ModelChoice SnapLLMServer::resolve_model(const std::string& name,
+                                         const std::vector<std::string>& loaded,
+                                         const Caller& caller) {
+    return choose_models(
+        {name, loaded,
+         [&caller](const std::string& model) { return caller.may_use(model); },
+         [this](const std::string& model) {
+             std::lock_guard<std::mutex> lock(model_metrics_mutex_);
+             const auto it = model_metrics_.find(model);
+             return it == model_metrics_.end() ? size_t{0} : static_cast<size_t>(it->second.in_flight);
+         }},
+        routes_->match(name));
+}
+
+void SnapLLMServer::send_choice_error(const ModelChoice& choice, httplib::Response& res) {
+    const bool forbidden = choice.problem == ModelChoice::Problem::NotAllowed;
+    send_error(res, choice.error, forbidden ? "permission_error" : "route_rejected",
+               forbidden ? 403 : 422);
+}
+
+std::vector<std::string> SnapLLMServer::pick_text_models(
+    const RouteRequest& request, const Caller& caller, httplib::Response& res) {
+    const auto loaded = manager_->get_loaded_models();
+    if (request.requested_model.empty()) {
+        const auto automatic = choose_scheduled_model(request, caller);
+        if (automatic.accepted) return {automatic.model};
+        // The key may be allowed to use routes instead of models
+        for (const auto& name : caller.limits.allowed_models) {
+            const auto choice = resolve_model(name, loaded, caller);
+            if (!choice.models.empty()) return choice.models;
+        }
+        send_error(res, automatic.error, "route_rejected", 422);
+        return {};
+    }
+
+    const auto choice = resolve_model(request.requested_model, loaded, caller);
+    if (choice.models.empty()) {
+        send_choice_error(choice, res);
+        return {};
+    }
+    // Access was checked above. This only checks what the models can do.
+    Caller anyone;
+    anyone.role = Caller::Role::Admin;
+    std::vector<std::string> models;
+    std::string error;
+    for (const auto& model : choice.models) {
+        RouteRequest one = request;
+        one.requested_model = model;
+        const auto decision = choose_scheduled_model(one, anyone);
+        if (decision.accepted) models.push_back(decision.model);
+        else if (error.empty()) error = decision.error;
+    }
+    if (models.empty()) send_error(res, error, "route_rejected", 422);
+    return models;
+}
+
+void SnapLLMServer::chat_with_fallback(
+    const std::vector<std::string>& models, const std::vector<ChatMessageData>& messages,
+    const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
+    std::string& model) {
+    std::string first_error;
+    for (size_t i = 0; i < models.size(); ++i) {
+        model = models[i];
+        stats = {};
+        bool wrote = false;
+        model_request_started(model);
+        const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
+        manager_->chat(model, messages, [&](const std::string& token, int token_id, bool is_done) {
+            // Errors are handled below
+            if (is_done && !wrote && !stats.error.empty()) return true;
+            wrote = true;
+            return callback(token, token_id, is_done);
+        }, options, stats);
+        if (stats.error.empty() || wrote) return;
+        std::cerr << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
+        if (first_error.empty()) first_error = stats.error;
+    }
+    stats.error = first_error;  // Of the preferred model
 }
 
 // ============================================================================
@@ -979,6 +1049,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /ws/stream                   - Unsupported; use SSE streaming\n";
     std::cout << "    POST /api/v1/models/cache/clear   - Unsupported in this runtime\n";
     std::cout << "    GET  /api/v1/keys                 - Named API keys\n";
+    std::cout << "    GET  /api/v1/routes               - Names that stand for models\n";
     std::cout << "    GET  /api/v1/usage                - Token usage per day, key and model\n";
     std::cout << "    POST /api/v1/generate             - Text generation\n";
     std::cout << "    POST /api/v1/generate/batch       - Batch generation\n";
@@ -1186,6 +1257,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/api/v1/auth/key") {
         handle_api_key_update(req, res);
+        return true;
+    }
+    if (path == "/api/v1/routes") {
+        handle_route_save(req, res);
         return true;
     }
     if (path == "/api/v1/keys") {
@@ -1506,6 +1581,10 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_keys_list(req, res);
     });
+    svr_->Get("/api/v1/routes", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_routes_list(req, res);
+    });
     svr_->Get("/api/v1/usage", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_usage(req, res);
@@ -1682,6 +1761,11 @@ void SnapLLMServer::setup_routes() {
         handle_context_delete(req, res, context_id);
     });
 
+    // Route names may contain slashes, like the model names they stand for
+    svr_->Delete(R"(/api/v1/routes/(.+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_route_delete(req, res, req.matches[1]);
+    });
     svr_->Delete(R"(/api/v1/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_key_delete(req, res, req.matches[1]);
@@ -1752,6 +1836,21 @@ void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::R
             {"object", "model"},
             {"created", timestamp},
             {"owned_by", "snapllm"}
+        });
+    }
+
+    // Routes can be used like models. Patterns are not names that a client can send.
+    for (const auto& route : routes_->list()) {
+        if (route.name.back() == '*' ||
+            std::find(models.begin(), models.end(), route.name) != models.end() ||
+            resolve_model(route.name, models, caller).models.empty()) {
+            continue;
+        }
+        data.push_back({
+            {"id", route.name},
+            {"object", "model"},
+            {"created", timestamp},
+            {"owned_by", "snapllm-route"}
         });
     }
 
@@ -1913,13 +2012,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 return;
             }
         }
-        if (!check_model_allowed(caller, model, res)) return;
-        const auto route = choose_scheduled_model(route_request, caller);
-        if (!route.accepted) {
-            send_error(res, route.error, "route_rejected", 422);
-            return;
-        }
-        model = route.model;
+        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.empty()) return;
         // Streaming is the responsive default for chat clients. Callers that
         // require a single buffered JSON response can still opt out with
         // `"stream": false`.
@@ -1979,21 +2073,6 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             return;
         }
 
-        // Resolve the request model without mutating process-wide selection.
-        std::string current_model = model.empty() ? manager_->get_current_model() : model;
-        model_request_started(current_model);
-        InferenceGateGuard model_metrics_guard(true, [this, current_model]() {
-            model_request_finished(current_model);
-        });
-        if (current_model.empty()) {
-            send_error(res, "No model loaded. Load a model first via POST /api/v1/models/load", "no_model", 400);
-            return;
-        }
-        if (!manager_->is_loaded(current_model)) {
-            send_error(res, "Model not loaded: " + current_model, "model_not_found", 404);
-            return;
-        }
-
         std::string completion_id = generate_completion_id();
         int64_t created = get_timestamp();
 
@@ -2038,9 +2117,10 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             res.set_header("Connection", "keep-alive");
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, caller, chat_messages, options, completion_id, created, current_model, usage_json](
+                [this, caller, chat_messages, options, completion_id, created, usable_models, usage_json](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     ChatStats stats;
+                    std::string current_model = usable_models.front();
                     const auto send_chunk = [&](json delta, json finish_reason, bool last) {
                         json chunk = {
                             {"id", completion_id},
@@ -2063,8 +2143,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
 
                     Utf8StreamBuffer utf8;
                     chat::EmptyThinkFilter think_filter;
-                    manager_->chat(
-                        current_model, chat_messages,
+                    chat_with_fallback(
+                        usable_models, chat_messages,
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
                             if (!sink.is_writable()) {
                                 return false;  // Client disconnected
@@ -2080,7 +2160,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             }
                             return sink.is_writable();
                         },
-                        options, stats);
+                        options, stats, current_model);
 
                     if (stats.error.empty()) {
                         send_chunk(json::object(), stats.hit_length_limit ? "length" : "stop", true);
@@ -2109,14 +2189,15 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             Utf8StreamBuffer utf8;
             std::string result;
             ChatStats stats;
-            manager_->chat(
-                current_model, chat_messages,
+            std::string current_model;
+            chat_with_fallback(
+                usable_models, chat_messages,
                 [&](const std::string& token, int /*token_id*/, bool is_done) {
                     result += utf8.push(token);
                     if (is_done) result += utf8.finish();
                     return true;
                 },
-                options, stats);
+                options, stats, current_model);
             if (!stats.error.empty()) {
                 send_error(res, stats.error, "invalid_request_error", 400);
                 return;
@@ -2200,16 +2281,10 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             send_error(res, validation_error);
             return;
         }
-        if (!check_model_allowed(caller, model, res)) return;
-        RouteRequest scheduled_request;
-        scheduled_request.requested_model = model;
-        scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
-        if (!scheduled_route.accepted) {
-            send_error(res, scheduled_route.error, "route_rejected", 422);
-            return;
-        }
-        model = scheduled_route.model;
+        RouteRequest route_request;
+        route_request.requested_model = model;
+        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.empty()) return;
         bool stream = body.value("stream", false);
         int max_tokens = 0;
         if (!read_bounded_integer(
@@ -2422,34 +2497,9 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             return;
         }
 
-        // Resolve the request model without mutating process-wide selection.
-        std::string current_model = model.empty() ? manager_->get_current_model() : model;
-        model_request_started(current_model);
-        InferenceGateGuard model_metrics_guard(true, [this, current_model]() {
-            model_request_finished(current_model);
-        });
-        if (current_model.empty()) {
-            json error = {
-                {"type", "error"},
-                {"error", {
-                    {"type", "invalid_request_error"},
-                    {"message", "No model loaded. Load a model first."}
-                }}
-            };
-            res.status = 400;
-            res.set_content(dump_response(error), MIMETYPE_JSON);
-            return;
-        }
-        if (!manager_->is_loaded(current_model)) {
-            json error = {{"type", "error"}, {"error", {{"type", "not_found_error"},
-                {"message", "Model not loaded: " + current_model}}}};
-            res.status = 404;
-            res.set_content(dump_response(error), MIMETYPE_JSON);
-            return;
-        }
-
         // Generate message ID (Anthropic format: msg_...)
         std::string message_id = "msg_" + generate_completion_id().substr(9);
+        const auto new_tool_use_id = [this] { return "toolu_" + generate_completion_id().substr(9); };
 
         ChatOptions options = default_chat_options();
         options.max_tokens = max_tokens;
@@ -2465,7 +2515,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, caller, chat_messages, options, message_id, current_model](
+                [this, caller, chat_messages, options, message_id, usable_models, has_tools,
+                 new_tool_use_id](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     const auto send_event = [&sink](const char* event, const json& data) {
                         const std::string text = std::string("event: ") + event +
@@ -2474,6 +2525,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     };
 
                     ChatStats stats;
+                    std::string current_model = usable_models.front();
                     bool started = false;
                     // Sent with the first token, when the prompt size is known
                     const auto start_message = [&] {
@@ -2494,17 +2546,52 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                                 }}
                             }}
                         });
+                    };
+
+                    // Text and reasoning arrive in pieces; a tool call is sent once it is
+                    // complete, so that clients never get half of one
+                    int index = -1;
+                    std::optional<ReplyPart::Kind> open;
+                    const auto close_block = [&] {
+                        if (!open) return;
+                        send_event("content_block_stop", {{"type", "content_block_stop"}, {"index", index}});
+                        open.reset();
+                    };
+                    const auto open_block = [&](ReplyPart::Kind kind, json block) {
+                        close_block();
+                        open = kind;
                         send_event("content_block_start", {
-                            {"type", "content_block_start"},
-                            {"index", 0},
-                            {"content_block", {{"type", "text"}, {"text", ""}}}
-                        });
+                            {"type", "content_block_start"}, {"index", ++index},
+                            {"content_block", std::move(block)}});
+                    };
+                    const auto send_delta = [&](json delta) {
+                        send_event("content_block_delta", {
+                            {"type", "content_block_delta"}, {"index", index}, {"delta", std::move(delta)}});
+                    };
+                    const auto send_parts = [&](const std::vector<ReplyPart>& parts) {
+                        for (const auto& part : parts) {
+                            if (part.kind == ReplyPart::Kind::ToolCall) {
+                                open_block(part.kind, {{"type", "tool_use"}, {"id", new_tool_use_id()},
+                                                       {"name", part.tool_name}, {"input", json::object()}});
+                                send_delta({{"type", "input_json_delta"}, {"partial_json", part.tool_input}});
+                                close_block();
+                            } else if (part.kind == ReplyPart::Kind::Thinking) {
+                                if (open != part.kind) {
+                                    open_block(part.kind, {{"type", "thinking"}, {"thinking", ""}, {"signature", ""}});
+                                }
+                                send_delta({{"type", "thinking_delta"}, {"thinking", part.text}});
+                            } else {
+                                if (open != part.kind) open_block(part.kind, {{"type", "text"}, {"text", ""}});
+                                send_delta({{"type", "text_delta"}, {"text", part.text}});
+                            }
+                        }
                     };
 
                     Utf8StreamBuffer utf8;
                     chat::EmptyThinkFilter think_filter;
-                    manager_->chat(
-                        current_model, chat_messages,
+                    ReplyParser parser(!options.no_think, has_tools);
+                    chat_with_fallback(
+                        usable_models, chat_messages,
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
                             if (!sink.is_writable()) {
                                 return false;  // Client disconnected
@@ -2517,16 +2604,11 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                                 text = think_filter.push(text);
                                 if (is_done) text += think_filter.finish();
                             }
-                            if (!text.empty()) {
-                                send_event("content_block_delta", {
-                                    {"type", "content_block_delta"},
-                                    {"index", 0},
-                                    {"delta", {{"type", "text_delta"}, {"text", text}}}
-                                });
-                            }
-                            return sink.is_writable();
+                            send_parts(parser.push(text));
+                            if (is_done) send_parts(parser.finish());
+                            return sink.is_writable() && !parser.complete();
                         },
-                        options, stats);
+                        options, stats, current_model);
 
                     if (!stats.error.empty()) {
                         total_errors_++;
@@ -2539,11 +2621,13 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     }
 
                     start_message();
-                    send_event("content_block_stop", {{"type", "content_block_stop"}, {"index", 0}});
+                    if (index < 0) open_block(ReplyPart::Kind::Text, {{"type", "text"}, {"text", ""}});
+                    close_block();
                     send_event("message_delta", {
                         {"type", "message_delta"},
                         {"delta", {
-                            {"stop_reason", stats.hit_length_limit ? "max_tokens" : "end_turn"},
+                            {"stop_reason", parser.has_tool_calls() ? "tool_use"
+                                : stats.hit_length_limit ? "max_tokens" : "end_turn"},
                             {"stop_sequence", nullptr}
                         }},
                         {"usage", {{"output_tokens", stats.generated_tokens}}}
@@ -2565,16 +2649,38 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         } else {
             // Non-streaming response (Anthropic format)
             Utf8StreamBuffer utf8;
-            std::string result;
+            chat::EmptyThinkFilter think_filter;
+            ReplyParser parser(!options.no_think, has_tools);
+            json content_array = json::array();
+            const auto add_parts = [&](const std::vector<ReplyPart>& parts) {
+                for (const auto& part : parts) {
+                    if (part.kind == ReplyPart::Kind::ToolCall) {
+                        content_array.push_back({{"type", "tool_use"}, {"id", new_tool_use_id()},
+                                                 {"name", part.tool_name},
+                                                 {"input", json::parse(part.tool_input)}});
+                        continue;
+                    }
+                    const bool thinking = part.kind == ReplyPart::Kind::Thinking;
+                    const std::string type = thinking ? "thinking" : "text";
+                    if (content_array.empty() || content_array.back()["type"] != type) {
+                        content_array.push_back({{"type", type}, {type, ""}});
+                        if (thinking) content_array.back()["signature"] = "";
+                    }
+                    content_array.back()[type].get_ref<std::string&>() += part.text;
+                }
+            };
             ChatStats stats;
-            manager_->chat(
-                current_model, chat_messages,
+            std::string current_model;
+            chat_with_fallback(
+                usable_models, chat_messages,
                 [&](const std::string& token, int /*token_id*/, bool is_done) {
-                    result += utf8.push(token);
-                    if (is_done) result += utf8.finish();
-                    return true;
+                    std::string text = think_filter.push(utf8.push(token));
+                    if (is_done) text += think_filter.push(utf8.finish()) + think_filter.finish();
+                    add_parts(parser.push(text));
+                    if (is_done) add_parts(parser.finish());
+                    return !parser.complete();
                 },
-                options, stats);
+                options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
                 res.status = 400;
@@ -2584,120 +2690,9 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }), MIMETYPE_JSON);
                 return;
             }
-            result = chat::visible_reply(result);
 
             total_tokens_ += stats.generated_tokens;
             record_chat_metrics(caller, current_model, stats);
-
-            // Check if the response contains a tool call or thinking
-            json content_array = json::array();
-            std::string stop_reason = stats.hit_length_limit ? "max_tokens" : "end_turn";
-
-            // Models use their own <think> tags or the <thinking> tags asked for above
-            std::string remaining_result = result;
-            if (extended_thinking_enabled) {
-                std::string thinking;
-                for (const std::string tag : {"think", "thinking"}) {
-                    const std::string open = "<" + tag + ">";
-                    const std::string close = "</" + tag + ">";
-                    const size_t start = remaining_result.find(open);
-                    const size_t end = remaining_result.find(close);
-                    if (start == std::string::npos || end == std::string::npos || end < start) continue;
-                    const std::string part = trim_blank(
-                        remaining_result.substr(start + open.size(), end - start - open.size()));
-                    if (!part.empty()) thinking += (thinking.empty() ? "" : "\n\n") + part;
-                    remaining_result = trim_blank(remaining_result.substr(end + close.size()));
-                }
-                if (!thinking.empty()) {
-                    content_array.push_back({{"type", "thinking"}, {"thinking", thinking}});
-                }
-            }
-
-            // Look for ALL tool_call patterns in the result (batch tool calling support)
-            // Parse multiple ```tool_call blocks from the response
-            std::string search_text = remaining_result;
-            size_t search_pos = 0;
-            bool found_any_tool = false;
-            bool first_tool = true;
-            int tool_count = 0;
-
-            while (true) {
-                size_t tool_start = search_text.find("```tool_call", search_pos);
-                if (tool_start == std::string::npos) break;
-
-                size_t tool_end = search_text.find("```", tool_start + 12);
-                if (tool_end == std::string::npos) break;
-
-                // For the first tool, capture any text before it
-                if (first_tool && tool_start > 0) {
-                    std::string before_tool = search_text.substr(0, tool_start);
-                    // Trim whitespace
-                    while (!before_tool.empty() && (before_tool.back() == '\n' || before_tool.back() == ' ')) {
-                        before_tool.pop_back();
-                    }
-                    if (!before_tool.empty()) {
-                        content_array.push_back({
-                            {"type", "text"},
-                            {"text", before_tool}
-                        });
-                    }
-                    first_tool = false;
-                }
-
-                // Extract the tool call JSON
-                std::string tool_json_str = search_text.substr(tool_start + 13, tool_end - tool_start - 13);
-
-                // Trim whitespace
-                while (!tool_json_str.empty() && (tool_json_str.front() == '\n' || tool_json_str.front() == ' ')) {
-                    tool_json_str.erase(0, 1);
-                }
-                while (!tool_json_str.empty() && (tool_json_str.back() == '\n' || tool_json_str.back() == ' ')) {
-                    tool_json_str.pop_back();
-                }
-
-                try {
-                    json tool_call = json::parse(tool_json_str);
-                    std::string tool_name = tool_call.value("name", "");
-                    json tool_input = tool_call.value("input", json::object());
-
-                    // Generate unique tool use ID with counter for batch calls
-                    std::string base_id = generate_completion_id().substr(9);
-                    std::string tool_use_id = "toolu_" + base_id;
-                    if (tool_count > 0) {
-                        tool_use_id += "_" + std::to_string(tool_count);
-                    }
-
-                    content_array.push_back({
-                        {"type", "tool_use"},
-                        {"id", tool_use_id},
-                        {"name", tool_name},
-                        {"input", tool_input}
-                    });
-
-                    found_any_tool = true;
-                    tool_count++;
-                    stop_reason = "tool_use";
-
-                    std::cout << "[Server] Tool call " << tool_count << " detected: " << tool_name << std::endl;
-                } catch (const json::exception& e) {
-                    std::cerr << "[Server] Failed to parse tool call: " << e.what() << std::endl;
-                }
-
-                // Move search position past this tool call
-                search_pos = tool_end + 3;
-            }
-
-            // If no tools were found, treat as regular text
-            if (!found_any_tool) {
-                if (!remaining_result.empty()) {
-                    content_array.push_back({
-                        {"type", "text"},
-                        {"text", remaining_result}
-                    });
-                }
-            } else if (tool_count > 1) {
-                std::cout << "[Server] Batch tool calling: " << tool_count << " tools requested" << std::endl;
-            }
 
             // Anthropic response format
             json response = {
@@ -2706,7 +2701,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 {"role", "assistant"},
                 {"content", content_array},
                 {"model", current_model},
-                {"stop_reason", stop_reason},
+                {"stop_reason", parser.has_tool_calls() ? "tool_use"
+                    : stats.hit_length_limit ? "max_tokens" : "end_turn"},
                 {"stop_sequence", nullptr},
                 {"usage", {
                     {"input_tokens", stats.prompt_tokens},
@@ -3931,16 +3927,11 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
             send_error(res, validation_error);
             return;
         }
-        if (!check_model_allowed(caller, model, res)) return;
-        RouteRequest scheduled_request;
-        scheduled_request.requested_model = model;
-        scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
-        if (!scheduled_route.accepted) {
-            send_error(res, scheduled_route.error, "route_rejected", 422);
-            return;
-        }
-        model = scheduled_route.model;
+        RouteRequest route_request;
+        route_request.requested_model = model;
+        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.empty()) return;
+        model = usable_models.front();
         int max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -4047,16 +4038,11 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             send_error(res, validation_error);
             return;
         }
-        if (!check_model_allowed(caller, model, res)) return;
-        RouteRequest scheduled_request;
-        scheduled_request.requested_model = model;
-        scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
-        if (!scheduled_route.accepted) {
-            send_error(res, scheduled_route.error, "route_rejected", 422);
-            return;
-        }
-        model = scheduled_route.model;
+        RouteRequest route_request;
+        route_request.requested_model = model;
+        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.empty()) return;
+        model = usable_models.front();
         int default_max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -4350,8 +4336,14 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
         auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
 
         // Check if model is loaded
-        if (!check_model_allowed(caller, model, res)) return;
-        if (model.empty()) {
+        if (!model.empty()) {
+            const auto choice = resolve_model(model, diffusion_bridge->get_loaded_models(), caller);
+            if (choice.problem == ModelChoice::Problem::NotAllowed) {
+                send_choice_error(choice, res);
+                return;
+            }
+            if (!choice.models.empty()) model = choice.models.front();
+        } else {
             const auto loaded = diffusion_bridge->get_loaded_models();
             const auto usable = std::find_if(loaded.begin(), loaded.end(),
                 [&](const std::string& name) { return caller.may_use(name); });
@@ -4552,7 +4544,11 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             return;
         }
         const std::string vision_model = multimodal_bridge->get_model_name();
-        if (!check_model_allowed(caller, vision_model, res)) return;
+        if (!caller.may_use(vision_model)) {
+            send_error(res, "This API key may not use the model '" + vision_model + "'",
+                       "permission_error", 403);
+            return;
+        }
 
         // Decode all images and prepare inputs
         std::vector<ImageInput> images;

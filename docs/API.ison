@@ -35,6 +35,16 @@ models_loaded 3
 current_model medicine
 
 # ============================================================================
+# MODEL ROUTES
+# ============================================================================
+
+table.endpoints.routes
+path method description
+/api/v1/routes GET "List routes and the model that would answer now (admin key)"
+/api/v1/routes POST "Create or change a route: name, models, prefer_idle, previous_name (admin key)"
+/api/v1/routes/{name} DELETE "Delete a route (admin key)"
+
+# ============================================================================
 # NAMED API KEYS & USAGE
 # ============================================================================
 
