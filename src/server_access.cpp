@@ -120,14 +120,19 @@ json key_json(const ApiKey& key, const UsageStore& usage) {
 }
 
 /// Everything except the API key.
-json server_json(const RemoteServers::Entry& entry) {
+json server_json(const RemoteServers::Entry& entry, const std::map<std::string, size_t>& chats) {
     using State = RemoteServerStatus::State;
     const auto& [server, status] = entry;
     const char* state = !server.enabled ? "off" : status.state == State::Online ? "online"
         : status.state == State::Offline ? "offline" : "checking";
+    const auto active = chats.find(server.name);
     return {{"name", server.name},
             {"url", server.url},
             {"enabled", server.enabled},
+            {"parallel", server.parallel},
+            {"active_chats", active == chats.end() ? size_t{0} : active->second},
+            {"paused_seconds", status.paused_seconds},
+            {"pause_reason", status.paused_seconds > 0 ? json(status.pause_reason) : json(nullptr)},
             {"has_api_key", !server.api_key.empty()},
             {"state", state},
             {"error", status.error.empty() ? json(nullptr) : json(status.error)},
@@ -310,9 +315,9 @@ void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Res
         const auto choice = resolve_model(route.name, loaded, caller);
         routes.push_back({{"name", route.name},
                           {"models", models},
-                          {"prefer_idle", route.prefer_idle},
-                          // The model that would answer now
-                          {"active_model", choice.models.empty() ? json(nullptr) : json(choice.models.front())}});
+                          {"mode", route_mode_name(route.mode)},
+                          // The model that would answer a new chat now
+                          {"active_model", choice.models.empty() ? json(nullptr) : json(arrange(choice).front())}});
     }
     send_json(res, dump({{"status", "success"}, {"routes", routes}}));
 }
@@ -330,8 +335,10 @@ void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Resp
         send_error(res, "'models' must be a list of model names");
         return;
     }
-    if (body.contains("prefer_idle") && !body["prefer_idle"].is_boolean()) {
-        send_error(res, "'prefer_idle' must be a boolean");
+    const auto mode = !body.contains("mode") ? RouteMode::Order
+        : is_text("mode") ? parse_route_mode(body["mode"].get<std::string>()) : std::nullopt;
+    if (!mode) {
+        send_error(res, "'mode' must be order, overflow or share");
         return;
     }
     if (body.contains("previous_name") && !is_text("previous_name")) {
@@ -340,7 +347,7 @@ void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Resp
     }
     const ModelRoute route{body["name"].get<std::string>(),
                            body["models"].get<std::vector<std::string>>(),
-                           body.value("prefer_idle", false)};
+                           *mode};
     std::string error;
     if (!routes_->save(route, body.value("previous_name", ""), error)) {
         send_error(res, error);
@@ -362,7 +369,8 @@ void SnapLLMServer::handle_route_delete(const httplib::Request&, httplib::Respon
 
 void SnapLLMServer::handle_servers_list(const httplib::Request&, httplib::Response& res) {
     json servers = json::array();
-    for (const auto& entry : remote_->list()) servers.push_back(server_json(entry));
+    const auto chats = chats_in_progress();
+    for (const auto& entry : remote_->list()) servers.push_back(server_json(entry, chats));
     send_json(res, dump({{"status", "success"},
                          {"servers", servers},
                          {"https_supported", RemoteServers::https_supported()}}));
@@ -386,8 +394,18 @@ void SnapLLMServer::handle_server_save(const httplib::Request& req, httplib::Res
         send_error(res, "'enabled' must be a boolean");
         return;
     }
+    int parallel = RemoteServer{}.parallel;
+    if (has("parallel")) {
+        const json& value = body["parallel"];
+        if (!value.is_number_unsigned() || value.get<uint64_t>() > RemoteServers::kMaxParallel) {
+            send_error(res, "'parallel' must be a whole number from 1 to " +
+                                std::to_string(RemoteServers::kMaxParallel));
+            return;
+        }
+        parallel = value.get<int>();
+    }
     const RemoteServer server{body["name"].get<std::string>(), body["url"].get<std::string>(), {},
-                              has("enabled") ? body["enabled"].get<bool>() : true};
+                              has("enabled") ? body["enabled"].get<bool>() : true, parallel};
     std::optional<std::string> api_key;
     if (has("api_key")) api_key = body["api_key"].get<std::string>();
     std::string error;
@@ -404,7 +422,7 @@ void SnapLLMServer::handle_server_check(const httplib::Request&, httplib::Respon
     if (remote_->check(name)) {
         for (const auto& entry : remote_->list()) {
             if (entry.server.name != name) continue;
-            send_json(res, dump({{"status", "success"}, {"server", server_json(entry)}}));
+            send_json(res, dump({{"status", "success"}, {"server", server_json(entry, chats_in_progress())}}));
             return;
         }
     }

@@ -211,13 +211,13 @@ def check_routes(server):
         check(call(method, path, {} if method == "POST" else None, made["api_key"])[0] == 403, "admin only", path)
     for body in ({}, [], {"name": "x"}, {"name": "x", "models": []}, {"name": "x", "models": "m"},
                  {"name": "x", "models": [1]}, {"name": "a*b", "models": ["m"]},
-                 {"name": "x", "models": ["m"], "prefer_idle": 1}, {"name": "x", "models": ["m"], "previous_name": "y"}):
+                 {"name": "x", "models": ["m"], "mode": 1}, {"name": "x", "models": ["m"], "previous_name": "y"}):
         check(call("POST", "/api/v1/routes", body, ADMIN)[0] == 400, "bad route", body)
     status, reply, _ = call("POST", "/api/v1/routes", {"name": "team/fast*", "models": ["m1", "m2"]}, ADMIN)
     check(status == 200, "add route", reply)
     routes = call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]
     check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False}, {"name": "m2", "loaded": False}],
-                      "prefer_idle": False, "active_model": None}], "list routes", routes)
+                      "mode": "order", "active_model": None}], "list routes", routes)
     status, reply, _ = call("POST", "/api/v1/generate", {"model": "team/fast-1", "prompt": "x"}, ADMIN)
     check(status == 422 and "m1, m2" in reply["error"]["message"], "no model of the route is loaded", reply)
     check(call("DELETE", "/api/v1/routes/team%2Ffast%2A", key=ADMIN)[0] == 200, "delete route")
@@ -236,6 +236,7 @@ class OtherServer:
         self.cancelled = threading.Event()
         self.started = threading.Event()
         self.go_on = threading.Event()
+        self.fail_with = None  # Status and headers for every chat
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -269,6 +270,8 @@ class OtherServer:
                     return
                 owner.requests.append((body, dict(self.headers)))
                 model = body["model"]
+                if owner.fail_with:
+                    return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
                 if model == "bad":
                     return self.answer(400, {"error": {"message": "Too\nlong"}})
                 if model == "busy":
@@ -455,6 +458,120 @@ def check_servers(server):
     check("server.save" in actions and "server.delete" in actions, "audit log", actions)
     for target in (path + "/self", path + "/gpu", "/api/v1/routes/team", "/api/v1/keys/" + made["key"]["id"]):
         check(call("DELETE", target, key=ADMIN)[0] == 200, "clean up " + target)
+
+
+def check_sharing(server):
+    """Routes over two servers with the same model."""
+    call = server.call
+    big, small = OtherServer(), OtherServer()
+    for name, other, parallel in (("big", big, 12), ("small", small, 4)):
+        status, reply, _ = call("POST", "/api/v1/servers", {"name": name, "url": other.url, "api_key": other.KEY,
+                                                            "parallel": parallel}, ADMIN)
+        check(status == 200 and reply["server"]["parallel"] == parallel, "parallel", reply)
+    for bad in (0, -1, 1.5, "8", 1001):
+        status = call("POST", "/api/v1/servers", {"name": "bad", "url": big.url, "parallel": bad}, ADMIN)[0]
+        check(status == 400, "bad parallel", bad)
+
+    def route(mode, model="org/chat"):
+        status, reply, _ = call("POST", "/api/v1/routes", {
+            "name": "r", "models": ["big/" + model, "small/" + model], "mode": mode}, ADMIN)
+        check(status == 200, "save route", reply)
+
+    def chat(messages=None, **more):
+        messages = messages or [{"role": "user", "content": "Say hello."}]
+        return call("POST", "/v1/chat/completions", {"model": "r", "max_tokens": 50, "messages": messages, **more}, ADMIN)
+
+    def state(name):
+        return [e for e in call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"] if e["name"] == name][0]
+
+    def together(count):
+        """Starts chats that stay open, and returns how many each server got."""
+        for other in (big, small):
+            other.requests.clear()
+            other.go_on.clear()
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(chat()[0])) for _ in range(count)]
+        for thread in threads:
+            thread.start()
+        for _ in range(100):
+            if len(big.requests) + len(small.requests) == count:
+                break
+            time.sleep(0.1)
+        split = len(big.requests), len(small.requests)
+        start = time.time()
+        check(call("GET", "/health")[0] == 200 and time.time() - start < 1, "still answers others")
+        active = state("big")["active_chats"], state("small")["active_chats"]
+        for other in (big, small):
+            other.go_on.set()
+        for thread in threads:
+            thread.join(30)
+        check(results == [200] * count, "all chats answered", results)
+        check(active == split, "chats in progress", (active, split))
+        return split
+
+    for bad in ("fastest", 5, None):
+        check(call("POST", "/api/v1/routes", {"name": "r", "models": ["m"], "mode": bad}, ADMIN)[0] == 400, "bad mode", bad)
+    route("share", "slow")
+    check(together(40) == (30, 10), "chats are shared by size")
+    route("overflow", "slow")
+    check(together(14) == (12, 2), "only what does not fit goes on")
+    route("order", "slow")
+    check(together(14) == (14, 0), "in order")
+
+    # A conversation stays where it began, also with many others around it
+    route("share")
+    homes = {}
+    for number in range(8):
+        talk = [{"role": "user", "content": f"Question {number}"}]
+        for turn in range(3):
+            reply = chat(talk)[1]
+            check(homes.setdefault(number, reply["model"]) == reply["model"], "conversation stays", (number, turn))
+            talk += [reply["choices"][0]["message"], {"role": "user", "content": "And then?"}]
+    check(homes and state("big")["active_chats"] == 0, "nothing in progress", homes)
+
+    # Failures: the other one answers, and after three the server is left alone
+    route("order")
+    big.fail_with = (500, [])
+    for _ in range(3):
+        check(chat()[1]["model"] == "small/org/chat", "the other one answers")
+    seen = len(big.requests)
+    check(chat()[1]["model"] == "small/org/chat" and len(big.requests) == seen, "paused after three failures")
+    paused = state("big")
+    check(20 < paused["paused_seconds"] <= 30 and "500" in paused["pause_reason"], "pause is shown", paused)
+    active = [r["active_model"] for r in call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"] if r["name"] == "r"]
+    check(active == ["small/org/chat"], "route shows who answers", active)
+    small.fail_with = (400, [])
+    big.fail_with = None
+    check(chat()[1]["model"] == "big/org/chat", "a paused server is better than none")
+    check(state("big")["paused_seconds"] == 0, "a reply ends the pause", state("big"))
+    big.fail_with = (400, [])
+    big.requests.clear()
+    status, reply, _ = chat()
+    check(status == 400 and len(big.requests) == 1, "wrong requests are not repeated", (status, reply))
+    small.fail_with = None
+
+    # A busy server says how long to wait
+    big.fail_with = (429, [("Retry-After", "2")])
+    check(chat()[1]["model"] == "small/org/chat", "busy: the other one answers")
+    check(0 < state("big")["paused_seconds"] <= 2, "busy for two seconds", state("big"))
+    big.fail_with = None
+    check(chat()[1]["model"] == "small/org/chat", "left alone while busy")
+    time.sleep(2.1)
+    check(chat()[1]["model"] == "big/org/chat", "used again")
+
+    # Both busy for a moment
+    big.fail_with = small.fail_with = (503, [])
+
+    def recover():
+        big.fail_with = small.fail_with = None
+    timer = threading.Timer(0.5, recover)
+    timer.start()
+    check(chat()[0] == 200, "one more try")
+    timer.join()
+    big.stop()
+    small.stop()
+    for target in ("routes/r", "servers/big", "servers/small"):
+        check(call("DELETE", "/api/v1/" + target, key=ADMIN)[0] == 200, "clean up " + target)
 
 
 def check_connected_snapllm(server, binary, home):
@@ -693,6 +810,7 @@ def main():
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
         try:
             check_servers(server)
+            check_sharing(server)
         finally:
             server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")

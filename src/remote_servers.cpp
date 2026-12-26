@@ -29,6 +29,11 @@ constexpr size_t kMaxReplyBytes = 64 * 1024 * 1024;
 constexpr uint64_t kMaxPlausibleTokens = 100'000'000;
 constexpr int kConnectSeconds = 5;
 constexpr auto kCheckEvery = std::chrono::seconds(30);
+constexpr int kFailuresBeforePause = 3;
+constexpr int kPauseSeconds = 30;           // Doubles each time
+constexpr int kMaxPauseSeconds = 300;
+constexpr int kBusySeconds = 5;             // If the server does not say how long
+constexpr int kMaxBusySeconds = 60;
 
 double elapsed_ms(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -83,7 +88,14 @@ struct Reply {
     bool complete = false;      ///< The whole body arrived
     std::string error_body;
     std::string problem;        ///< Why there was no answer
+    int retry_after = 0;        ///< Seconds, 0 if not given
 };
+
+int read_seconds_header(const std::string& text) {
+    const bool digits = !text.empty() && text.size() <= 6 &&
+        std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+    return digits ? std::stoi(text) : 0;  // It can also be a date, which model servers do not use
+}
 
 /// Sends a request and passes the body of a successful answer to `receive`.
 Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
@@ -104,7 +116,7 @@ Reply send(const RemoteServer& server, const std::string& method, const std::str
         reply.problem = "The connection could not be set up";
         return reply;
     }
-    client.set_hostname_addr_map({{url->host, *address}});
+    client.set_direct_hostname_addr_map({{url->host, *address}});
     client.set_follow_location(false);  // It could lead to an address that is not allowed
     client.set_connection_timeout(kConnectSeconds);
     client.set_write_timeout(30);
@@ -123,6 +135,7 @@ Reply send(const RemoteServer& server, const std::string& method, const std::str
     }
     request.response_handler = [&](const httplib::Response& response) {
         reply.status = response.status;
+        reply.retry_after = read_seconds_header(response.get_header_value("Retry-After"));
         return true;
     };
     request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
@@ -282,6 +295,9 @@ std::string check_settings(const RemoteServer& server) {
                      [](char c) { return c > 0x20 && c < 0x7f; })) {
         return "The API key must not contain spaces or special characters";
     }
+    if (server.parallel < 1 || server.parallel > RemoteServers::kMaxParallel) {
+        return "'parallel' must be a whole number from 1 to " + std::to_string(RemoteServers::kMaxParallel);
+    }
     return {};
 }
 
@@ -310,7 +326,8 @@ RemoteServers::RemoteServers(std::filesystem::path path, std::string instance_id
             for (const auto& item : content.at("servers")) {
                 Slot slot;
                 slot.entry.server = {item.at("name").get<std::string>(), item.at("url").get<std::string>(),
-                                     item.at("api_key").get<std::string>(), item.at("enabled").get<bool>()};
+                                     item.at("api_key").get<std::string>(), item.at("enabled").get<bool>(),
+                                     item.value("parallel", RemoteServer{}.parallel)};
                 slot.revision = next_revision_++;
                 const std::string problem = check_settings(slot.entry.server);
                 if (!problem.empty()) throw std::runtime_error(problem);
@@ -345,7 +362,8 @@ bool RemoteServers::write(std::vector<Slot> slots, std::string& error) {
     for (const auto& slot : slots) {
         const RemoteServer& server = slot.entry.server;
         items.push_back({{"name", server.name}, {"url", server.url},
-                         {"api_key", server.api_key}, {"enabled", server.enabled}});
+                         {"api_key", server.api_key}, {"enabled", server.enabled},
+                         {"parallel", server.parallel}});
     }
     const json content = {{"version", kFileVersion}, {"servers", std::move(items)}};
     if (!security::write_private_file(
@@ -401,8 +419,10 @@ bool RemoteServers::save(RemoteServer server, const std::optional<std::string>& 
         }
         server.api_key = target->entry.server.api_key;
     }
-    target->entry = {std::move(server), {}};
-    target->revision = next_revision_++;
+    Slot changed;
+    changed.entry.server = std::move(server);
+    changed.revision = next_revision_++;
+    *target = std::move(changed);
     return write(std::move(slots), error);
 }
 
@@ -420,7 +440,7 @@ bool RemoteServers::remove(const std::string& name, std::string& error) {
 std::vector<RemoteServers::Entry> RemoteServers::list() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Entry> entries;
-    for (const auto& slot : slots_) entries.push_back(slot.entry);
+    for (const auto& slot : slots_) entries.push_back(slot.with_pause());
     return entries;
 }
 
@@ -439,13 +459,28 @@ bool RemoteServers::has(const std::string& model) const {
     return std::find(names.begin(), names.end(), model) != names.end();
 }
 
-bool RemoteServers::owns(const std::string& model) const {
+RemoteServers::Entry RemoteServers::Slot::with_pause() const {
+    Entry result = entry;
+    const auto left = paused_until - Clock::now();
+    if (left > Clock::duration::zero()) {
+        result.status.paused_seconds =
+            static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(left).count()) + 1;
+        result.status.pause_reason = pause_reason;
+    }
+    return result;
+}
+
+std::optional<RemoteServers::Entry> RemoteServers::server_of(const std::string& model) const {
     const size_t slash = model.find('/');
-    if (slash == std::string::npos) return false;
+    if (slash == std::string::npos) return std::nullopt;
     std::lock_guard<std::mutex> lock(mutex_);
-    return std::any_of(slots_.begin(), slots_.end(), [&](const Slot& slot) {
-        return model.compare(0, slash, slot.entry.server.name) == 0;
-    });
+    for (const auto& slot : slots_) {
+        if (model.compare(0, slash, slot.entry.server.name) != 0) continue;
+        Entry entry = slot.with_pause();
+        entry.status.models.clear();
+        return entry;
+    }
+    return std::nullopt;
 }
 
 // =============================================================================
@@ -551,6 +586,40 @@ void RemoteServers::monitor() {
 }
 
 // =============================================================================
+// Pauses
+// =============================================================================
+
+void RemoteServers::chat_worked(uint64_t revision) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& slot : slots_) {
+        if (slot.revision != revision) continue;
+        slot.failures = slot.pauses = 0;
+        // A busy server also finishes chats that it had already begun
+        if (!slot.overloaded) slot.paused_until = {};
+    }
+}
+
+void RemoteServers::chat_failed(uint64_t revision, const std::string& reason, int busy_seconds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = Clock::now();
+    for (auto& slot : slots_) {
+        // Chats that began before the pause say nothing new
+        if (slot.revision != revision || now < slot.paused_until) continue;
+        int seconds = busy_seconds;
+        if (busy_seconds == 0) {
+            if (++slot.failures < kFailuresBeforePause) continue;
+            seconds = std::min(kPauseSeconds << std::min(slot.pauses, 4), kMaxPauseSeconds);
+            ++slot.pauses;
+        }
+        slot.overloaded = busy_seconds > 0;
+        slot.paused_until = now + std::chrono::seconds(seconds);
+        slot.pause_reason = reason;
+        std::cout << "[Servers] '" << slot.entry.server.name << "' is paused for " << seconds
+                  << " s: it " << reason << std::endl;
+    }
+}
+
+// =============================================================================
 // Chat
 // =============================================================================
 
@@ -568,6 +637,12 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     const auto fail = [&](int status, const std::string& error) {
         stats.error = "The server '" + server_name + "' " + error;
         stats.error_status = status;
+    };
+    // Something that can be over soon. Too much of it pauses the server.
+    const auto fail_for_now = [&](int status, const std::string& error, int busy_seconds = 0) {
+        fail(status, error);
+        stats.may_retry = true;
+        chat_failed(slot->revision, error, busy_seconds);
     };
     if (!slot) {
         fail(502, "is not connected");
@@ -615,7 +690,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         offline.checked_at = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         set_status(slot->revision, std::move(offline));  // Until the next check
-        fail(502, "could not be reached");
+        fail_for_now(502, "could not be reached");
         return;
     }
     if (reply.status != 200) {
@@ -623,8 +698,12 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         const std::string details = text.empty() ? "" : ": " + text;
         if (reply.status == 401 || reply.status == 403) fail(502, "refused its API key");
         else if (reply.status == 508) fail(508, "leads back to this SnapLLM");
-        else if (reply.status == 429 || reply.status == 503) fail(503, "is busy" + details);
+        else if (reply.status == 429 || reply.status == 503) {
+            const int seconds = reply.retry_after > 0 ? reply.retry_after : kBusySeconds;
+            fail_for_now(503, "is busy" + details, std::min(seconds, kMaxBusySeconds));
+        }
         else if (reply.status == 400 || reply.status == 413 || reply.status == 422) fail(400, "refused the request" + details);
+        else if (reply.status >= 500) fail_for_now(502, "answered with status " + std::to_string(reply.status) + details);
         else fail(502, "answered with status " + std::to_string(reply.status) + details);
         return;
     }
@@ -636,9 +715,10 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         stats.generated_tokens = stream.pieces();
     }
     if (!stream.error().empty()) {
-        fail(502, stream.error());
+        fail_for_now(502, stream.error());
         return;
     }
+    chat_worked(slot->revision);
     if (stream.stopped()) stats.hit_length_limit = false;
     callback("", -1, true);
 }

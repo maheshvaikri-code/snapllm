@@ -257,12 +257,25 @@ curl -X POST http://localhost:6930/api/v1/routes \
 |---------|---------|
 | `name` | The name apps send as `model`. With `*` at the end it matches every name that starts this way, such as `claude-*` |
 | `models` | 1 to 50 model names, first choice first. They need not be loaded yet |
-| `prefer_idle` | `true` skips models that are answering another request, if one of the others is free |
+| `mode` | Who answers: `order` (default), `overflow` or `share`; see below |
 | `previous_name` | The current name of the route, to rename it |
 
-- The first loaded model in the list answers. Routes do not load models.
+| Mode | Who answers |
+|------|-------------|
+| `order` | The first model in the list that works |
+| `overflow` | The first model until its server is full, then the next one |
+| `share` | The model that already has the conversation in memory, unless its server is full. Otherwise the least busy one |
+
+- Routes do not load models. Models that are not loaded are skipped.
+- A server is full when it answers as many chats as its `parallel` setting says. For
+  models on this computer that is Max Active Inferences in Settings, which they share.
+- SnapLLM knows only its own chats, not those that others send to the same server.
+- Conversations are recognised for 30 minutes after the last message, by a hash of
+  their text. The text itself is not kept for this.
 - In `/v1/chat/completions` and `/v1/messages`, if a model fails before it has written
-  anything, the next one is tried. If all fail, the error is that of the first one.
+  anything, the next one is tried. Models that could not be reached, were busy or had a
+  server error get one more try after a second. If all fail, the error is that of the
+  first one. A streamed reply that breaks off is not continued by another model.
 - `model` in the reply, and the usage report, name the model that answered.
 - A loaded model with the requested name comes before a route. Of several matching
   patterns, the longest is used.
@@ -271,7 +284,7 @@ curl -X POST http://localhost:6930/api/v1/routes \
 - `/v1/models` also lists the routes, except the ones with `*` or without a loaded model.
 
 `GET /api/v1/routes` lists the routes with `active_model`, the model that would answer
-now, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.json`
+a new chat now, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.json`
 next to the server's config file.
 
 ---
@@ -304,6 +317,14 @@ working when the other computer is off.
   Otherwise the server's own defaults apply.
 - **Not supported yet:** images, `/api/v1/generate`, batches and contexts on other
   servers.
+
+`parallel` is the number of chats a server can answer at the same time, 8 if left out.
+Routes with the mode `share` or `overflow` use it to decide who gets the next chat. It is
+not a hard limit: if all servers are full, chats are still sent.
+
+After three failed chats in a row, routes prefer other servers for 30 seconds, and up to
+5 minutes if it goes on. A server that says it is busy is left alone for as long as it
+asks, at most a minute. If no other server is left, it is used anyway.
 
 Every 30 seconds SnapLLM asks each server for its models. A server that cannot be
 reached is skipped until it answers again. `POST /api/v1/servers/{name}/check` asks at

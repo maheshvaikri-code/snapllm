@@ -52,6 +52,7 @@ struct ChatStats {
     std::string raw_reply;         ///< Reply including any reasoning markup
     std::string error;             ///< Empty on success
     int error_status = 400;        ///< HTTP status for the error
+    bool may_retry = false;        ///< The error may be gone a moment later
 };
 
 /// A conversation that is kept loaded for the next message.

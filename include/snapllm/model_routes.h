@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "snapllm/load_balancing.h"
+
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -16,8 +18,8 @@ namespace snapllm {
 
 struct ModelRoute {
     std::string name;                  ///< May end in "*" to match any ending
-    std::vector<std::string> models;   ///< Best first; the others are fallbacks
-    bool prefer_idle = false;          ///< Use a later model while an earlier one is busy
+    std::vector<std::string> models;   ///< Best first
+    RouteMode mode = RouteMode::Order;
 };
 
 /// Routes, stored in a file.
@@ -47,19 +49,19 @@ private:
     bool damaged_ = false;             ///< Do not overwrite a file that could not be read
 };
 
-/// The models to try for a request, best first.
+/// The models that a request may use, in the order of the route.
 struct ModelChoice {
     enum class Problem { None, NotAllowed, NotLoaded };
     std::vector<std::string> models;
     Problem problem = Problem::None;
     std::string error;
+    RouteMode mode = RouteMode::Order;
 };
 
 struct ModelChoiceInput {
     std::string requested;
     std::vector<std::string> loaded;
     std::function<bool(const std::string&)> may_use;    ///< Models and route names
-    std::function<size_t(const std::string&)> busy;     ///< Requests in progress
 };
 
 /// Resolves a requested name. A loaded model with that name comes before a route.

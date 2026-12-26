@@ -1689,19 +1689,22 @@ export const getUsageCsv = async (days: number, keyId?: string): Promise<Blob> =
 // Model Routes
 // ============================================================================
 
+/** order: the first that works; overflow: skip full servers; share: spread the chats */
+export type RouteMode = 'order' | 'overflow' | 'share';
+
 export interface ModelRouteSettings {
   /** May end in "*" to match any ending */
   name: string;
-  /** Best first; the others are fallbacks */
+  /** Best first */
   models: string[];
-  prefer_idle: boolean;
+  mode: RouteMode;
 }
 
 export interface ModelRoute {
   name: string;
   models: Array<{ name: string; loaded: boolean }>;
-  prefer_idle: boolean;
-  /** The model that would answer now */
+  mode: RouteMode;
+  /** The model that would answer a new chat now */
   active_model: string | null;
 }
 
@@ -1724,6 +1727,8 @@ export interface RemoteServerSettings {
   name: string;
   url: string;
   enabled: boolean;
+  /** Chats it can answer at the same time */
+  parallel: number;
   /** Left out to keep the saved key; empty to remove it */
   api_key?: string;
 }
@@ -1739,6 +1744,11 @@ export interface RemoteServer {
   /** As the server names them; here they are called "<server>/<model>" */
   models: string[];
   latency_ms: number;
+  parallel: number;
+  active_chats: number;
+  /** Routes prefer other servers for this long */
+  paused_seconds: number;
+  pause_reason: string | null;
 }
 
 export const listServers = async (): Promise<{ servers: RemoteServer[]; https_supported: boolean }> =>

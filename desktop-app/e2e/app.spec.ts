@@ -425,11 +425,15 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
     sent = route.request().postDataJSON();
     const names = sent.models as string[];
     routes = [{
-      name: sent.name, prefer_idle: sent.prefer_idle, active_model: names.find((name) => name !== 'later'),
+      name: sent.name, mode: sent.mode, active_model: names.find((name) => name !== 'later'),
       models: names.map((name) => ({ name, loaded: name !== 'later' })),
     }];
     return reply(route, { status: 'success', name: sent.name });
   });
+  await page.route('**/api/v1/servers', (route) => reply(route, {
+    status: 'success', https_supported: true,
+    servers: ['one', 'two'].map((name) => ({ name, models: ['org/big-model', `only-${name}`] })),
+  }));
   let deleted = '';
   await page.route('**/api/v1/routes/*', (route) => {
     deleted = route.request().url();
@@ -454,21 +458,27 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
   const card = page.getByTestId('route-claude-*');
   await expect(card.getByText('Now answered by small')).toBeVisible();
   await expect(card.getByText('Not loaded')).toBeVisible();
-  expect(sent).toEqual({ name: 'claude-*', models: ['later', 'small'], prefer_idle: false });
+  expect(sent).toEqual({ name: 'claude-*', models: ['later', 'small'], mode: 'order' });
 
   await page.getByRole('button', { name: 'Edit claude-*' }).click();
   await page.getByLabel('Name', { exact: true }).fill('a*b');
   await expect(page.getByText('A * can only be at the end')).toBeVisible();
   await page.getByLabel('Name', { exact: true }).fill('fast');
-  await page.getByRole('switch').click();
+  await page.getByRole('radio', { name: /^Overflow/ }).check();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByTestId('route-fast').getByText(/skips busy models/)).toBeVisible();
-  expect(sent).toEqual({ name: 'fast', models: ['later', 'small'], prefer_idle: true, previous_name: 'claude-*' });
+  await expect(page.getByTestId('route-fast').getByText(/goes to the next one when full/)).toBeVisible();
+  expect(sent).toEqual({ name: 'fast', models: ['later', 'small'], mode: 'overflow', previous_name: 'claude-*' });
 
   await page.getByRole('button', { name: 'Delete fast' }).click();
   await page.getByRole('button', { name: 'Delete route' }).click();
   await expect(page.getByText('No routes yet')).toBeVisible();
   expect(deleted).toMatch(/\/routes\/fast$/);
+
+  await page.getByRole('button', { name: /^Share big-model/ }).click();
+  await expect(page.getByRole('radio', { name: /^Share/ })).toBeChecked();
+  await create.click();
+  await expect(page.getByTestId('route-big-model')).toBeVisible();
+  expect(sent).toEqual({ name: 'big-model', models: ['one/org/big-model', 'two/org/big-model'], mode: 'share' });
 });
 
 test('usage page filters by key and downloads a CSV file', async ({ page }) => {
@@ -520,6 +530,7 @@ test('servers page connects, edits and deletes a server', async ({ page }) => {
       state: !sent.enabled ? 'off' : online ? 'online' : 'offline', latency_ms: 3,
       error: online ? null : 'No connection. Is it running, and is the address right?',
       models: online ? ['org/big-model'] : [],
+      parallel: sent.parallel, active_chats: 2, paused_seconds: online ? 12 : 0, pause_reason: 'is busy',
     }];
     return reply(route, { status: 'success', server: servers[0] });
   });
@@ -539,11 +550,16 @@ test('servers page connects, edits and deletes a server', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeDisabled();
   await address.fill('http://localhost:8000');
   await page.getByLabel('API key').fill('secret');
+  await page.getByLabel('Chats at the same time').fill('0');
+  await expect(page.getByText('Use a whole number from 1 to 1000')).toBeVisible();
+  await page.getByLabel('Chats at the same time').fill('32');
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   const card = page.getByTestId('server-vllm');
   await expect(card.getByText('Online', { exact: true })).toBeVisible();
   await expect(card.getByText('org/big-model')).toBeVisible();
-  expect(sent).toEqual({ name: 'vllm', url: 'http://localhost:8000', enabled: true, api_key: 'secret' });
+  await expect(card.getByText(/2 of 32 chats/)).toBeVisible();
+  await expect(card.getByText(/use other servers for 12 s, because it is busy/)).toBeVisible();
+  expect(sent).toEqual({ name: 'vllm', url: 'http://localhost:8000', enabled: true, parallel: 32, api_key: 'secret' });
 
   await page.getByRole('button', { name: 'Edit vllm' }).click();
   await expect(page.getByPlaceholder('Leave empty to keep the saved key')).toHaveValue('');
@@ -553,7 +569,7 @@ test('servers page connects, edits and deletes a server', async ({ page }) => {
   await address.fill('http://localhost:9');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByTestId('server-gpu').getByText(/No connection/)).toBeVisible();
-  expect(sent).toEqual({ name: 'gpu', url: 'http://localhost:9', enabled: true, previous_name: 'vllm' });
+  expect(sent).toEqual({ name: 'gpu', url: 'http://localhost:9', enabled: true, parallel: 32, previous_name: 'vllm' });
 
   await page.getByRole('button', { name: 'Delete gpu' }).click();
   await page.getByRole('button', { name: 'Delete server' }).click();

@@ -242,8 +242,8 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/routes',
-      description: 'Create or change a route (admin key needed): a name that apps can use in place of a model. The first loaded model answers; if it fails, the next one does. A name ending in * matches every name that starts this way. GET lists the routes; DELETE /api/v1/routes/{name} removes one.',
-      requestBody: JSON.stringify({ name: 'fast', models: ['small-model', 'big-model'], prefer_idle: false }, null, 2),
+      description: 'Create or change a route (admin key needed): a name that apps can use in place of a model. The mode decides who answers: order (the first that works), overflow (skip full servers) or share (spread the chats). A name ending in * matches every name that starts this way. GET lists the routes; DELETE /api/v1/routes/{name} removes one.',
+      requestBody: JSON.stringify({ name: 'fast', models: ['small-model', 'big-model'], mode: 'order' }, null, 2),
       responseBody: JSON.stringify({ status: 'success', name: 'fast' }, null, 2),
       curlExample: `curl -X POST ${serverUrl}/api/v1/routes \\
   -H "Authorization: Bearer $SNAPLLM_API_KEY" \\

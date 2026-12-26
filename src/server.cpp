@@ -691,8 +691,11 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     // serialized GPU inference slot. Requests beyond this queue are rejected
     // instead of consuming unbounded memory.
     const size_t maximum_queued_requests = std::min<size_t>(http_workers * 8, 256);
-    svr_->new_task_queue = [http_workers, maximum_queued_requests] {
-        return new httplib::ThreadPool(http_workers, http_workers, maximum_queued_requests);
+    // A chat with another server needs a worker but no inference slot, so more workers
+    // are added while all of them are in use.
+    const size_t maximum_workers = std::max<size_t>(http_workers, 64);
+    svr_->new_task_queue = [http_workers, maximum_workers, maximum_queued_requests] {
+        return new httplib::ThreadPool(http_workers, maximum_workers, maximum_queued_requests);
     };
 
     std::vector<std::string> effective_origins{
@@ -930,13 +933,44 @@ ModelChoice SnapLLMServer::resolve_model(const std::string& name,
                                          const Caller& caller) {
     return choose_models(
         {name, loaded,
-         [&caller](const std::string& model) { return caller.may_use(model); },
-         [this](const std::string& model) {
-             std::lock_guard<std::mutex> lock(model_metrics_mutex_);
-             const auto it = model_metrics_.find(model);
-             return it == model_metrics_.end() ? size_t{0} : static_cast<size_t>(it->second.in_flight);
-         }},
+         [&caller](const std::string& model) { return caller.may_use(model); }},
         routes_->match(name));
+}
+
+std::map<std::string, size_t> SnapLLMServer::chats_in_progress() {
+    std::vector<std::pair<std::string, size_t>> busy;
+    {
+        std::lock_guard<std::mutex> lock(model_metrics_mutex_);
+        for (const auto& [name, metrics] : model_metrics_) {
+            if (metrics.in_flight > 0) busy.emplace_back(name, metrics.in_flight);
+        }
+    }
+    std::map<std::string, size_t> chats;
+    for (const auto& [name, count] : busy) {
+        const auto server = manager_->is_loaded(name) ? std::nullopt : remote_->server_of(name);
+        chats[server ? server->server.name : ""] += count;
+    }
+    return chats;
+}
+
+std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const std::string& preferred,
+                                                uint64_t turn) {
+    if (choice.models.size() < 2) return choice.models;
+    const auto chats = chats_in_progress();
+    const auto chats_on = [&](const std::string& server) {
+        const auto found = chats.find(server);
+        return found == chats.end() ? size_t{0} : found->second;
+    };
+    return arrange_models(choice.models, choice.mode, [&](const std::string& model) {
+        const auto server = manager_->is_loaded(model) ? std::nullopt : remote_->server_of(model);
+        if (server) {
+            return ModelState{chats_on(server->server.name), static_cast<size_t>(server->server.parallel),
+                              server->status.paused_seconds > 0};
+        }
+        // All models on this computer share its inference slots
+        std::lock_guard<std::mutex> lock(inference_gate_mutex_);
+        return ModelState{chats_on(""), static_cast<size_t>(max_active_inferences_), false};
+    }, preferred, turn);
 }
 
 void SnapLLMServer::send_choice_error(const ModelChoice& choice, httplib::Response& res) {
@@ -954,22 +988,22 @@ std::vector<std::string> SnapLLMServer::text_models() const {
     return models;
 }
 
-std::vector<std::string> SnapLLMServer::pick_text_models(
+ModelChoice SnapLLMServer::pick_text_models(
     const RouteRequest& request, const Caller& caller, httplib::Response& res, bool local_only) {
     const auto loaded = local_only ? manager_->get_loaded_models() : text_models();
     if (request.requested_model.empty()) {
         const auto automatic = choose_scheduled_model(request, caller);
-        if (automatic.accepted) return {automatic.model};
+        if (automatic.accepted) return {{automatic.model}, {}, {}, {}};
         // The key may be allowed to use routes instead of models
         for (const auto& name : caller.limits.allowed_models) {
             const auto choice = resolve_model(name, loaded, caller);
-            if (!choice.models.empty()) return choice.models;
+            if (!choice.models.empty()) return choice;
         }
         send_error(res, automatic.error, "route_rejected", 422);
         return {};
     }
 
-    const auto choice = resolve_model(request.requested_model, loaded, caller);
+    auto choice = resolve_model(request.requested_model, loaded, caller);
     if (choice.models.empty()) {
         if (local_only && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
@@ -998,28 +1032,33 @@ std::vector<std::string> SnapLLMServer::pick_text_models(
         else if (error.empty()) error = decision.error;
     }
     if (models.empty()) send_error(res, error, "route_rejected", 422);
-    return models;
+    choice.models = std::move(models);
+    return choice;
 }
 
 void SnapLLMServer::chat_with_fallback(
-    const std::vector<std::string>& models, const std::vector<ChatMessageData>& messages,
+    const ModelChoice& choice, const std::vector<ChatMessageData>& messages,
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
+    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    const std::string preferred = share ? placement_.find(messages) : std::string();
+    const uint64_t turn = share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0;
+    const auto start = std::chrono::steady_clock::now();
     std::string first_error;
     int first_status = 400;
-    for (size_t i = 0; i < models.size(); ++i) {
-        model = models[i];
+
+    /// Returns true if there is a reply, or a part of one.
+    const auto try_model = [&] {
+        const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
         stats = {};
         bool wrote = false;
-        model_request_started(model);
-        const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
         const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
             // Errors are handled below
             if (is_done && !wrote && !stats.error.empty()) return true;
             wrote = true;
             return callback(token, token_id, is_done);
         };
-        if (!manager_->is_loaded(model) && remote_->owns(model)) {
+        if (!manager_->is_loaded(model) && remote_->server_of(model)) {
             remote_->chat(model, messages, guarded, options, stats);
         } else if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
             stats.error = "Server busy - too many concurrent inference requests. Please retry.";
@@ -1028,11 +1067,42 @@ void SnapLLMServer::chat_with_fallback(
             const InferenceGateGuard gate_guard(true, [this] { release_inference_gate(); });
             manager_->chat(model, messages, guarded, options, stats);
         }
-        if (stats.error.empty() || wrote) return;
+        if (stats.error.empty()) {
+            if (share) placement_.remember(messages, model);
+            return true;
+        }
+        if (wrote) return true;
         std::cerr << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
         if (first_error.empty()) {
             first_error = stats.error;
             first_status = stats.error_status;
+        }
+        return false;
+    };
+
+    std::vector<std::string> models;
+    {
+        std::lock_guard<std::mutex> lock(arrange_mutex_);
+        models = arrange(choice, preferred, turn);
+        model = models.front();
+        model_request_started(model);
+    }
+    std::vector<std::string> again;
+    for (size_t i = 0; i < models.size(); ++i) {
+        if (i > 0) {
+            model = models[i];
+            model_request_started(model);
+        }
+        if (try_model()) return;
+        if (stats.may_retry) again.push_back(model);
+    }
+    // Something may have been restarting, or busy for a moment
+    if (!again.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        for (const auto& name : again) {
+            model = name;
+            model_request_started(model);
+            if (try_model()) return;
         }
     }
     stats.error = first_error;  // Of the preferred model
@@ -2204,8 +2274,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 return;
             }
         }
-        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
-        if (usable_models.empty()) return;
+        const ModelChoice usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.models.empty()) return;
         ToolRequest tool_request;
         if (!read_openai_tools(body, tool_request, validation_error)) {
             send_error(res, validation_error);
@@ -2333,7 +2403,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                  has_tools, one_call, new_tool_call, stops](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     ChatStats stats;
-                    std::string current_model = usable_models.front();
+                    std::string current_model = usable_models.models.front();
                     bool started = false;
                     const auto send_chunk = [&](json delta, json finish_reason, bool last) {
                         if (!started) delta["role"] = "assistant";
@@ -2551,8 +2621,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
-        if (usable_models.empty()) return;
+        const ModelChoice usable_models = pick_text_models(route_request, caller, res);
+        if (usable_models.models.empty()) return;
         bool stream = body.value("stream", false);
         int max_tokens = 0;
         if (!read_bounded_integer(
@@ -2784,7 +2854,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     };
 
                     ChatStats stats;
-                    std::string current_model = usable_models.front();
+                    std::string current_model = usable_models.models.front();
                     bool started = false;
                     // Sent with the first token, when the prompt size is known
                     const auto start_message = [&] {
@@ -4190,9 +4260,9 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res, true);
-        if (usable_models.empty()) return;
-        model = usable_models.front();
+        const ModelChoice usable_models = pick_text_models(route_request, caller, res, true);
+        if (usable_models.models.empty()) return;
+        model = arrange(usable_models).front();
         int max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -4301,9 +4371,9 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res, true);
-        if (usable_models.empty()) return;
-        model = usable_models.front();
+        const ModelChoice usable_models = pick_text_models(route_request, caller, res, true);
+        if (usable_models.models.empty()) return;
+        model = arrange(usable_models).front();
         int default_max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -4603,7 +4673,7 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
                 send_choice_error(choice, res);
                 return;
             }
-            if (!choice.models.empty()) model = choice.models.front();
+            if (!choice.models.empty()) model = arrange(choice).front();
         } else {
             const auto loaded = diffusion_bridge->get_loaded_models();
             const auto usable = std::find_if(loaded.begin(), loaded.end(),

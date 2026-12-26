@@ -41,7 +41,7 @@ current_model medicine
 table.endpoints.routes
 path method description
 /api/v1/routes GET "List routes and the model that would answer now (admin key)"
-/api/v1/routes POST "Create or change a route: name, models, prefer_idle, previous_name (admin key)"
+/api/v1/routes POST "Create or change a route: name, models, mode (order, overflow, share), previous_name (admin key)"
 /api/v1/routes/{name} DELETE "Delete a route (admin key)"
 
 # ============================================================================
@@ -51,7 +51,7 @@ path method description
 table.endpoints.servers
 path method description
 /api/v1/servers GET "List connected servers, their state and their models (admin key)"
-/api/v1/servers POST "Connect or change a server: name, url, api_key, enabled, previous_name (admin key)"
+/api/v1/servers POST "Connect or change a server: name, url, api_key, enabled, parallel, previous_name (admin key)"
 /api/v1/servers/{name}/check POST "Ask a server for its models now (admin key)"
 /api/v1/servers/{name} DELETE "Delete a server (admin key)"
 

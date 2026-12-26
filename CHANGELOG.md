@@ -18,14 +18,18 @@
   a CSV download. Also at `/api/v1/usage`. Usage is kept after a restart, for 400
   days, as daily totals; prompts and replies are not stored.
 - Add routes: names such as `fast` or `best` that apps use in place of a model. If the
-  first model of a route is not loaded or fails, the next one answers; busy models can
-  be skipped. A name can end in `*`, so a route called `claude-*` answers every model
+  first model of a route is not loaded or fails, the next one answers. A route can also
+  spread chats over several servers and keep each conversation where it already is in
+  memory, or use the next server only when the first is full. A name can end in `*`, so a route called `claude-*` answers every model
   that Claude Code asks for. Set them up on the new Routes page or with `/api/v1/routes`.
 - Connect other servers: vLLM, SGLang, Ollama or another SnapLLM. Their models can be
   used in chats, `/v1/messages`, routes and API keys as `server/model`, with the same
   limits and usage counts. Set them up on the new Servers page or with
   `/api/v1/servers`. `https://` addresses work in the Docker images, or in builds with
   `-DSNAPLLM_HTTPS=ON`.
+- Servers that keep failing or say they are busy are left alone for a while, and chats
+  that failed for a passing reason are tried once more.
+- More than 8 chats with other servers can run at the same time.
 - `/v1/messages` supports `stop_sequences`; it was ignored before.
 - `/v1/chat/completions` supports tool calling as in the OpenAI API: `tools`,
   `tool_choice`, `parallel_tool_calls`, and messages with tool calls and results.

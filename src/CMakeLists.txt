@@ -27,6 +27,7 @@ set(SNAPLLM_SOURCES
     server_limits.cpp
     access_control.cpp          # Named API keys, limits and token usage
     audit_log.cpp               # Changes to the server and refused keys
+    load_balancing.cpp          # Which model of a route answers
     model_routes.cpp            # Names that stand for a list of models
     remote_address.cpp          # Which addresses may be connected to
     remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
@@ -228,9 +229,15 @@ if(BUILD_TESTING)
 
     add_executable(snapllm_model_routes_test
         ${CMAKE_SOURCE_DIR}/tests/model_routes_test.cpp
+        load_balancing.cpp
         model_routes.cpp
     )
     target_link_libraries(snapllm_model_routes_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_load_balancing_test
+        ${CMAKE_SOURCE_DIR}/tests/load_balancing_test.cpp
+        load_balancing.cpp
+    )
+    target_link_libraries(snapllm_load_balancing_test PRIVATE snapllm_server_security)
     add_executable(snapllm_remote_address_test
         ${CMAKE_SOURCE_DIR}/tests/remote_address_test.cpp
         remote_address.cpp
@@ -256,7 +263,7 @@ if(BUILD_TESTING)
         audit_log.cpp
     )
     target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
-    foreach(test audit_log model_routes remote_address reply_parser tool_messages)
+    foreach(test audit_log load_balancing model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

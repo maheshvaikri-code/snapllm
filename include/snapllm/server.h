@@ -64,6 +64,7 @@
 #include <memory>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <vector>
 #include <unordered_map>
 #include <mutex>
@@ -202,6 +203,8 @@ private:
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
     std::unique_ptr<RemoteServers> remote_;
+    ChatPlacement placement_;
+    std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
     WrongKeyCounter wrong_keys_;
     WorkspacePaths workspace_paths_;
@@ -260,16 +263,21 @@ private:
                               const Caller& caller);
     /// The loaded text models, followed by those on other servers.
     std::vector<std::string> text_models() const;
-    /// The text models to try for a request, best first. Sends an error and returns
-    /// an empty list if there is none. Models on other servers are only used if the
+    /// The text models that a request may use. Sends an error and returns an empty
+    /// choice if there is none. Models on other servers are only used if the
     /// request names them or a route with them.
-    std::vector<std::string> pick_text_models(const RouteRequest& request, const Caller& caller,
-                                              httplib::Response& res, bool local_only = false);
+    ModelChoice pick_text_models(const RouteRequest& request, const Caller& caller,
+                                 httplib::Response& res, bool local_only = false);
+    /// Chats in progress by server name; those on this computer under "".
+    std::map<std::string, size_t> chats_in_progress();
+    /// The models of a choice, best first at this moment.
+    std::vector<std::string> arrange(const ModelChoice& choice, const std::string& preferred = {},
+                                     uint64_t turn = 0);
     /// Sends the error of a choice that found no model.
     void send_choice_error(const ModelChoice& choice, httplib::Response& res);
-    /// Chats with the first model. If it fails before it wrote anything, the next one
+    /// Chats with the best model. If it fails before it wrote anything, the next one
     /// takes over. `model` is the one in use, already while the callback runs.
-    void chat_with_fallback(const std::vector<std::string>& models,
+    void chat_with_fallback(const ModelChoice& choice,
                             const std::vector<ChatMessageData>& messages,
                             const TokenCallback& callback, const ChatOptions& options,
                             ChatStats& stats, std::string& model);
