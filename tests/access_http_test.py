@@ -656,7 +656,7 @@ def check_backup(server, home):
     # The same with the command line, on a new computer
     def run(env, *arguments, words=passphrase):
         done = subprocess.run([server.binary, *arguments], env=env, input=words + "\n", capture_output=True,
-                              text=True, timeout=60)
+                              encoding="utf-8", errors="replace", timeout=60)
         return done.returncode, done.stdout + done.stderr
 
     file = home / "test.snapbackup"
