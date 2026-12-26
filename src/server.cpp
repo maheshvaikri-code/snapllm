@@ -73,6 +73,7 @@ namespace fs = std::filesystem;
 #include <limits>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 #include <thread>
 
@@ -559,6 +560,31 @@ static bool write_config_file(const std::string& path, const json& payload, std:
 // Constants
 static constexpr const char* MIMETYPE_JSON = "application/json; charset=utf-8";
 static constexpr const char* MIMETYPE_SSE = "text/event-stream";
+
+/// Text given as a string or as an array of Anthropic text blocks.
+static bool read_text_content(const json& value, std::string& text) {
+    if (value.is_string()) {
+        text = value.get<std::string>();
+        return true;
+    }
+    if (!value.is_array()) return false;
+    text.clear();
+    for (const auto& block : value) {
+        if (!block.is_object() || block.value("type", json()) != "text" ||
+            !block.contains("text") || !block["text"].is_string()) {
+            return false;
+        }
+        if (!text.empty()) text += "\n\n";
+        text += block["text"].get<std::string>();
+    }
+    return true;
+}
+
+static std::string trim_blank(const std::string& text) {
+    const size_t first = text.find_first_not_of(" \r\n\t");
+    if (first == std::string::npos) return "";
+    return text.substr(first, text.find_last_not_of(" \r\n\t") - first + 1);
+}
 // Shared DiffusionBridge instance (initialized lazily)
 #ifdef SNAPLLM_HAS_DIFFUSION
 static DiffusionBridge* get_diffusion_bridge(const std::string& workspace_root) {
@@ -858,6 +884,15 @@ void SnapLLMServer::record_chat_metrics(const std::string& model_id, const ChatS
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     model_metrics_[model_id].last_tokens_per_second =
         static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms;
+}
+
+ChatOptions SnapLLMServer::default_chat_options() const {
+    ChatOptions options;
+    std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+    options.context_size = config_.chat_context_size;
+    options.compaction = config_.context_compaction;
+    options.compaction_percent = config_.compaction_percent;
+    return options;
 }
 
 void SnapLLMServer::model_request_started(const std::string& model_id) {
@@ -1893,7 +1928,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 {message.value("role", "user"), message.value("content", "")});
         }
 
-        ChatOptions options;
+        ChatOptions options = default_chat_options();
         options.max_tokens = max_tokens;
         options.temperature = temperature;
         options.top_p = top_p;
@@ -1901,12 +1936,6 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         options.repeat_penalty = repeat_penalty;
         options.reuse_session = use_context_cache;
         options.no_think = !enable_thinking;
-        {
-            std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
-            options.context_size = config_.chat_context_size;
-            options.compaction = config_.context_compaction;
-            options.compaction_percent = config_.compaction_percent;
-        }
         if (body.contains("context_compaction")) {
             if (!body["context_compaction"].is_boolean()) {
                 send_error(res, "'context_compaction' must be a boolean");
@@ -2124,10 +2153,10 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
         // System prompt (Anthropic puts it at top level, not in messages)
         std::string system_prompt;
-        if (!read_bounded_string(
-                body, "system", "", limits::kMaximumPromptBytes,
-                true, system_prompt, validation_error)) {
-            send_error(res, validation_error);
+        if (body.contains("system") &&
+            (!read_text_content(body["system"], system_prompt) ||
+             system_prompt.size() > limits::kMaximumPromptBytes)) {
+            send_error(res, "'system' must be a string or an array of text blocks within the request limits");
             return;
         }
 
@@ -2185,11 +2214,9 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             }
         }
 
-        // Build prompt from messages
-        std::string prompt;
-        if (!system_prompt.empty()) {
-            prompt = "System: " + system_prompt + "\n\n";
-        }
+        // Everything that is not part of the conversation goes into the system message
+        std::string prompt = system_prompt;
+        if (!prompt.empty() && (has_tools || extended_thinking_enabled)) prompt += "\n\n";
 
         // Add tool definitions to system prompt if tools are provided
         if (has_tools && !tools.empty()) {
@@ -2223,6 +2250,9 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             prompt += "The thinking section helps you work through complex problems methodically.\n\n";
         }
 
+        std::vector<ChatMessageData> chat_messages;
+        if (!prompt.empty()) chat_messages.push_back({"system", prompt});
+
         if (body.contains("messages") && body["messages"].is_array() &&
             limits::is_valid_message_count(body["messages"].size())) {
             std::size_t prompt_bytes = prompt.size();
@@ -2233,6 +2263,10 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     return;
                 }
                 std::string role = msg.value("role", "user");
+                if (role != "user" && role != "assistant" && role != "system") {
+                    send_error(res, "Message 'role' must be 'user' or 'assistant'");
+                    return;
+                }
 
                 // Anthropic content can be string or array of content blocks
                 std::string content;
@@ -2275,7 +2309,12 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             content += "\n```tool_call\n{\"name\": \"" + tool_name + "\", \"input\": " + tool_input.dump() + "}\n```\n";
                         } else if (block_type == "tool_result") {
                             // User's tool result
-                            std::string tool_content = block.value("content", "");
+                            std::string tool_content;
+                            if (block.contains("content") &&
+                                !read_text_content(block["content"], tool_content)) {
+                                send_error(res, "Tool result 'content' must be a string or an array of text blocks");
+                                return;
+                            }
                             content += "\nTool Result: " + tool_content + "\n";
                         }
                     }
@@ -2290,17 +2329,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }
                 prompt_bytes += content.size();
 
-                if (role == "user") {
-                    prompt += "\n\nHuman: " + content;
-                } else if (role == "assistant") {
-                    prompt += "\n\nAssistant: " + content;
-                }
-                if (prompt.size() > limits::kMaximumPromptBytes) {
-                    send_error(res, "Combined prompt exceeds the request limits");
-                    return;
-                }
+                chat_messages.push_back({role, content});
             }
-            prompt += "\n\nAssistant:";
         } else {
             json error = {
                 {"type", "error"},
@@ -2343,6 +2373,13 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         // Generate message ID (Anthropic format: msg_...)
         std::string message_id = "msg_" + generate_completion_id().substr(9);
 
+        ChatOptions options = default_chat_options();
+        options.max_tokens = max_tokens;
+        options.temperature = temperature;
+        options.top_p = top_p;
+        options.top_k = top_k > 0 ? top_k : 40;
+        options.no_think = !extended_thinking_enabled;
+
         if (stream) {
             // SSE Streaming response (Anthropic format)
             res.set_header("Cache-Control", "no-cache");
@@ -2350,181 +2387,151 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, prompt, max_tokens, temperature, top_p, top_k,
-                 message_id, current_model](size_t /*offset*/, httplib::DataSink& sink) {
+                [this, chat_messages, options, message_id, current_model](
+                    size_t /*offset*/, httplib::DataSink& sink) {
+                    const auto send_event = [&sink](const char* event, const json& data) {
+                        const std::string text = std::string("event: ") + event +
+                            "\ndata: " + dump_response(data) + "\n\n";
+                        sink.write(text.data(), text.size());
+                    };
 
-                    // Send message_start event
-                    json message_start = {
-                        {"type", "message_start"},
-                        {"message", {
-                            {"id", message_id},
-                            {"type", "message"},
-                            {"role", "assistant"},
-                            {"content", json::array()},
-                            {"model", current_model},
-                            {"stop_reason", nullptr},
-                            {"stop_sequence", nullptr},
-                            {"usage", {
-                                {"input_tokens", estimate_tokens(prompt)},
-                                {"output_tokens", 0}
+                    ChatStats stats;
+                    bool started = false;
+                    // Sent with the first token, when the prompt size is known
+                    const auto start_message = [&] {
+                        if (std::exchange(started, true)) return;
+                        send_event("message_start", {
+                            {"type", "message_start"},
+                            {"message", {
+                                {"id", message_id},
+                                {"type", "message"},
+                                {"role", "assistant"},
+                                {"content", json::array()},
+                                {"model", current_model},
+                                {"stop_reason", nullptr},
+                                {"stop_sequence", nullptr},
+                                {"usage", {
+                                    {"input_tokens", stats.prompt_tokens},
+                                    {"output_tokens", 0}
+                                }}
                             }}
-                        }}
-                    };
-                    std::string start_data = "event: message_start\ndata: " + dump_response(message_start) + "\n\n";
-                    sink.write(start_data.data(), start_data.size());
-
-                    // Send content_block_start
-                    json block_start = {
-                        {"type", "content_block_start"},
-                        {"index", 0},
-                        {"content_block", {
-                            {"type", "text"},
-                            {"text", ""}
-                        }}
-                    };
-                    std::string block_start_data = "event: content_block_start\ndata: " + dump_response(block_start) + "\n\n";
-                    sink.write(block_start_data.data(), block_start_data.size());
-
-                    // Generate with streaming callback
-                    int output_tokens = 0;
-                    Utf8StreamBuffer utf8;
-                    const auto send_text = [&sink](const std::string& text) {
-                        json delta = {
-                            {"type", "content_block_delta"},
+                        });
+                        send_event("content_block_start", {
+                            {"type", "content_block_start"},
                             {"index", 0},
-                            {"delta", {
-                                {"type", "text_delta"},
-                                {"text", text}
-                            }}
-                        };
-                        std::string delta_data = "event: content_block_delta\ndata: " + dump_response(delta) + "\n\n";
-                        sink.write(delta_data.data(), delta_data.size());
+                            {"content_block", {{"type", "text"}, {"text", ""}}}
+                        });
                     };
-                    auto stream_start = std::chrono::high_resolution_clock::now();
-                    manager_->generate_streaming_for_model(
-                        current_model, prompt,
-                        [&sink, &utf8, &send_text, &output_tokens](
-                            const std::string& token, int /*token_id*/, bool is_eos) -> bool {
 
+                    Utf8StreamBuffer utf8;
+                    chat::EmptyThinkFilter think_filter;
+                    manager_->chat(
+                        current_model, chat_messages,
+                        [&](const std::string& token, int /*token_id*/, bool is_done) {
                             if (!sink.is_writable()) {
                                 return false;  // Client disconnected
                             }
-
-                            output_tokens++;
-
-                            // Send content_block_delta once a whole character is ready
-                            const std::string text = utf8.push(token);
-                            if (!text.empty()) {
-                                send_text(text);
+                            if (!stats.error.empty()) return true;  // Reported below
+                            start_message();
+                            std::string text = utf8.push(token);
+                            if (is_done) text += utf8.finish();
+                            if (options.no_think) {
+                                text = think_filter.push(text);
+                                if (is_done) text += think_filter.finish();
                             }
-
-                            return !is_eos;  // Continue if not end of sequence
+                            if (!text.empty()) {
+                                send_event("content_block_delta", {
+                                    {"type", "content_block_delta"},
+                                    {"index", 0},
+                                    {"delta", {{"type", "text_delta"}, {"text", text}}}
+                                });
+                            }
+                            return sink.is_writable();
                         },
-                        static_cast<size_t>(max_tokens),
-                        temperature, top_p, top_k > 0 ? top_k : 40, 1.1f
-                    );
-                    auto stream_end = std::chrono::high_resolution_clock::now();
-                    double latency_ms = std::chrono::duration<double, std::milli>(stream_end - stream_start).count();
+                        options, stats);
 
-                    total_tokens_ += output_tokens;
-                    record_model_metrics(current_model, static_cast<uint64_t>(output_tokens), latency_ms);
-
-                    const std::string leftover = utf8.finish();
-                    if (!leftover.empty()) {
-                        send_text(leftover);
+                    if (!stats.error.empty()) {
+                        total_errors_++;
+                        send_event("error", {
+                            {"type", "error"},
+                            {"error", {{"type", "invalid_request_error"}, {"message", stats.error}}}
+                        });
+                        sink.done();
+                        return false;
                     }
 
-                    // Send content_block_stop
-                    json block_stop = {
-                        {"type", "content_block_stop"},
-                        {"index", 0}
-                    };
-                    std::string block_stop_data = "event: content_block_stop\ndata: " + dump_response(block_stop) + "\n\n";
-                    sink.write(block_stop_data.data(), block_stop_data.size());
-
-                    // Send message_delta with final usage
-                    json message_delta = {
+                    start_message();
+                    send_event("content_block_stop", {{"type", "content_block_stop"}, {"index", 0}});
+                    send_event("message_delta", {
                         {"type", "message_delta"},
                         {"delta", {
-                            {"stop_reason", "end_turn"},
+                            {"stop_reason", stats.hit_length_limit ? "max_tokens" : "end_turn"},
                             {"stop_sequence", nullptr}
                         }},
-                        {"usage", {
-                            {"output_tokens", output_tokens}
-                        }}
-                    };
-                    std::string delta_final = "event: message_delta\ndata: " + dump_response(message_delta) + "\n\n";
-                    sink.write(delta_final.data(), delta_final.size());
-
-                    // Send message_stop
-                    json message_stop = {{"type", "message_stop"}};
-                    std::string stop_data = "event: message_stop\ndata: " + dump_response(message_stop) + "\n\n";
-                    sink.write(stop_data.data(), stop_data.size());
-
+                        {"usage", {{"output_tokens", stats.generated_tokens}}}
+                    });
+                    send_event("message_stop", {{"type", "message_stop"}});
                     sink.done();
-                    return false;  // Done
+
+                    total_tokens_ += stats.generated_tokens;
+                    record_chat_metrics(current_model, stats);
+                    // The client has the full reply, so this does not delay it
+                    if (!stats.raw_reply.empty()) {
+                        manager_->get_bridge()->compact_chat(
+                            current_model, chat_messages, stats.raw_reply, options);
+                    }
+                    return false;
                 }
             );
 
         } else {
             // Non-streaming response (Anthropic format)
-            auto start_time = std::chrono::high_resolution_clock::now();
-
-            size_t actual_tokens = 0;
-            std::string result = manager_->generate_for_model(
-                current_model, prompt, static_cast<size_t>(max_tokens), &actual_tokens,
-                temperature, top_p, top_k > 0 ? top_k : 40, 1.1f
-            );
-
-            auto end_time = std::chrono::high_resolution_clock::now();
-            double generation_time = std::chrono::duration<double>(end_time - start_time).count();
-
-            int input_tokens = estimate_tokens(prompt);
-            int output_tokens = static_cast<int>(actual_tokens);
-            if (output_tokens == 0) {
-                output_tokens = estimate_tokens(result);
+            Utf8StreamBuffer utf8;
+            std::string result;
+            ChatStats stats;
+            manager_->chat(
+                current_model, chat_messages,
+                [&](const std::string& token, int /*token_id*/, bool is_done) {
+                    result += utf8.push(token);
+                    if (is_done) result += utf8.finish();
+                    return true;
+                },
+                options, stats);
+            if (!stats.error.empty()) {
+                total_errors_++;
+                res.status = 400;
+                res.set_content(dump_response(json{
+                    {"type", "error"},
+                    {"error", {{"type", "invalid_request_error"}, {"message", stats.error}}}
+                }), MIMETYPE_JSON);
+                return;
             }
-            double latency_ms = generation_time * 1000.0;
+            result = chat::visible_reply(result);
 
-            total_tokens_ += output_tokens;
-            record_model_metrics(current_model, static_cast<uint64_t>(output_tokens), latency_ms);
+            total_tokens_ += stats.generated_tokens;
+            record_chat_metrics(current_model, stats);
 
             // Check if the response contains a tool call or thinking
             json content_array = json::array();
-            std::string stop_reason = "end_turn";
+            std::string stop_reason = stats.hit_length_limit ? "max_tokens" : "end_turn";
 
-            // Process extended thinking if enabled - look for <thinking> tags
+            // Models use their own <think> tags or the <thinking> tags asked for above
             std::string remaining_result = result;
             if (extended_thinking_enabled) {
-                size_t think_start = result.find("<thinking>");
-                size_t think_end = result.find("</thinking>");
-
-                if (think_start != std::string::npos && think_end != std::string::npos && think_end > think_start) {
-                    // Extract thinking content
-                    std::string thinking_content = result.substr(think_start + 10, think_end - think_start - 10);
-
-                    // Trim whitespace
-                    while (!thinking_content.empty() && (thinking_content.front() == '\n' || thinking_content.front() == ' ')) {
-                        thinking_content.erase(0, 1);
-                    }
-                    while (!thinking_content.empty() && (thinking_content.back() == '\n' || thinking_content.back() == ' ')) {
-                        thinking_content.pop_back();
-                    }
-
-                    // Add thinking block to content array
-                    content_array.push_back({
-                        {"type", "thinking"},
-                        {"thinking", thinking_content}
-                    });
-
-                    // Get the text after thinking
-                    remaining_result = result.substr(think_end + 11);
-                    // Trim leading whitespace
-                    while (!remaining_result.empty() && (remaining_result.front() == '\n' || remaining_result.front() == ' ')) {
-                        remaining_result.erase(0, 1);
-                    }
-
-                    std::cout << "[Server] Extended thinking: " << thinking_content.length() << " chars" << std::endl;
+                std::string thinking;
+                for (const std::string tag : {"think", "thinking"}) {
+                    const std::string open = "<" + tag + ">";
+                    const std::string close = "</" + tag + ">";
+                    const size_t start = remaining_result.find(open);
+                    const size_t end = remaining_result.find(close);
+                    if (start == std::string::npos || end == std::string::npos || end < start) continue;
+                    const std::string part = trim_blank(
+                        remaining_result.substr(start + open.size(), end - start - open.size()));
+                    if (!part.empty()) thinking += (thinking.empty() ? "" : "\n\n") + part;
+                    remaining_result = trim_blank(remaining_result.substr(end + close.size()));
+                }
+                if (!thinking.empty()) {
+                    content_array.push_back({{"type", "thinking"}, {"thinking", thinking}});
                 }
             }
 
@@ -2624,15 +2631,15 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 {"stop_reason", stop_reason},
                 {"stop_sequence", nullptr},
                 {"usage", {
-                    {"input_tokens", input_tokens},
-                    {"output_tokens", output_tokens}
+                    {"input_tokens", stats.prompt_tokens},
+                    {"output_tokens", stats.generated_tokens}
                 }}
             };
 
             send_json(res, dump_response(response));
 
-            std::cout << "[Server] Anthropic Messages API: Generated " << output_tokens
-                      << " tokens in " << generation_time << "s" << std::endl;
+            std::cout << "[Server] Anthropic Messages API: Generated " << stats.generated_tokens
+                      << " tokens in " << stats.generation_ms / 1000.0 << "s" << std::endl;
         }
 
     } catch (const json::exception&) {
@@ -4901,7 +4908,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             send_error(res, validation_error);
             return;
         }
-        config.stream = body.value("stream", false);
+        const bool stream = body.value("stream", false);
         if (body.contains("chat_template_kwargs")) {
             const auto& kwargs = body["chat_template_kwargs"];
             if (!kwargs.is_object() || (kwargs.contains("enable_thinking") &&
@@ -4919,47 +4926,99 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
         std::cout << "[Server] Query with context '" << context_id
                   << "' (" << query.size() << " bytes)" << std::endl;
 
-        auto start_time = std::chrono::high_resolution_clock::now();
+        const auto error_status = [](ContextQueryResult::Status status) {
+            using Status = ContextQueryResult::Status;
+            return status == Status::ContextNotFound ? 404 :
+                   status == Status::TooLong ? 400 :
+                   status == Status::ModelNotLoaded || status == Status::ModelChanged ? 409 :
+                   status == Status::Unsupported ? 501 : 503;
+        };
+        const auto to_json = [context_id](const ContextQueryResult& result, double total_time_ms) {
+            return json{
+                {"status", "success"},
+                {"context_id", context_id},
+                {"response", result.text},
+                {"finish_reason", result.cut_off_by.empty() ? "stop" : "length"},
+                {"cut_off_by", result.cut_off_by.empty() ? json(nullptr) : json(result.cut_off_by)},
+                {"cache_hit", result.cache_hit},
+                {"usage", {
+                    {"context_tokens", result.usage.context_tokens},
+                    {"query_tokens", result.usage.query_tokens},
+                    {"generated_tokens", result.usage.generated_tokens},
+                    {"total_tokens", result.usage.context_tokens + result.usage.query_tokens + result.usage.generated_tokens}
+                }},
+                {"latency_ms", result.latency_ms},
+                {"total_time_ms", total_time_ms},
+                {"speedup", result.cache_hit ? "indexed cache lookup" : "uncached"}
+            };
+        };
+        const auto milliseconds_since = [](std::chrono::steady_clock::time_point start) {
+            return std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+        };
 
-        // Execute query with cached KV
-        ContextQueryResult result = context_manager_->query(handle, query, config);
+        if (stream) {
+            // Known before streaming starts, so it can still set the HTTP status
+            if (!manager_->is_loaded(metadata->model_id)) {
+                send_error(res, "Load the model '" + metadata->model_id + "' to use this context",
+                           "context_query_error", 409);
+                return;
+            }
+            res.set_header("Cache-Control", "no-cache");
+            res.set_header("Connection", "keep-alive");
+            res.set_chunked_content_provider(
+                MIMETYPE_SSE,
+                [this, handle, query, config, error_status, to_json, milliseconds_since](
+                    size_t /*offset*/, httplib::DataSink& sink) {
+                    const auto send = [&sink](const std::string& data) {
+                        const std::string event = "data: " + data + "\n\n";
+                        sink.write(event.data(), event.size());
+                    };
+                    const auto start = std::chrono::steady_clock::now();
+                    Utf8StreamBuffer utf8;
+                    chat::EmptyThinkFilter think_filter;
+                    const auto result = context_manager_->query_streaming(
+                        handle, query,
+                        [&](const std::string& token, int /*token_id*/, bool is_done) {
+                            if (!sink.is_writable()) return false;  // Client disconnected
+                            std::string text = utf8.push(token);
+                            if (is_done) text += utf8.finish();
+                            text = think_filter.push(text);
+                            if (is_done) text += think_filter.finish();
+                            if (!text.empty()) send(dump_response(json{{"content", text}}));
+                            return sink.is_writable();
+                        },
+                        config);
+                    if (result.ok()) {
+                        send(dump_response(to_json(result, milliseconds_since(start))));
+                    } else {
+                        total_errors_++;
+                        send(dump_response(json{{"error", {
+                            {"message", result.error_message.empty()
+                                ? "Context query failed" : result.error_message},
+                            {"type", "context_query_error"},
+                            {"code", error_status(result.status)}
+                        }}}));
+                    }
+                    send("[DONE]");
+                    sink.done();
+                    return false;
+                });
+            return;
+        }
+
+        const auto start = std::chrono::steady_clock::now();
+        const ContextQueryResult result = context_manager_->query(handle, query, config);
         if (!result.ok()) {
-            const int status =
-                result.status == ContextQueryResult::Status::ContextNotFound ? 404 :
-                result.status == ContextQueryResult::Status::TooLong ? 400 :
-                result.status == ContextQueryResult::Status::ModelNotLoaded ||
-                result.status == ContextQueryResult::Status::ModelChanged ? 409 :
-                result.status == ContextQueryResult::Status::Unsupported ? 501 : 503;
             send_error(
                 res,
                 result.error_message.empty() ? "Context query failed" : result.error_message,
                 "context_query_error",
-                status);
+                error_status(result.status));
             return;
         }
-
-        auto end_time = std::chrono::high_resolution_clock::now();
-        double total_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
-
-        json response = {
-            {"status", "success"},
-            {"context_id", context_id},
-            {"response", result.text},
-            {"finish_reason", result.cut_off_by.empty() ? "stop" : "length"},
-            {"cut_off_by", result.cut_off_by.empty() ? json(nullptr) : json(result.cut_off_by)},
-            {"cache_hit", result.cache_hit},
-            {"usage", {
-                {"context_tokens", result.usage.context_tokens},
-                {"query_tokens", result.usage.query_tokens},
-                {"generated_tokens", result.usage.generated_tokens},
-                {"total_tokens", result.usage.context_tokens + result.usage.query_tokens + result.usage.generated_tokens}
-            }},
-            {"latency_ms", result.latency_ms},
-            {"total_time_ms", total_time_ms},
-            {"speedup", result.cache_hit ? "indexed cache lookup" : "uncached"}
-        };
-
-        send_json(res, dump_response(response));
+        const double total_time_ms = milliseconds_since(start);
+        send_json(res, dump_response(to_json(result, total_time_ms)));
 
         std::cout << "[Server] Query completed in " << total_time_ms << "ms"
                   << (result.cache_hit ? " (cache hit)" : "") << std::endl;

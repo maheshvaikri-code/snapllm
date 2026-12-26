@@ -225,6 +225,8 @@ private:
     std::atomic<uint64_t> routing_cursor_{0};
 
     void record_chat_metrics(const std::string& model_id, const ChatStats& stats);
+    /// Chat options as set in Settings.
+    ChatOptions default_chat_options() const;
     void record_model_metrics(const std::string& model_id, uint64_t tokens_generated,
                               double latency_ms, uint64_t request_count = 1);
     void model_request_started(const std::string& model_id);

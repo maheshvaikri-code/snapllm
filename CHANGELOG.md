@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `/v1/messages` uses the model's own chat format, like `/v1/chat/completions`.
+  Before, replies could repeat the question or contain "Human:" and "Assistant:".
+  It also keeps the chat loaded between messages, follows the Conversation Size
+  and compaction settings, and reports real token counts and `max_tokens` stops.
+- `/v1/messages` accepts `system` and tool results as arrays of text blocks, and
+  asks reasoning models to answer directly unless `thinking` is enabled.
+- Fix a stray `<think>` at the start of some Qwen3 replies when reasoning is off, in
+  chats, `/v1/messages` and context queries.
+- Context queries support `"stream": true`; it was ignored before.
+- Update the GitHub Actions to versions that run on Node.js 24.
+
 ## 1.18.0
 
 There were no Windows, Linux or macOS downloads for 1.17.46. If you use the

@@ -196,6 +196,30 @@ void run(const fs::path& root) {
         // Before, a query changed or lost the cached state
         expect(ask(contexts, first).text == answer, "the same question gets the same answer");
 
+        snapllm::ContextQueryConfig config;
+        config.max_tokens = 24;
+        config.temperature = 0.0f;
+        config.context_size = 1024;
+        std::string streamed;
+        int calls = 0;
+        const auto stream = [&](const std::string& token, int, bool) {
+            streamed += token;
+            ++calls;
+            return true;
+        };
+        const auto whole = contexts.query(first, "How many days?", config);
+        const auto live = contexts.query_streaming(first, "How many days?", stream, config);
+        expect(live.ok() && live.text == whole.text && calls > 1 &&
+                   snapllm::chat::visible_reply(streamed) == whole.text,
+               "a streamed answer is the same as a whole one");
+        calls = 0;
+        snapllm::ContextHandle missing;
+        missing.id = "ctx_missing";
+        missing.valid = true;
+        expect(contexts.query_streaming(missing, "Hello", stream, config).status ==
+                       ContextQueryResult::Status::ContextNotFound && calls == 0,
+               "a streaming error is returned, not sent as text");
+
         const auto again = contexts.ingest_sync(document(text), &result);
         expect(again.id == first.id && result.reused && contexts.count() == 1,
                "the same text is not ingested twice");

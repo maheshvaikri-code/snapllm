@@ -249,7 +249,6 @@ struct ContextQueryConfig {
     float top_p = 0.95f;
     int top_k = 40;
     float repeat_penalty = 1.1f;
-    bool stream = false;
     bool no_think = false;    ///< Ask reasoning models to answer directly
     int context_size = 8192;  ///< Tokens for the document, question and answer
 };
@@ -418,10 +417,10 @@ public:
      * @param query Query text
      * @param callback Token callback
      * @param config Query configuration
-     * @return Number of tokens generated
+     * @return Query result; errors are not sent to the callback
      */
     using TokenCallback = std::function<bool(const std::string& token, int token_id, bool is_done)>;
-    size_t query_streaming(
+    ContextQueryResult query_streaming(
         const ContextHandle& handle,
         const std::string& query,
         TokenCallback callback,
