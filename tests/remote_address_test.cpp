@@ -3,6 +3,10 @@
 #include <iostream>
 #include <string>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+
 using namespace snapllm;
 
 namespace {
@@ -72,8 +76,10 @@ int main() {
     check(classify_address(Bytes{0x26, 0x06, 0x47}) == AddressKind::Internet, "public IPv6");
 
 #ifdef _WIN32
-    // The lookup needs Winsock to be started, which the HTTP library does in the server
-#else
+    // The lookup needs it. In the server the HTTP library does this.
+    WSADATA winsock;
+    check(WSAStartup(MAKEWORD(2, 2), &winsock) == 0, "Winsock");
+#endif
     check(refused("http://127.0.0.1:8000").empty(), "local server");
     check(refused("http://192.168.1.20:8000").empty(), "private server");
     check(!refused("http://169.254.169.254").empty(), "cloud metadata");
@@ -82,11 +88,10 @@ int main() {
     check(refused("https://8.8.8.8").empty(), "internet with https");
     check(!refused("http://2852039166").empty(), "metadata address as one number");
     check(!refused("http://0").empty(), "0 is not a way to this computer");
-#endif
-
-    if (failures == 0) std::cout << "All remote address tests passed" << std::endl;
     check(refused("https://8.8.8.8", true).empty(), "a provider");
     check(refused("https://8.8.8.8", false).find("cloud provider") != std::string::npos, "the internet needs permission");
     check(refused("http://10.0.0.5", false).empty(), "private networks do not");
+
+    if (failures == 0) std::cout << "All remote address tests passed" << std::endl;
     return failures == 0 ? 0 : 1;
 }
