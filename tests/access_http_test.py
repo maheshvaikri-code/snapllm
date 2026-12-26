@@ -674,7 +674,7 @@ def check_backup(server, home):
     other = Server(server.binary, new_home, new_home / "workspace", ADMIN)
     try:
         check(other.call("GET", "/v1/models", key=made["api_key"])[0] == 200, "restored key works")
-        entry = other.call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"][0]
+        entry = other.call("POST", "/api/v1/servers/box/check", key=ADMIN)[1]["server"]  # Waits for the result
         check(entry["has_api_key"] and "decrypted" not in entry["error"], "restored server", entry)
     finally:
         other.stop()
