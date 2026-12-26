@@ -460,8 +460,8 @@ Request:
 }
 ```
 
-Chat completions stream by default. Set `"stream": false` when a buffered
-JSON response is required.
+Set `"stream": true` to get the reply while it is written. For tools, see
+[Tool Calling with the OpenAI API](DEVELOPER_GUIDE.md#tool-calling-with-the-openai-api).
 
 Response:
 ```json

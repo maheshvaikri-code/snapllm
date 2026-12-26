@@ -28,6 +28,7 @@ set(SNAPLLM_SOURCES
     access_control.cpp          # Named API keys, limits and token usage
     model_routes.cpp            # Names that stand for a list of models
     reply_parser.cpp            # Tool calls and reasoning in replies
+    tool_messages.cpp           # Tools, tool calls and results in requests
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
 )
@@ -221,7 +222,14 @@ if(BUILD_TESTING)
         reply_parser.cpp
     )
     target_include_directories(snapllm_reply_parser_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
-    foreach(test model_routes reply_parser)
+    add_executable(snapllm_tool_messages_test
+        ${CMAKE_SOURCE_DIR}/tests/tool_messages_test.cpp
+        tool_messages.cpp
+        reply_parser.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_tool_messages_test PRIVATE snapllm_server_security)
+    foreach(test model_routes reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

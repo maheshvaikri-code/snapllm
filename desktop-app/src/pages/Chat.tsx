@@ -115,7 +115,6 @@ interface GenerationSettings {
   presence_penalty: number;
   frequency_penalty: number;
   seed: number;
-  stop_sequences: string[];
   system_prompt: string;
   filter_chain_of_thought: boolean;
   enable_extended_thinking: boolean;
@@ -155,10 +154,6 @@ const PRESETS = {
   },
 };
 
-const DEFAULT_STOP_SEQUENCES = [
-  '**END OF RESPONSE**', '</think>', '<end_of_turn>', '<|eot_id|>', '<|end|>', '</s>',
-];
-
 // ============================================================================
 // Main Component
 // ============================================================================
@@ -192,7 +187,6 @@ export default function Chat() {
     presence_penalty: 0.0,
     frequency_penalty: 0.0,
     seed: -1,
-    stop_sequences: DEFAULT_STOP_SEQUENCES,
     system_prompt: 'You are a helpful, harmless, and honest AI assistant.',
     filter_chain_of_thought: true,
     enable_extended_thinking: false,
@@ -702,7 +696,6 @@ export default function Chat() {
           presence_penalty: settings.presence_penalty,
           frequency_penalty: settings.frequency_penalty,
           seed: settings.seed === -1 ? undefined : settings.seed,
-          stop: settings.stop_sequences.length > 0 ? settings.stop_sequences : undefined,
           enable_thinking: settings.enable_extended_thinking,
           thinking_budget_tokens: settings.thinking_budget_tokens,
           use_context_cache: settings.use_context_cache,
@@ -842,7 +835,6 @@ export default function Chat() {
         presence_penalty: settings.presence_penalty,
         frequency_penalty: settings.frequency_penalty,
         seed: settings.seed === -1 ? undefined : settings.seed,
-        stop: settings.stop_sequences.length > 0 ? settings.stop_sequences : undefined,
         chat_template_kwargs: { enable_thinking: settings.enable_extended_thinking },
         // Extended thinking configuration (Anthropic-style)
         ...(settings.enable_extended_thinking && {

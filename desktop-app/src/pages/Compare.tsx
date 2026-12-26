@@ -429,7 +429,6 @@ export default function Compare() {
           temperature: 0.7,
           top_p: 0.95,
           repeat_penalty: 1.1,
-          stop: ['**END OF RESPONSE**', '</think>', '\n\n\n\n', 'User:', '<|end|>', '</s>'],
         });
 
         const latencyMs = Date.now() - startTime;

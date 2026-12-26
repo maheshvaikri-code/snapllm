@@ -44,9 +44,68 @@ void check(const std::string& reply, const std::string& expected, bool thinking 
                   << "\n  actual   " << actual << "\n";
     }
 }
+
+/// The answer up to the stop sequence, whatever the pieces are. "." marks a found one.
+void check_stop(const std::string& reply, const std::vector<std::string>& stops, const std::string& expected) {
+    for (const size_t step : {size_t{1}, size_t{2}, size_t{3}, size_t{7}, size_t{1000}}) {
+        StopFilter filter(stops);
+        std::string actual;
+        for (size_t i = 0; i < reply.size(); i += step) actual += filter.push(reply.substr(i, step));
+        actual += filter.push(std::string(), true);
+        if (filter.complete()) actual += ".";
+        if (actual == expected) continue;
+        ++failures;
+        std::cerr << "FAIL stop, step " << step << "\n  reply    " << reply << "\n  expected " << expected
+                  << "\n  actual   " << actual << "\n";
+    }
+}
+
+/// The same behind the parser, as for requests with tools.
+void check_stop_parts(const std::string& reply, const std::string& stop, const std::string& expected) {
+    for (const size_t step : {size_t{1}, size_t{4}, size_t{1000}}) {
+        ReplyParser parser(true, true);
+        StopFilter filter({stop});
+        std::string actual;
+        const auto add = [&](const std::vector<ReplyPart>& parts) {
+            for (const auto& part : parts) {
+                actual += part.kind == ReplyPart::Kind::ToolCall ? "[" + part.tool_name + part.tool_input + "]"
+                        : part.kind == ReplyPart::Kind::Thinking ? "(" + part.text + ")" : part.text;
+            }
+        };
+        for (size_t i = 0; i < reply.size(); i += step) add(filter.push(parser.push(reply.substr(i, step))));
+        add(filter.push(parser.finish(), true));
+        if (step < 1000) {  // Reasoning may arrive in several pieces
+            for (size_t at; (at = actual.find(")(")) != std::string::npos;) actual.erase(at, 2);
+        }
+        if (actual == expected) continue;
+        ++failures;
+        std::cerr << "FAIL stop parts, step " << step << "\n  expected " << expected << "\n  actual   " << actual << "\n";
+    }
+}
 }  // namespace
 
 int main() {
+    check_stop("one two three", {}, "one two three");
+    check_stop("one two three", {"two"}, "one .");
+    check_stop("one two three", {"four", "three", " two"}, "one.");
+    check_stop("one tw", {"two"}, "one tw");
+    check_stop("aab aaab", {"aaab"}, "aab .");
+    check_stop("xabcd", {"abcd", "bc"}, "xa.");
+    check_stop("END of it", {"END"}, ".");
+    check_stop("\n\nHello\n\nworld", {"\n\n"}, "\n\nHello.");
+    check_stop("Gr\xc3\xbc\xc3\x9f" "e", {"\xc3\x9f"}, "Gr\xc3\xbc.");
+    check_stop("<think>\na STOP b\n</think>\n\nyes STOP no", {"STOP"}, "<think>\na STOP b\n</think>\n\nyes .");
+    check_stop("<think>\na\n\nb\n</think>\n\nyes\n\nno", {"\n\n"}, "<think>\na\n\nb\n</think>\n\nyes.");
+    check_stop("<think>\ncut o", {"cut"}, "<think>\ncut o");
+    check_stop("<thin> x", {"x"}, "<thin> .");
+    check_stop("<th", {"x"}, "<th");
+
+    check_stop_parts("Look at END this", "END", "Look at ");
+    check_stop_parts("Look E\n```tool_call\n{\"name\":\"f\",\"input\":{\"a\":\"END\"}}\n```", "END",
+                     "Look E[f{\"a\":\"END\"}]");
+    check_stop_parts("Look END\n```tool_call\n{\"name\":\"f\"}\n```", "END", "Look ");
+    check_stop_parts("<think>END</think>So END", "END", "(END)So ");
+
     check("", "");
     check("  Hello\n\nworld \n", "T:Hello\n\nworld");
     check("a < b and `x` ``` code ``` <thin", "T:a < b and `x` ``` code ``` <thin");

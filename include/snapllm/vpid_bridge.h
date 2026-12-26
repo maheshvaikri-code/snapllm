@@ -12,6 +12,7 @@
 
 #include "vpid_workspace.h"
 #include "cache_precision.h"
+#include "chat_message.h"
 #include "chat_session.h"
 #include "dequant_cache.h"
 #include "vpid_hot_cache.h"
@@ -139,14 +140,6 @@ private:
 };
 
 } // namespace model_lifecycle
-
-/**
- * @brief Chat message data for batch processing
- */
-struct ChatMessageData {
-    std::string role;
-    std::string content;
-};
 
 /**
  * @brief Per-prompt configuration for parallel batch processing

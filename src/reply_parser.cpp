@@ -218,4 +218,79 @@ std::vector<ReplyPart> ReplyParser::finish() {
     return parts;
 }
 
+std::string StopFilter::push(const std::string& text, bool last) {
+    if (complete_) return {};
+    if (stops_.empty()) return text;
+    pending_ += text;
+    std::string decided;
+    const auto release = [&](size_t count) {
+        decided.append(pending_, 0, count);
+        pending_.erase(0, count);
+    };
+
+    while (state_ != State::Answer) {
+        if (state_ == State::Thinking) {
+            const size_t end = pending_.find(close_tag_);
+            if (end == std::string::npos) {
+                release(pending_.size() - (last ? 0 : partial_match(pending_, close_tag_)));
+                return decided;
+            }
+            release(end + close_tag_.size());
+            state_ = State::Start;
+        }
+        release(std::min(pending_.find_first_not_of(kBlank), pending_.size()));
+        if (pending_.empty()) return decided;
+        state_ = State::Answer;
+        for (const std::string open : {"<think>", "<thinking>"}) {
+            if (pending_.compare(0, open.size(), open) == 0) {
+                close_tag_ = closing_of(open);
+                state_ = State::Thinking;
+            } else if (!last && open.compare(0, pending_.size(), pending_) == 0) {
+                state_ = State::Start;
+                return decided;
+            }
+        }
+    }
+
+    // The sequence that is complete first counts, however the text was cut into pieces
+    size_t begin = std::string::npos;
+    size_t end = std::string::npos;
+    size_t keep = 0;
+    for (const auto& stop : stops_) {
+        const size_t found = pending_.find(stop);
+        if (found != std::string::npos && (found + stop.size() < end ||
+                                           (found + stop.size() == end && found < begin))) {
+            begin = found;
+            end = found + stop.size();
+        }
+        if (!last) keep = std::max(keep, partial_match(pending_, stop));
+    }
+    if (begin == std::string::npos) {
+        release(pending_.size() - keep);
+    } else {
+        release(begin);
+        pending_.clear();
+        complete_ = true;
+    }
+    return decided;
+}
+
+std::vector<ReplyPart> StopFilter::push(std::vector<ReplyPart> parts, bool last) {
+    std::vector<ReplyPart> result;
+    const auto add_text = [&](const std::string& text, bool flush) {
+        std::string decided = push(text, flush);
+        if (!decided.empty()) result.push_back({ReplyPart::Kind::Text, std::move(decided), {}, {}});
+    };
+    for (auto& part : parts) {
+        if (part.kind == ReplyPart::Kind::Text) {
+            add_text(part.text, false);
+        } else {
+            add_text({}, true);  // Keep the order
+            if (!complete_) result.push_back(std::move(part));
+        }
+    }
+    if (last) add_text({}, true);
+    return result;
+}
+
 }  // namespace snapllm
