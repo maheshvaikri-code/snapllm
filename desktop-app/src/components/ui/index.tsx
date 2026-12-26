@@ -25,6 +25,24 @@ import {
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'gradient';
 export type ButtonSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
+// Written out in full: Tailwind drops classes whose names are built at runtime
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary: 'btn-primary',
+  secondary: 'btn-secondary',
+  ghost: 'btn-ghost',
+  danger: 'btn-danger',
+  success: 'btn-success',
+  gradient: 'btn-gradient',
+};
+
+const BUTTON_SIZES: Record<ButtonSize, string> = {
+  xs: 'btn-xs',
+  sm: 'btn-sm',
+  md: 'btn-md',
+  lg: 'btn-lg',
+  xl: 'btn-xl',
+};
+
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
@@ -48,7 +66,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ...props
   }, ref) => {
     const baseClasses = clsx(
-      `btn btn-${variant} btn-${size}`,
+      'btn', BUTTON_VARIANTS[variant], BUTTON_SIZES[size],
       fullWidth && 'w-full',
       className
     );
@@ -101,7 +119,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
       <button
         ref={ref}
         className={clsx(
-          `btn btn-${variant} btn-icon`,
+          'btn', BUTTON_VARIANTS[variant], 'btn-icon',
           sizeClasses[size],
           className
         )}
@@ -345,6 +363,15 @@ Select.displayName = 'Select';
 type BadgeVariant = 'default' | 'brand' | 'success' | 'warning' | 'error' | 'info';
 type BadgeSize = 'sm' | 'md';
 
+const BADGE_VARIANTS: Record<BadgeVariant, string> = {
+  default: 'badge-default',
+  brand: 'badge-brand',
+  success: 'badge-success',
+  warning: 'badge-warning',
+  error: 'badge-error',
+  info: 'badge-info',
+};
+
 interface BadgeProps {
   variant?: BadgeVariant;
   size?: BadgeSize;
@@ -363,7 +390,8 @@ export const Badge: React.FC<BadgeProps> = ({
   return (
     <span
       className={clsx(
-        `badge badge-${variant}`,
+        'badge',
+        BADGE_VARIANTS[variant],
         size === 'sm' && 'text-[10px] px-1.5 py-0.5',
         className
       )}

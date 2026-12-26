@@ -146,8 +146,15 @@ std::shared_ptr<ChatSession> VPIDBridge::take_chat_session(
             chat_sessions_.erase(found);
         }
     }
+    const auto mark_in_use = [&] {
+        if (!options.reuse_session) return;
+        std::lock_guard<std::mutex> lock(chat_sessions_mutex_);
+        chat_sessions_in_use_[model_name] = {
+            session, {model_name, session->tokens.size(), llama_n_ctx(session->context), true}};
+    };
     if (session && session->requested_size == options.context_size &&
         session->precision == precision) {
+        mark_in_use();
         return session;
     }
     session = std::make_shared<ChatSession>();
@@ -169,6 +176,7 @@ std::shared_ptr<ChatSession> VPIDBridge::take_chat_session(
         session->lease = std::move(lease);
         if (!context && size <= 2048) return nullptr;
     }
+    mark_in_use();
     return session;
 }
 
@@ -190,6 +198,27 @@ void VPIDBridge::return_chat_session(
         discarded.push_back(std::move(it->second));
         it = chat_sessions_.erase(it);
     }
+}
+
+std::vector<ChatSessionInfo> VPIDBridge::chat_session_infos() {
+    std::vector<ChatSessionInfo> infos;
+    std::lock_guard<std::mutex> lock(chat_sessions_mutex_);
+    for (const auto& [name, session] : chat_sessions_) {
+        infos.push_back({name, session->tokens.size(), llama_n_ctx(session->context), false});
+    }
+    for (auto it = chat_sessions_in_use_.begin(); it != chat_sessions_in_use_.end();) {
+        // Not locked: that could make this thread the one that frees the session
+        if (it->second.session.expired()) {
+            it = chat_sessions_in_use_.erase(it);
+            continue;
+        }
+        if (!chat_sessions_.count(it->first)) infos.push_back(it->second.info);
+        ++it;
+    }
+    std::sort(infos.begin(), infos.end(), [](const auto& a, const auto& b) {
+        return a.model_name < b.model_name;
+    });
+    return infos;
 }
 
 void VPIDBridge::release_chat_sessions() {

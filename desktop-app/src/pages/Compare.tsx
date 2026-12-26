@@ -860,7 +860,7 @@ export default function Compare() {
                           <Hash className="w-3 h-3" />
                           {result.wordCount || 0} words
                         </span>
-                        {/* vPID L2 Cache Hit Indicator */}
+                        {/* Chat cache indicator */}
                         {result.cacheHit !== undefined && (
                           <span className={clsx(
                             'flex items-center gap-1 px-1.5 py-0.5 rounded-full font-medium',
@@ -869,7 +869,7 @@ export default function Compare() {
                               : 'bg-gray-100 dark:bg-gray-800 text-gray-500'
                           )}>
                             <Layers className="w-3 h-3" />
-                            {result.cacheHit ? 'L2 Hit' : 'Miss'}
+                            {result.cacheHit ? 'Chat cache hit' : 'Not cached'}
                           </span>
                         )}
                         {result.speedup && (

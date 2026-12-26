@@ -126,6 +126,37 @@ size_t cache_files(const snapllm::WorkspacePaths& paths) {
     return count;
 }
 
+/// Chats are listed while a reply is written and as long as they stay loaded.
+void check_chat_sessions(snapllm::ModelManager& models) {
+    const auto bridge = models.get_bridge();
+    const auto chat = [&](bool reuse) {
+        snapllm::ChatOptions options;
+        options.max_tokens = 4;
+        options.context_size = 1024;
+        options.reuse_session = reuse;
+        snapllm::ChatStats stats;
+        std::vector<snapllm::ChatSessionInfo> during;
+        bridge->generate_chat("tiny", {{"user", "Hello"}},
+            [&](const std::string&, int, bool) {
+                during = bridge->chat_session_infos();
+                return true;
+            }, options, stats);
+        expect(stats.error.empty(), "a chat works: " + stats.error);
+        return during;
+    };
+    expect(bridge->chat_session_infos().empty(), "no chat is listed at first");
+    expect(chat(false).empty() && bridge->chat_session_infos().empty(),
+           "a chat that is not kept is not listed");
+    const auto during = chat(true);
+    expect(during.size() == 1 && during[0].in_use, "a chat is listed while it replies");
+    const auto after = bridge->chat_session_infos();
+    expect(after.size() == 1 && after[0].model_name == "tiny" && !after[0].in_use &&
+               after[0].token_count > 0 && after[0].context_size == 1024,
+           "a kept chat is listed with its size");
+    bridge->release_chat_sessions();
+    expect(bridge->chat_session_infos().empty(), "a released chat is not listed");
+}
+
 void run(const fs::path& root) {
     const auto paths = snapllm::WorkspacePaths::from_home(root / "workspace");
     for (const auto& directory : paths.get_required_directories()) {
@@ -142,6 +173,8 @@ void run(const fs::path& root) {
         expect(false, "the test model must load");
         return;
     }
+
+    check_chat_sessions(models);
 
     std::string text;
     while (text.size() < 700) text += "Employees get 20 days of vacation. ";

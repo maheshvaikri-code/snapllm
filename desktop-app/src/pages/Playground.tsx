@@ -1018,7 +1018,7 @@ export default function Playground() {
         {/* Main Panel */}
         <div className="flex-1 flex flex-col min-w-0">
           <div className="px-6 py-4 border-b border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-brand-500 to-ai-purple flex items-center justify-center">
                   <Play className="w-5 h-5 text-white" />
@@ -1058,7 +1058,7 @@ export default function Playground() {
             <div className="p-6 space-y-6">
               {/* Endpoint Details */}
               <Card className="p-5">
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
+                <div className="flex flex-col gap-4 2xl:flex-row 2xl:items-end">
                   <div className="flex-1">
                     <label className="label">Endpoint Path</label>
                     <div className="flex items-center gap-2">
@@ -1122,9 +1122,9 @@ export default function Playground() {
               </Card>
 
               {/* Request and Response */}
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 2xl:grid-cols-2 gap-6">
                 <Card className="p-5 flex flex-col min-h-[360px]">
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div>
                       <h3 className="text-sm font-semibold text-surface-900 dark:text-white">Request Body</h3>
                       <p className="text-xs text-surface-500">JSON payload for the request</p>

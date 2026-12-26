@@ -321,7 +321,7 @@ export default function BatchProcessing() {
       </div>
 
       {/* Stats Bar */}
-      <div className="flex items-center gap-4 mb-6 p-4 bg-surface-50 dark:bg-surface-800/50 rounded-xl">
+      <div className="flex flex-wrap items-center gap-4 mb-6 p-4 bg-surface-50 dark:bg-surface-800/50 rounded-xl">
         <div className="flex items-center gap-2">
           <span className="text-sm text-surface-500">Items:</span>
           <Badge variant="default">{batchItems.length}</Badge>

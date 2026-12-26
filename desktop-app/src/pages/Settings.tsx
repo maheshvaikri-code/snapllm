@@ -537,7 +537,7 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm text-surface-600 dark:text-surface-400">
           {config?.config_path ? (
             <span className="inline-flex items-center gap-2">

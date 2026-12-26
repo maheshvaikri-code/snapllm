@@ -5100,6 +5100,16 @@ void SnapLLMServer::handle_context_stats(const httplib::Request& req, httplib::R
         context_manager_->remove_expired();
         auto stats = context_manager_->get_stats();
 
+        json chat_sessions = json::array();
+        for (const auto& chat : manager_->get_bridge()->chat_session_infos()) {
+            chat_sessions.push_back({
+                {"model_id", chat.model_name},
+                {"token_count", chat.token_count},
+                {"context_size", chat.context_size},
+                {"in_use", chat.in_use}
+            });
+        }
+
         json response = {
             {"status", "success"},
             {"stats", {
@@ -5133,7 +5143,8 @@ void SnapLLMServer::handle_context_stats(const httplib::Request& req, httplib::R
                     {"contexts", stats.cold_contexts},
                     {"memory_mb", stats.cold_memory_bytes / (1024.0 * 1024.0)}
                 }}
-            }}
+            }},
+            {"chat_sessions", chat_sessions}
         };
 
         send_json(res, dump_response(response));

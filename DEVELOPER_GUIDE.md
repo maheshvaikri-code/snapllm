@@ -804,9 +804,15 @@ GET /api/v1/contexts/stats
     "cache_misses": 5,
     "hit_rate": 0.95,
     "avg_query_latency_ms": 12.3
-  }
+  },
+  "chat_sessions": [
+    {"model_id": "qwen3-8b", "token_count": 1234, "context_size": 8192, "in_use": false}
+  ]
 }
 ```
+
+`stats` covers ingested documents only. `chat_sessions` lists the chats that are kept in
+memory; while `in_use` is true, `token_count` is the size before the current message.
 
 ---
 

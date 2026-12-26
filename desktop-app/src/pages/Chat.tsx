@@ -582,6 +582,7 @@ export default function Chat() {
 
       // Initialize streaming metrics and refs for reliable access in callbacks
       const streamStartTime = Date.now();
+      let cacheHit: boolean | undefined;
       streamingTextRef.current = '';
       streamingMetricsRef.current = { startTime: streamStartTime, tokenCount: 0 };
       onCompleteCalledRef.current = false;  // Reset guard for new stream
@@ -711,6 +712,7 @@ export default function Chat() {
           // updaters until after onComplete, which would then see no text and
           // drop a reply that arrived in one burst.
           streamingTextRef.current += token.token;
+          cacheHit = token.cache_hit;
           const rawText = streamingTextRef.current;
           // Keep reasoning out of the live transcript when filtering is enabled.
           // The raw buffer remains intact so the final response can still retain
@@ -785,6 +787,7 @@ export default function Chat() {
                 tokensPerSecond: finalTps,
                 totalTokens: tokenCount,
                 latencyMs: finalElapsed,
+                cacheHit,
               };
               setMessages(prev => [...prev, assistantMessage]);
               console.log('[Chat] Message saved successfully');
@@ -800,6 +803,7 @@ export default function Chat() {
                 tokensPerSecond: finalTps,
                 totalTokens: tokenCount,
                 latencyMs: finalElapsed,
+                cacheHit,
               };
               setMessages(prev => [...prev, fallbackMessage]);
             }
@@ -1189,7 +1193,7 @@ export default function Chat() {
                           {message.latencyMs}ms
                         </span>
                       )}
-                      {/* vPID L2 Cache Hit Indicator */}
+                      {/* Chat cache indicator */}
                       {message.role === 'assistant' && message.cacheHit !== undefined && (
                         <span className={clsx(
                           'flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium',
@@ -1198,7 +1202,7 @@ export default function Chat() {
                             : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400'
                         )}>
                           <Layers className="w-3 h-3" />
-                          {message.cacheHit ? 'L2 Cache Hit' : 'No Cache'}
+                          {message.cacheHit ? 'Chat cache hit' : 'Not cached'}
                         </span>
                       )}
                       {message.role === 'assistant' && message.speedup && (
@@ -1521,15 +1525,15 @@ export default function Chat() {
                   </label>
 
 
-                  {/* vPID L2 Context Caching */}
+                  {/* Chat cache */}
                   <label className="flex items-center justify-between cursor-pointer mb-4">
                     <div>
                       <span className="text-sm text-surface-600 dark:text-surface-400 flex items-center gap-2">
                         <Layers className="w-4 h-4" />
-                        vPID L2 Context Cache
+                        Chat Cache
                       </span>
                       <p className="text-xs text-surface-500 mt-0.5">
-                        O(1) context lookup (faster follow-ups)
+                        Keeps the conversation in memory, so follow-ups start faster
                       </p>
                     </div>
                     <Toggle
