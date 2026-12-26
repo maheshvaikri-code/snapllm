@@ -306,6 +306,7 @@ RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& 
         try {
             std::ifstream input(path_, std::ios::binary);
             auto content = servers_file::read({std::istreambuf_iterator<char>(input), {}}, secrets_);
+            input.close();  // Windows cannot replace an open file, which `write` does below
             for (auto& server : content.servers) {
                 if (!server.unreadable_key.empty()) {
                     std::cerr << "[Servers] The API key of '" << server.name << "' could not be decrypted"

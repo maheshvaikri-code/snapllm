@@ -120,6 +120,7 @@ static std::string load_or_generate_api_key(const std::filesystem::path& key_pat
             ignored);
         return key;
     }
+    input.close();  // Windows cannot replace an open file
     key = snapllm::security::generate_api_key();
     if (!snapllm::security::write_api_key_file(key_path, key)) {
         std::cerr << "[Server] Warning: could not store the API key in " << key_path
