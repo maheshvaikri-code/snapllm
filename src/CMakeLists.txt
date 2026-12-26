@@ -26,6 +26,7 @@ set(SNAPLLM_SOURCES
     unified_model_manager.cpp
     server_limits.cpp
     access_control.cpp          # Named API keys, limits and token usage
+    backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
     chat_engine.cpp             # Several chats with one model at the same time
     inference_gate.cpp          # How much runs on the GPU at the same time
@@ -35,6 +36,7 @@ set(SNAPLLM_SOURCES
     remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
     reply_parser.cpp            # Tool calls and reasoning in replies
     tool_messages.cpp           # Tools, tool calls and results in requests
+    servers_file.cpp            # Stored settings of other servers
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
 )
@@ -47,6 +49,17 @@ target_compile_options(snapllm_server_security PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
 )
+
+# Encrypts stored API keys and backups
+add_library(snapllm_encryption OBJECT
+    encryption.cpp
+    ${CMAKE_SOURCE_DIR}/external/monocypher/monocypher.c
+)
+target_include_directories(snapllm_encryption
+    PUBLIC ${CMAKE_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_SOURCE_DIR}/external
+)
+set_target_properties(snapllm_encryption PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Add diffusion support if enabled
 if(SNAPLLM_HAS_DIFFUSION)
@@ -75,6 +88,7 @@ target_link_libraries(snapllm
         llama
     PRIVATE
         snapllm_server_security
+        snapllm_encryption
         vendor::hash
 )
 
@@ -278,6 +292,31 @@ if(BUILD_TESTING)
         )
         add_test(NAME ${test} COMMAND snapllm_${test}_test)
     endforeach()
+
+    add_executable(snapllm_backup_test
+        ${CMAKE_SOURCE_DIR}/tests/backup_test.cpp
+        access_control.cpp
+        backup.cpp
+        load_balancing.cpp
+        model_routes.cpp
+        server_limits.cpp
+        servers_file.cpp
+    )
+    target_include_directories(snapllm_backup_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_BINARY_DIR}/generated
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_backup_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(NOT WIN32)
+        target_link_libraries(snapllm_backup_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_backup_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME backup COMMAND snapllm_backup_test)
 
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp

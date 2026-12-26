@@ -42,8 +42,12 @@ SnapLLM is local-first and listens on loopback by default.
   with one. `http://` is allowed only for this computer and private networks; the
   public internet needs `https://` with a valid certificate. Link-local and cloud
   metadata addresses are refused, and redirects are not followed.
-- API keys of other servers are in `servers.json` next to the config file, readable by
-  the owner only but not encrypted. They are never returned or logged.
+- API keys of other servers are encrypted in `servers.json` next to the config file and
+  are never returned or logged. The encryption key is in `encryption_key` in the same
+  folder, readable by the owner only, so someone who can read the whole folder can decrypt
+  them. Set `SNAPLLM_ENCRYPTION_KEY_FILE` to keep it elsewhere.
+- Backups are encrypted with a passphrase (Argon2id and XChaCha20-Poly1305). They contain
+  the API keys of other servers, so choose a passphrase that cannot be guessed.
 - Browser access uses exact Origin allowlisting. Configure additional trusted
   origins with `--cors-origin` or `SNAPLLM_CORS_ORIGINS`; do not expose an
   untrusted origin.

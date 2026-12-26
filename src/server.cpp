@@ -756,7 +756,8 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
     audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
-    remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", instance_id_,
+    secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
+    remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
 
     // Initialize context manager (vPID L2)
@@ -1142,6 +1143,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /api/v1/keys                 - Named API keys\n";
     std::cout << "    GET  /api/v1/routes               - Names that stand for models\n";
     std::cout << "    GET  /api/v1/usage                - Token usage per day, key and model\n";
+    std::cout << "    POST /api/v1/backup               - Encrypted backup of the settings\n";
     std::cout << "    POST /api/v1/generate             - Text generation\n";
     std::cout << "    POST /api/v1/generate/batch       - Batch generation\n";
 #ifdef SNAPLLM_HAS_DIFFUSION
@@ -1414,6 +1416,18 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_key_update(req, res, path.substr(std::string("/api/v1/keys/").size()));
         return true;
     }
+    if (path == "/api/v1/backup") {
+        handle_backup_create(req, res);
+        return true;
+    }
+    if (path == "/api/v1/backup/check") {
+        handle_backup_check(req, res);
+        return true;
+    }
+    if (path == "/api/v1/backup/restore") {
+        handle_backup_restore(req, res);
+        return true;
+    }
     if (path == "/api/v1/server/restart") {
         handle_restart(req, res);
         return true;
@@ -1526,6 +1540,8 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/routes/", "route.delete"},
     {"POST", "/api/v1/servers", "server.save"},
     {"DELETE", "/api/v1/servers/", "server.delete"},
+    {"POST", "/api/v1/backup", "backup.create"},
+    {"POST", "/api/v1/backup/restore", "backup.restore"},
     {"POST", "/api/v1/models/load", "model.load"},
     {"POST", "/api/v1/models/switch", "model.switch"},
     {"POST", "/api/v1/models/unload", "model.unload"},
@@ -1550,6 +1566,14 @@ std::string audit_target(const httplib::Request& req, const std::string& action)
         return fields;
     }
     if (action == "admin_key.replace") return {};
+    if (action == "backup.restore") {
+        std::string parts;
+        if (!body.contains("parts") || !body["parts"].is_array()) return parts;
+        for (const auto& part : body["parts"]) {
+            if (part.is_string()) parts += (parts.empty() ? "" : ", ") + part.get<std::string>();
+        }
+        return parts;
+    }
     for (const char* field : {"name", "model_id", "model", "context_id"}) {
         if (body.contains(field) && body[field].is_string()) return body[field].get<std::string>();
     }

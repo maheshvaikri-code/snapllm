@@ -13,6 +13,7 @@ extern "C" {
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 namespace snapllm {
 namespace {
@@ -303,24 +304,42 @@ UsageStore::~UsageStore() {
     flush();
 }
 
+UsageStore::Content UsageStore::parse(std::istream& input) {
+    const json content = json::parse(input);
+    if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+    Content result;
+    for (const auto& item : content.at("rows")) {
+        UsageAmount amount;
+        amount.requests = item.at("requests").get<uint64_t>();
+        amount.input_tokens = item.at("input_tokens").get<uint64_t>();
+        amount.cached_tokens = item.at("cached_tokens").get<uint64_t>();
+        amount.output_tokens = item.at("output_tokens").get<uint64_t>();
+        amount.latency_ms = item.at("latency_ms").get<double>();
+        result.days[item.at("date").get<std::string>()]
+                   [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>()}] += amount;
+    }
+    result.last_used = content.at("last_used").get<std::unordered_map<std::string, int64_t>>();
+    return result;
+}
+
+bool UsageStore::is_valid(const std::string& content) {
+    try {
+        std::istringstream input(content);
+        parse(input);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 void UsageStore::load() {
     std::error_code error;
     if (!std::filesystem::exists(path_, error) && !error) return;
     try {
         std::ifstream input(path_, std::ios::binary);
-        const json content = json::parse(input);
-        if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
-        for (const auto& item : content.at("rows")) {
-            UsageAmount amount;
-            amount.requests = item.at("requests").get<uint64_t>();
-            amount.input_tokens = item.at("input_tokens").get<uint64_t>();
-            amount.cached_tokens = item.at("cached_tokens").get<uint64_t>();
-            amount.output_tokens = item.at("output_tokens").get<uint64_t>();
-            amount.latency_ms = item.at("latency_ms").get<double>();
-            days_[item.at("date").get<std::string>()]
-                 [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>()}] += amount;
-        }
-        last_used_ = content.at("last_used").get<std::unordered_map<std::string, int64_t>>();
+        Content content = parse(input);
+        days_ = std::move(content.days);
+        last_used_ = std::move(content.last_used);
     } catch (const std::exception& e) {
         days_.clear();
         last_used_.clear();

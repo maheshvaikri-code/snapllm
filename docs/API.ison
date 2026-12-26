@@ -56,6 +56,16 @@ path method description
 /api/v1/servers/{name} DELETE "Delete a server (admin key)"
 
 # ============================================================================
+# BACKUP
+# ============================================================================
+
+table.endpoints.backup
+path method description
+/api/v1/backup POST "Encrypted backup of settings, keys, routes, servers and usage: passphrase (admin key)"
+/api/v1/backup/check POST "Show what is in a backup: backup, passphrase (admin key)"
+/api/v1/backup/restore POST "Restore at the next start: backup, passphrase, parts (admin key)"
+
+# ============================================================================
 # NAMED API KEYS & USAGE
 # ============================================================================
 

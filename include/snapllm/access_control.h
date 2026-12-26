@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <istream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -79,6 +80,7 @@ public:
     std::optional<ApiKey> find(std::string_view secret) const;  ///< Enabled ones only
     std::vector<ApiKey> list() const;                        ///< Not deleted ones
     std::string name_of(const std::string& id) const;        ///< Also of deleted keys
+    bool damaged() const { return damaged_; }                ///< The file could not be read
 
 private:
     bool save(const std::vector<ApiKey>& keys, std::string& error);
@@ -141,10 +143,17 @@ public:
     static bool is_date(const std::string& text);
 
     bool flush();
+    /// Whether this is the content of a usage file.
+    static bool is_valid(const std::string& content);
 
 private:
     using Day = std::map<std::pair<std::string, std::string>, UsageAmount>;
 
+    struct Content {
+        std::map<std::string, Day> days;
+        std::unordered_map<std::string, int64_t> last_used;
+    };
+    static Content parse(std::istream& input);  ///< Throws
     void load();
     UsageAmount total_locked(const std::string& from, const std::string& key_id) const;
     void write_loop();

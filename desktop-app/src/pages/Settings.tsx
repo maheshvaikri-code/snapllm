@@ -37,6 +37,7 @@ import {
   isTauriAvailable,
 } from '../lib/api';
 import { daemonCommand } from '../lib/daemon';
+import BackupCard from '../components/BackupCard';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
 
 const STRATEGY_OPTIONS = [
@@ -339,6 +340,10 @@ export default function SettingsPage() {
     if (!window.confirm(
       'Restart the server? Loaded models are released, and you will need to load them again. Ingested contexts stay on disk.',
     )) return;
+    await restartNow();
+  };
+
+  const restartNow = async () => {
     setDaemonBusy(true);
     setDaemonError(null);
     setRestartMessage('Restarting the server…');
@@ -979,6 +984,12 @@ export default function SettingsPage() {
               </div>
             </div>
           </Card>
+
+          <BackupCard
+            disabled={!isConnected || daemonBusy}
+            canRestart={canRestart}
+            onRestart={restartNow}
+          />
 
           <Card className="space-y-4">
             <div className="flex items-center justify-between">

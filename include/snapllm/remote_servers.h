@@ -10,6 +10,7 @@
 
 #include "snapllm/chat_message.h"
 #include "snapllm/chat_session.h"
+#include "snapllm/servers_file.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -23,14 +24,6 @@
 #include <vector>
 
 namespace snapllm {
-
-struct RemoteServer {
-    std::string name;
-    std::string url;
-    std::string api_key;                ///< Never sent to clients or logged
-    bool enabled = true;
-    int parallel = 8;                   ///< Chats it can answer at the same time
-};
 
 struct RemoteServerStatus {
     enum class State { Unknown, Online, Offline };
@@ -52,12 +45,14 @@ public:
         RemoteServerStatus status;
     };
 
-    static constexpr size_t kMaxServers = 50;
-    static constexpr int kMaxParallel = 1000;
+    static constexpr size_t kMaxServers = servers_file::kMaxServers;
+    static constexpr int kMaxParallel = servers_file::kMaxParallel;
     /// Names the SnapLLM servers that a request went through, to stop circles.
     static constexpr const char* kViaHeader = "X-SnapLLM-Via";
 
-    RemoteServers(std::filesystem::path path, std::string instance_id, int timeout_seconds);
+    /// `secrets` encrypts the API keys in the file and must outlive this object.
+    RemoteServers(std::filesystem::path path, encryption::SecretBox& secrets, std::string instance_id,
+                  int timeout_seconds);
     ~RemoteServers();
     RemoteServers(const RemoteServers&) = delete;
     RemoteServers& operator=(const RemoteServers&) = delete;
@@ -110,6 +105,7 @@ private:
     void monitor();
 
     std::filesystem::path path_;
+    encryption::SecretBox& secrets_;
     std::string instance_id_;
     int timeout_seconds_;
     mutable std::mutex mutex_;

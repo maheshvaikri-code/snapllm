@@ -48,6 +48,7 @@ class Server:
             env.pop(name, None)
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
+        self.binary, self.env = binary, env
         self.log = open(home / "server.log", "ab")
         self.process = subprocess.Popen(
             [binary, "--server", "--port", str(self.port), "--workspace-root", str(workspace)],
@@ -603,6 +604,103 @@ def check_connected_snapllm(server, binary, home):
         second.stop()
 
 
+def check_backup(server, home):
+    """Backup of one server, restored on another one with settings of its own."""
+    call, passphrase = server.call, "correct horse battery"
+    config = home / "config" / ("SnapLLM" if os.name == "nt" else "snapllm")
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Backed up"}, ADMIN)
+    call("POST", "/api/v1/routes", {"name": "kept", "models": ["a"]}, ADMIN)
+    call("POST", "/api/v1/servers", {"name": "box", "url": "http://127.0.0.1:9", "api_key": "box-secret"}, ADMIN)
+
+    for path in ("/api/v1/backup", "/api/v1/backup/check", "/api/v1/backup/restore"):
+        check(call("POST", path, {"passphrase": passphrase}, made["api_key"])[0] == 403, "backup needs the admin key", path)
+        for bad in ({}, {"passphrase": 5}, {"passphrase": "short", "backup": "{}"}, {"backup": 5, "passphrase": "x"}):
+            check(call("POST", path, bad, ADMIN)[0] == 400, "bad backup request", (path, bad))
+    status, saved, headers = call("POST", "/api/v1/backup", {"passphrase": passphrase}, ADMIN)
+    text = json.dumps(saved)
+    check(status == 200 and ".snapbackup" in headers["Content-Disposition"], "backup", saved)
+    check("Backed up" not in text and "box-secret" not in text, "backup is encrypted")
+
+    def send(path, **more):
+        return call("POST", "/api/v1/backup/" + path, {"backup": text, "passphrase": passphrase, **more}, ADMIN)[:2]
+
+    status, reply = send("check")
+    check(status == 200 and {"name": "keys", "count": 1} in reply["parts"], "backup content", reply)
+    check(send("check", passphrase="not the passphrase")[0] == 400, "wrong passphrase")
+    for bad in ([], ["nothing"], "keys", [5]):
+        check(send("restore", parts=bad)[0] == 400, "bad parts", bad)
+
+    # Undo later changes, but only for the parts asked for
+    call("DELETE", "/api/v1/routes/kept", key=ADMIN)
+    call("DELETE", "/api/v1/servers/box", key=ADMIN)
+    status, reply = send("restore", parts=["routes"])
+    check(status == 200 and reply["restart_required"], "restore", reply)
+    check(call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"] == [], "nothing changes before the restart")
+    entry = call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"][0]
+    check(entry["action"] == "backup.restore" and entry["target"] == "routes", "audit log", entry)
+    if call("GET", "/api/v1/config", key=ADMIN)[1]["restart_supported"]:
+        before = call("GET", "/api/v1/config", key=ADMIN)[1]["instance_id"]
+        call("POST", "/api/v1/server/restart", key=ADMIN)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            time.sleep(0.2)
+            try:
+                if call("GET", "/api/v1/config", key=ADMIN)[1]["instance_id"] != before:
+                    break
+            except OSError:
+                pass  # Between the two servers
+        check([r["name"] for r in call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]] == ["kept"], "routes are back")
+        check(call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"] == [], "other parts are left alone")
+        check(len(list(config.glob("before-restore-*/routes.json"))) == 1, "earlier files are kept")
+
+    # The same with the command line, on a new computer
+    def run(env, *arguments, words=passphrase):
+        done = subprocess.run([server.binary, *arguments], env=env, input=words + "\n", capture_output=True,
+                              text=True, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+
+    file = home / "test.snapbackup"
+    check(run(server.env, "--backup", str(file), words="short")[0] == 1 and not file.exists(), "short passphrase")
+    call("POST", "/api/v1/servers", {"name": "box", "url": "http://127.0.0.1:9", "api_key": "box-secret"}, ADMIN)
+    code, output = run(server.env, "--backup", str(file))
+    check(code == 0 and file.exists() and passphrase not in output, "--backup", output)
+    check(run(server.env, "--backup", str(file))[0] == 1, "no backup is overwritten")
+    new_home = home / "new"
+    new_home.mkdir()
+    env = {name: value.replace(str(home), str(new_home)) for name, value in server.env.items()}
+    check(run(env, "--restore", str(file), words="not the passphrase")[0] == 1, "--restore with a wrong passphrase")
+    code, output = run(env, "--restore", str(file))
+    check(code == 0, "--restore", output)
+    other = Server(server.binary, new_home, new_home / "workspace", ADMIN)
+    try:
+        check(other.call("GET", "/v1/models", key=made["api_key"])[0] == 200, "restored key works")
+        entry = other.call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"][0]
+        check(entry["has_api_key"] and "decrypted" not in entry["error"], "restored server", entry)
+    finally:
+        other.stop()
+
+    # A file of an earlier version, and a lost encryption key
+    folder = new_home / "config" / config.name
+    (folder / "servers.json").write_text(json.dumps({"version": 1, "servers": [
+        {"name": "old", "url": "http://127.0.0.1:9", "api_key": "old-secret", "enabled": True}]}))
+    Server(server.binary, new_home, new_home / "workspace", ADMIN).stop()
+    check("old-secret" not in (folder / "servers.json").read_text(), "older files get encrypted")
+    (folder / "encryption_key").unlink()
+    other = Server(server.binary, new_home, new_home / "workspace", ADMIN)
+    try:
+        path = "/api/v1/servers"
+        reply = other.call("POST", path + "/old/check", key=ADMIN)[1]
+        check("Enter it again" in reply["server"]["error"], "lost encryption key", reply)
+        check(other.call("POST", "/api/v1/backup", {"passphrase": passphrase}, ADMIN)[0] == 400, "incomplete backup")
+        reply = other.call("POST", path, {"name": "old", "url": "http://127.0.0.1:9", "api_key": "x"}, ADMIN)[1]
+        check("decrypted" not in reply["server"]["error"], "key entered again", reply)
+    finally:
+        other.stop()
+    call("DELETE", "/api/v1/servers/box", key=ADMIN)
+    call("DELETE", "/api/v1/routes/kept", key=ADMIN)
+    call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+
+
 def check_routed_replies(server, model):
     call = server.call
     call("POST", "/api/v1/models/load", {"model_id": "second", "file_path": str(model)}, ADMIN)
@@ -872,12 +970,14 @@ def main():
         try:
             check_servers(server)
             check_sharing(server)
+            check_backup(server, other_home)
         finally:
             server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
-        check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored, "no secrets or prompts on disk")
+        check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
+              b"box-secret" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json", "servers.json", "audit.log"):
+            for name in ("keys.json", "usage.json", "servers.json", "audit.log", "encryption_key"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:

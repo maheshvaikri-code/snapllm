@@ -29,6 +29,12 @@
   limits and usage counts. Set them up on the new Servers page or with
   `/api/v1/servers`. `https://` addresses work in the Docker images, or in builds with
   `-DSNAPLLM_HTTPS=ON`.
+- **Security:** API keys of other servers are stored encrypted. Set
+  `SNAPLLM_ENCRYPTION_KEY_FILE` to keep the encryption key in another place.
+- Add backup and restore of settings, API keys, routes, servers and usage, as one file
+  encrypted with a passphrase: in Settings, with `--backup` and `--restore`, or with
+  `/api/v1/backup`. Everything is checked before a restore replaces anything, and the
+  earlier files are kept.
 - Servers that keep failing or say they are busy are left alone for a while, and chats
   that failed for a passing reason are tried once more.
 - More than 8 chats with other servers can run at the same time.

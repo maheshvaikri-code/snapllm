@@ -1768,3 +1768,37 @@ export const checkServer = async (name: string): Promise<RemoteServer> =>
 export const deleteServer = async (name: string): Promise<void> => {
   await api.delete(`/servers/${encodeURIComponent(name)}`);
 };
+
+// ============================================================================
+// Backup
+// ============================================================================
+
+export type BackupPart = 'settings' | 'keys' | 'routes' | 'servers' | 'usage';
+
+export interface BackupContent {
+  created_at: number;
+  snapllm_version: string;
+  /** `count` is null for the settings */
+  parts: Array<{ name: BackupPart; count: number | null }>;
+}
+
+export const createBackup = async (passphrase: string): Promise<Blob> => {
+  const { data } = await api.post<string>('/backup', { passphrase }, { transformResponse: (text: string) => {
+    // Errors stay readable; the backup itself must not be changed
+    try {
+      const reply = JSON.parse(text);
+      return reply.error ? reply : text;
+    } catch {
+      return text;
+    }
+  } });
+  return new Blob([data], { type: 'application/octet-stream' });
+};
+
+export const checkBackup = async (backup: string, passphrase: string): Promise<BackupContent> =>
+  (await api.post('/backup/check', { backup, passphrase })).data;
+
+/** Prepares the restore. It is carried out when the server starts again. */
+export const restoreBackup = async (backup: string, passphrase: string, parts: BackupPart[]): Promise<void> => {
+  await api.post('/backup/restore', { backup, passphrase, parts });
+};

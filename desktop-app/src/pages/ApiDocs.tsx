@@ -268,6 +268,20 @@ data: [DONE]`,
   -d '{"name": "gpu-box", "url": "http://192.168.1.20:8000"}'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/backup',
+      description: 'Encrypted backup of settings, API keys, routes, servers and usage (admin key needed). The reply is the backup file. The passphrase must have at least 12 characters. POST /api/v1/backup/check shows what is in a backup; POST /api/v1/backup/restore restores it at the next start of the server. Both take backup (the text of the file) and passphrase; restore also takes parts.',
+      requestBody: JSON.stringify({ passphrase: 'several random words' }, null, 2),
+      responseBody: JSON.stringify({
+        format: 'snapllm-backup', version: 1,
+        key: { algorithm: 'argon2id', memory_kib: 65536, passes: 3, salt: '...' }, data: '...',
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/backup \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"passphrase": "several random words"}' -o snapllm.snapbackup`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/usage',
       description: 'Requests and tokens per day, key and model. Choose the period with days, or from and to; add format=csv for a spreadsheet. A named key sees only its own usage.',
