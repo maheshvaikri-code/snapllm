@@ -28,6 +28,7 @@ Complete API reference and integration guide for developers.
 - [Authentication](#authentication)
 - [Model Routes](#model-routes)
 - [Other Servers](#other-servers)
+- [Backup and Restore](#backup-and-restore)
 - [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
@@ -339,8 +340,63 @@ network you trust. Servers on the internet need `https://`. The Docker images su
 it; other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`. In Docker, a server on
 the same computer is at `http://host.docker.internal:<port>`, not `localhost`.
 
-The servers and their keys are stored in `servers.json` next to the config file. Only
-its owner can read it; the keys are not encrypted.
+**Stored keys:** the servers are stored in `servers.json` next to the config file. Their
+API keys are encrypted with the key in `encryption_key` in the same folder, which SnapLLM
+creates and only its owner can read. This protects the keys if `servers.json` is copied or
+shared on its own, but not from someone who can read the whole folder. To keep the
+encryption key elsewhere, for example as a Docker secret, create it and name its file:
+
+```bash
+openssl rand -hex 32 > /safe/place/snapllm_key
+chmod 600 /safe/place/snapllm_key
+export SNAPLLM_ENCRYPTION_KEY_FILE=/safe/place/snapllm_key
+```
+
+Set it before you connect servers. With another or a lost encryption key, enter the API
+keys of the servers again. Files of earlier builds with readable keys are encrypted at the
+first start.
+
+## Backup and Restore
+
+A backup is one file with the settings, named API keys, routes, servers with their keys,
+and usage. It is encrypted with a passphrase of at least 12 characters. **Without the
+passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
+
+```bash
+snapllm --backup snapllm.snapbackup     # Asks for a passphrase
+snapllm --restore snapllm.snapbackup    # Takes effect when the server starts again
+```
+
+In scripts, pass the passphrase on standard input: `snapllm --backup FILE < passphrase.txt`.
+Over HTTP, with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/backup \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"passphrase": "several random words"}' -o snapllm.snapbackup
+```
+
+`POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
+what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
+some of `settings`, `keys`, `routes`, `servers` and `usage`.
+
+- **Not in a backup:** models, contexts, the audit log, the admin API key and the
+  encryption key.
+- **Kept when restoring:** the address, port and folders of the computer, so a backup also
+  works on another one.
+- **Deleted keys:** named API keys that were deleted after the backup work again if you
+  restore `keys`.
+- **Checked first:** a backup that is damaged or that this version cannot read replaces
+  nothing. The restore happens when the server starts, before it reads its files. If it is
+  interrupted, the next start continues it.
+- **Going back:** the replaced files are kept in `before-restore-<time>` next to the config
+  file. To undo a restore, stop SnapLLM and copy them back. Delete the folder when you no
+  longer need it.
+
+Make a backup before you update SnapLLM. An older version may not be able to read files
+that a newer one has written: to go back, install the old version and restore the backup
+that you made with it.
 
 ## Several Chats at the Same Time
 
@@ -1492,6 +1548,9 @@ demote_context(context_id, "cold")
 | `/api/v1/models/switch` | POST | Switch active model |
 | `/api/v1/models/unload` | POST | Unload a model |
 | `/api/v1/models/cache/stats` | GET | Cache statistics |
+| `/api/v1/backup` | POST | Encrypted backup |
+| `/api/v1/backup/check` | POST | Show what is in a backup |
+| `/api/v1/backup/restore` | POST | Restore a backup at the next start |
 | `/api/v1/generate` | POST | Text generation |
 | `/api/v1/vision/generate` | POST | Vision/multimodal |
 | `/api/v1/diffusion/generate` | POST | Image generation |

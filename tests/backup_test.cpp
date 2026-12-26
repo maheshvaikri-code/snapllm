@@ -1,0 +1,273 @@
+#include "snapllm/access_control.h"
+#include "snapllm/backup.h"
+#include "snapllm/encryption.h"
+#include "snapllm/model_routes.h"
+#include "snapllm/server_security.h"
+#include "snapllm/servers_file.h"
+
+#include "monocypher/monocypher.h"
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+
+using namespace snapllm;
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+int failures = 0;
+void check(bool condition, const std::string& name) {
+    if (condition) return;
+    ++failures;
+    std::cerr << "FAIL " << name << "\n";
+}
+
+std::string read(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+void write(const fs::path& path, const std::string& text) { security::write_private_file(path, text); }
+
+std::string hex(const uint8_t* data, size_t size) {
+    std::string text;
+    for (size_t i = 0; i < size; ++i) {
+        text += "0123456789abcdef"[data[i] >> 4];
+        text += "0123456789abcdef"[data[i] & 15];
+    }
+    return text;
+}
+
+/// Published test values, so that a wrong build of the library is noticed.
+void check_algorithms() {
+    // draft-irtf-cfrg-xchacha-03, A.3.1
+    const std::string plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip "
+                              "for the future, sunscreen would be it.";
+    uint8_t key[32], nonce[24], mac[16];
+    std::iota(key, key + 32, uint8_t{0x80});
+    std::iota(nonce, nonce + 24, uint8_t{0x40});
+    const uint8_t context[] = {0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7};
+    std::vector<uint8_t> sealed(plain.size());
+    crypto_aead_lock(sealed.data(), mac, key, nonce, context, sizeof(context),
+                     reinterpret_cast<const uint8_t*>(plain.data()), plain.size());
+    check(hex(sealed.data(), 8) == "bd6d179d3e83d43b", "XChaCha20");
+    check(hex(mac, 16) == "c0875924c1c7987947deafd8780acf49", "Poly1305");
+
+    // RFC 9106, 5.3
+    const std::vector<uint8_t> pass(32, 1), salt(16, 2), secret(8, 3), extra(12, 4);
+    std::vector<uint64_t> memory(32 * 128);
+    uint8_t hash[32];
+    crypto_argon2(hash, 32, memory.data(), {CRYPTO_ARGON2_ID, 32, 3, 4}, {pass.data(), salt.data(), 32, 16},
+                  {secret.data(), extra.data(), 8, 12});
+    check(hex(hash, 32) == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659", "Argon2id");
+}
+
+void check_encryption() {
+    using namespace encryption;
+    check_algorithms();
+    for (const std::string text : {"", "a", "ab", "abc", "abcd"}) {
+        const std::string encoded = to_base64(text);
+        check(text.empty() ? encoded.empty() : from_base64(encoded) == text, "base64 " + text);
+    }
+    check(to_base64("abcd") == "YWJjZA==" && !from_base64("YWJj=A==") && !from_base64("YWJ"), "base64 format");
+
+    Key key, other;
+    const std::string random = random_bytes(32);
+    std::copy(random.begin(), random.end(), key.bytes.begin());
+    const std::string sealed = seal(key, "secret", "context");
+    check(encryption::open(key, sealed, "context") == "secret", "open");
+    check(seal(key, "secret", "context") != sealed, "never the same twice");
+    check(!encryption::open(other, sealed, "context") && !encryption::open(key, sealed, "other"), "wrong key or context");
+    check(!encryption::open(key, "", "") && !encryption::open(key, sealed.substr(0, 39), "context"), "too short");
+    for (size_t i = 0; i < sealed.size(); ++i) {
+        std::string changed = sealed;
+        changed[i] ^= 1;
+        check(!encryption::open(key, changed, "context"), "changed byte " + std::to_string(i));
+    }
+    const std::string salt(16, 's');
+    check(!key_from_passphrase("pass", salt, {1u << 30, 3}) && !key_from_passphrase("pass", salt, {64, 1000}) &&
+          !key_from_passphrase("pass", "short", {64, 1}) && !key_from_passphrase("", salt, {64, 1}), "limits");
+    check(key_from_passphrase("a", salt, {64, 1})->bytes != key_from_passphrase("b", salt, {64, 1})->bytes, "passphrases");
+}
+
+void set_key_file(const char* value) {
+#ifdef _WIN32
+    _putenv_s("SNAPLLM_ENCRYPTION_KEY_FILE", value);
+#else
+    setenv("SNAPLLM_ENCRYPTION_KEY_FILE", value, 1);
+#endif
+}
+
+void check_servers_file(const fs::path& folder) {
+    std::string error;
+    const RemoteServer server{"gpu", "http://localhost:8000", "server-secret", true, 4, {}};
+    std::string text;
+    {
+        encryption::SecretBox secrets(folder);
+        text = *servers_file::write({{"free", "http://localhost:1", {}, true, 8, {}}}, secrets, error);
+        check(!fs::exists(folder / "encryption_key"), "no key file without a secret");
+        text = *servers_file::write({server}, secrets, error);
+        check(text.find("server-secret") == std::string::npos, "not readable");
+    }
+    check(read(folder / "encryption_key").size() == 65, "key file");
+#ifndef _WIN32
+    check((fs::status(folder / "encryption_key").permissions() & fs::perms(077)) == fs::perms::none, "private key file");
+#endif
+    encryption::SecretBox secrets(folder);
+    auto content = servers_file::read(text, secrets);
+    check(content.servers.at(0).api_key == "server-secret" && content.servers[0].parallel == 4 &&
+          !content.plain_keys, "read again");
+
+    json moved = json::parse(text);
+    moved["servers"][0]["url"] = "http://localhost:9000";
+    content = servers_file::read(moved.dump(), secrets);
+    check(content.servers[0].api_key.empty() && content.servers[0].has_api_key(), "a key stays with its address");
+
+    content = servers_file::read(servers_file::write_plain({server}), secrets);
+    check(content.plain_keys && content.servers[0].api_key == "server-secret", "older file");
+
+    const std::string kept = read(folder / "encryption_key");
+    fs::remove(folder / "encryption_key");
+    {
+        encryption::SecretBox without(folder);
+        content = servers_file::read(text, without);
+        check(content.servers[0].api_key.empty() && !content.servers[0].unreadable_key.empty(), "without its key");
+        check(!fs::exists(folder / "encryption_key"), "reading creates no key");
+        check(servers_file::write(content.servers, without, error) == text, "an unreadable key is kept");
+    }
+    write(folder / "encryption_key", "damaged");
+    {
+        encryption::SecretBox damaged(folder);
+        error.clear();
+        check(!servers_file::write({server}, damaged, error) && !error.empty(), "damaged key file");
+        check(read(folder / "encryption_key") == "damaged", "a key file is never replaced");
+    }
+    write(folder / "encryption_key", kept);
+
+    set_key_file((folder / "elsewhere").string().c_str());
+    {
+        encryption::SecretBox missing(folder);
+        check(!missing.seal("x", "", error) && !fs::exists(folder / "elsewhere"), "a named file must exist");
+        write(folder / "elsewhere", std::string(64, 'A') + "\r\n");
+        encryption::SecretBox named(folder);
+        check(named.open(*named.seal("x", "", error), "") == "x", "named key file");
+    }
+    set_key_file("");
+
+    for (const char* bad : {"", "[]", "{}", R"({"version":3,"servers":[]})", R"({"version":2,"servers":[{}]})",
+                            R"({"version":1,"servers":[{"name":"a b","url":"","api_key":"","enabled":true}]})"}) {
+        try {
+            servers_file::read(bad, secrets);
+            check(false, std::string("invalid file ") + bad);
+        } catch (const std::exception&) {}
+    }
+}
+
+void check_backup(const fs::path& from, const fs::path& to) {
+    const std::string passphrase = "correct horse battery";
+    const fs::path config = from / "config.json";
+    const std::vector<std::string> all = {"keys", "routes", "servers", "settings", "usage"};
+    std::string error, secret;
+    encryption::SecretBox secrets(from), target_secrets(to);
+    write(config, R"({"schema_version":1,"server":{"host":"0.0.0.0","port":1234,"timeout_seconds":99},)"
+                  R"("workspace":{"root":"/old"},"runtime":{"parallel_chats":7}})");
+    {
+        ApiKeyStore keys(from / "keys.json");
+        secret = keys.create("Ann", {}, error).second;
+        keys.remove(keys.create("Gone", {}, error).first.id, error);
+        ModelRouteStore(from / "routes.json").save({"fast", {"a", "b"}, RouteMode::Share}, "", error);
+        UsageStore(from / "usage.json").record("key_1", "a", {1, 2, 0, 3, 4.0});
+        write(from / "servers.json", *servers_file::write(
+            {{"gpu", "http://localhost:8000", "server-secret", true, 8, {}}}, secrets, error));
+    }
+
+    check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");
+    const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
+    check(!text.empty(), "create " + error);
+    check(text.find("Ann") == std::string::npos && text.find("server-secret") == std::string::npos, "encrypted");
+    check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
+    check(!backup::open("{}", passphrase, error) && !backup::open("", passphrase, error), "other file");
+    for (const char* field : {"memory_kib", "passes", "salt"}) {
+        json changed = json::parse(text);
+        changed["key"][field] = field == std::string("salt") ? json("QUFBQUFBQUFBQUFBQUFBQQ==") : json(4000000000u);
+        check(!backup::open(changed.dump(), passphrase, error), std::string("changed ") + field);
+        changed["key"][field] = nullptr;
+        check(!backup::open(changed.dump(), passphrase, error), std::string("invalid ") + field);
+    }
+    json newer = json::parse(text);
+    newer["version"] = 2;
+    check(!backup::open(newer.dump(), passphrase, error) && error.find("newer") != std::string::npos, "newer format");
+
+    const auto opened = backup::open(text, passphrase, error);
+    check(opened && error.empty() && opened->created_at > 0, "open");
+    if (!opened) return;
+    check(opened->count("keys") == 1u && opened->count("routes") == 1u && opened->count("usage") == 1u &&
+          opened->count("servers") == 1u && !opened->count("settings"), "counts");
+
+    // Another computer with settings of its own
+    const fs::path target = to / "config.json";
+    const std::string before = R"({"server":{"port":5555},"workspace":{"root":"/new"}})";
+    write(target, before);
+    write(to / "routes.json", "old routes");
+    check(!backup::prepare_restore(*opened, {}, target, target_secrets, error) &&
+          !backup::prepare_restore(*opened, {"../x"}, target, target_secrets, error), "unknown part");
+    check(backup::apply_restore(target).result == backup::Applied::Result::Nothing, "nothing to do");
+    check(backup::prepare_restore(*opened, all, target, target_secrets, error), "prepare " + error);
+    check(read(target) == before && !fs::exists(to / "keys.json"), "nothing is replaced yet");
+    check(read(to / "restore-pending" / "servers.json").find("server-secret") == std::string::npos, "no plain keys");
+
+    // As if the computer had been switched off after the first file
+    const fs::path pending = to / "restore-pending";
+    fs::rename(pending / "keys.json", to / "keys.json");
+    const auto applied = backup::apply_restore(target);
+    check(applied.result == backup::Applied::Result::Restored, "restore " + applied.error);
+    check(read(applied.previous / "config.json") == before && read(applied.previous / "routes.json") == "old routes" &&
+          !fs::exists(applied.previous / "keys.json"), "earlier files are kept");
+    check(!fs::exists(pending) && backup::apply_restore(target).result == backup::Applied::Result::Nothing, "only once");
+
+    const json settings = json::parse(read(target));
+    check(settings["server"] == json({{"port", 5555}, {"timeout_seconds", 99}}) &&
+          settings["workspace"]["root"] == "/new" && settings["runtime"]["parallel_chats"] == 7, "settings " + settings.dump());
+    check(ApiKeyStore(to / "keys.json").find(secret).has_value(), "keys work");
+    check(ModelRouteStore(to / "routes.json").match("fast").has_value(), "routes work");
+    check(UsageStore(to / "usage.json").last_used("key_1") > 0, "usage is there");
+    check(read(from / "encryption_key") != read(to / "encryption_key"), "each computer has its own key");
+    check(servers_file::read(read(to / "servers.json"), target_secrets).servers.at(0).api_key == "server-secret",
+          "keys of servers work");
+
+    // Content that this version cannot read must not replace anything
+    for (const std::string& part : all) {
+        backup::Backup broken;
+        broken.parts["routes"] = opened->parts.at("routes");
+        broken.parts[part] = part == "settings" ? R"({"server":5})" : R"({"version":99})";
+        check(!backup::prepare_restore(broken, {"routes", part}, target, target_secrets, error) &&
+              !fs::exists(pending), "unreadable " + part);
+    }
+
+    write(from / "routes.json", "damaged");
+    check(!backup::create(config, secrets, passphrase, error) && error.find("routes.json") != std::string::npos,
+          "damaged file");
+    fs::remove(from / "routes.json");
+    fs::remove(from / "encryption_key");
+    encryption::SecretBox lost(from);
+    check(!backup::create(config, lost, passphrase, error) && error.find("'gpu'") != std::string::npos, "lost key");
+}
+}  // namespace
+
+int main() {
+    const auto folder = fs::temp_directory_path() / ("snapllm-backup-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    set_key_file("");
+    for (const char* name : {"servers", "from", "to"}) fs::create_directories(folder / name);
+    check_encryption();
+    check_servers_file(folder / "servers");
+    check_backup(folder / "from", folder / "to");
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    std::cout << failures << " failures\n";
+    return failures ? 1 : 0;
+}

@@ -39,6 +39,7 @@ public:
     std::vector<ModelRoute> list() const;
     /// The route with this name, or else the longest matching pattern.
     std::optional<ModelRoute> match(const std::string& model) const;
+    bool damaged() const { return damaged_; }   ///< The file could not be read
 
 private:
     bool write(std::vector<ModelRoute> routes, std::string& error);

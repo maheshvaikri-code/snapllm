@@ -6,6 +6,8 @@
 #include "http_library.h"
 
 #include "snapllm/server.h"
+#include "snapllm/backup.h"
+
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -133,7 +135,7 @@ json server_json(const RemoteServers::Entry& entry, const std::map<std::string, 
             {"active_chats", active == chats.end() ? size_t{0} : active->second},
             {"paused_seconds", status.paused_seconds},
             {"pause_reason", status.paused_seconds > 0 ? json(status.pause_reason) : json(nullptr)},
-            {"has_api_key", !server.api_key.empty()},
+            {"has_api_key", server.has_api_key()},
             {"state", state},
             {"error", status.error.empty() ? json(nullptr) : json(status.error)},
             {"models", status.models},
@@ -405,7 +407,7 @@ void SnapLLMServer::handle_server_save(const httplib::Request& req, httplib::Res
         parallel = value.get<int>();
     }
     const RemoteServer server{body["name"].get<std::string>(), body["url"].get<std::string>(), {},
-                              has("enabled") ? body["enabled"].get<bool>() : true, parallel};
+                              has("enabled") ? body["enabled"].get<bool>() : true, parallel, {}};
     std::optional<std::string> api_key;
     if (has("api_key")) api_key = body["api_key"].get<std::string>();
     std::string error;
@@ -438,6 +440,81 @@ void SnapLLMServer::handle_server_delete(const httplib::Request&, httplib::Respo
         return;
     }
     send_json(res, dump({{"status", "success"}, {"name", name}}));
+}
+
+namespace {
+/// Reads the backup and passphrase of a request, or answers with what is wrong.
+std::optional<backup::Backup> open_backup(const json& body, std::string& error) {
+    for (const char* field : {"backup", "passphrase"}) {
+        if (body.is_object() && body.contains(field) && body[field].is_string()) continue;
+        error = "'" + std::string(field) + "' must be a string";
+        return std::nullopt;
+    }
+    return backup::open(body["backup"].get<std::string>(), body["passphrase"].get<std::string>(), error);
+}
+}  // namespace
+
+void SnapLLMServer::handle_backup_create(const httplib::Request& req, httplib::Response& res) {
+    const json body = json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("passphrase") || !body["passphrase"].is_string()) {
+        send_error(res, "'passphrase' must be a string");
+        return;
+    }
+    std::lock_guard<std::mutex> lock(backup_mutex_);
+    usage_->flush();  // It is written with a delay
+    std::string error;
+    const auto file = backup::create(config_.config_path, *secrets_, body["passphrase"].get<std::string>(), error);
+    if (!file) {
+        send_error(res, error);
+        return;
+    }
+    res.set_header("Content-Disposition", "attachment; filename=\"snapllm-" + usage_->date() + ".snapbackup\"");
+    send_json(res, *file);
+}
+
+void SnapLLMServer::handle_backup_check(const httplib::Request& req, httplib::Response& res) {
+    std::lock_guard<std::mutex> lock(backup_mutex_);
+    std::string error;
+    const auto opened = open_backup(json::parse(req.body, nullptr, false), error);
+    if (!opened) {
+        send_error(res, error);
+        return;
+    }
+    json parts = json::array();
+    for (const auto& name : backup::kParts) {
+        const std::string part(name);
+        if (!opened->parts.count(part)) continue;
+        const auto count = opened->count(part);
+        parts.push_back({{"name", part}, {"count", count ? json(*count) : json()}});
+    }
+    send_json(res, dump({{"status", "success"}, {"created_at", opened->created_at},
+                         {"snapllm_version", opened->version}, {"parts", parts}}));
+}
+
+void SnapLLMServer::handle_backup_restore(const httplib::Request& req, httplib::Response& res) {
+    const json body = json::parse(req.body, nullptr, false);
+    std::lock_guard<std::mutex> lock(backup_mutex_);
+    std::string error;
+    const auto opened = open_backup(body, error);
+    if (!opened) {
+        send_error(res, error);
+        return;
+    }
+    std::vector<std::string> parts;
+    if (!body.contains("parts")) {
+        for (const auto& [part, content] : opened->parts) parts.push_back(part);
+    } else if (body["parts"].is_array() && std::all_of(body["parts"].begin(), body["parts"].end(),
+                                                      [](const json& part) { return part.is_string(); })) {
+        parts = body["parts"].get<std::vector<std::string>>();
+    } else {
+        send_error(res, "'parts' must be a list of names");
+        return;
+    }
+    if (!backup::prepare_restore(*opened, parts, config_.config_path, *secrets_, error)) {
+        send_error(res, error);
+        return;
+    }
+    send_json(res, dump({{"status", "success"}, {"parts", parts}, {"restart_required", true}}));
 }
 
 }  // namespace snapllm

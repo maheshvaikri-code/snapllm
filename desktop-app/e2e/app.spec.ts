@@ -578,3 +578,57 @@ test('servers page connects, edits and deletes a server', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete server' }).click();
   await expect(page.getByText('No servers yet')).toBeVisible();
 });
+
+test('settings create and restore a backup', async ({ page }) => {
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  let instance = 'one';
+  let restored: Record<string, unknown> = {};
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/config', (route) => reply(route, {
+    status: 'success', instance_id: instance, port: 6930, restart_supported: true,
+  }));
+  await page.route('**/api/v1/server/restart', (route) => {
+    instance = 'two';
+    return reply(route, { status: 'restarting', instance_id: 'one', port: 6930 }, 202);
+  });
+  await page.route('**/api/v1/backup', (route) => reply(route, { format: 'snapllm-backup', data: 'abc' }));
+  await page.route('**/api/v1/backup/check', (route) => (
+    route.request().postDataJSON().passphrase === 'several random words'
+      ? reply(route, {
+        created_at: 1767225600, snapllm_version: '1.18.0',
+        parts: [{ name: 'settings', count: null }, { name: 'keys', count: 1 }, { name: 'usage', count: 5 }],
+      })
+      : reply(route, { error: { message: 'The passphrase is wrong, or the backup is damaged' } }, 400)));
+  await page.route('**/api/v1/backup/restore', (route) => {
+    restored = route.request().postDataJSON();
+    return reply(route, { status: 'success', restart_required: true });
+  });
+
+  await page.goto('/settings');
+  await page.getByRole('button', { name: 'Create backup' }).click();
+  const download = page.getByRole('button', { name: 'Download backup' });
+  await page.getByLabel('Passphrase').fill('short');
+  await expect(page.getByText('Use at least 12 characters')).toBeVisible();
+  await page.getByLabel('Passphrase').fill('several random words');
+  await expect(download).toBeDisabled();
+  await page.getByLabel('Repeat it').fill('several random words');
+  const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  expect(file.suggestedFilename()).toMatch(/^snapllm-.*\.snapbackup$/);
+  await expect(page.getByText(/Backup created/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Restore backup' }).click();
+  await page.getByLabel('Backup file').setInputFiles(await file.path());
+  await page.getByLabel('Passphrase').fill('wrong');
+  await page.getByRole('button', { name: 'Open backup' }).click();
+  await expect(page.getByText('The passphrase is wrong, or the backup is damaged')).toBeVisible();
+  await page.getByLabel('Passphrase').fill('several random words');
+  await page.getByRole('button', { name: 'Open backup' }).click();
+  await expect(page.getByText('API keys (1 key)')).toBeVisible();
+  await page.getByLabel(/^Usage/).uncheck();
+  await page.getByRole('button', { name: 'Restore and restart' }).click();
+  await expect(page.getByText(/Server restarted/)).toBeVisible();
+  expect(restored).toEqual({
+    backup: '{"format":"snapllm-backup","data":"abc"}', passphrase: 'several random words', parts: ['settings', 'keys'],
+  });
+});

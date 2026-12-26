@@ -9,6 +9,7 @@
 #include "snapllm/server.h"
 #include "snapllm/daemon_manager.h"
 #include "snapllm/server_security.h"
+#include "snapllm/backup.h"
 #include "snapllm/version.h"
 #include "snapllm/ison/ison_formatter.hpp"
 #include "nlohmann/json.hpp"
@@ -42,6 +43,7 @@ using json = nlohmann::json;
 #define fileno _fileno
 #else
 #include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 #include <cerrno>
 #ifdef __APPLE__
@@ -118,12 +120,90 @@ static std::string load_or_generate_api_key(const std::filesystem::path& key_pat
             ignored);
         return key;
     }
+    input.close();  // Windows cannot replace an open file
     key = snapllm::security::generate_api_key();
     if (!snapllm::security::write_api_key_file(key_path, key)) {
         std::cerr << "[Server] Warning: could not store the API key in " << key_path
                   << "; a new key will be generated on the next start\n";
     }
     return key;
+}
+
+/// Reads a line from the terminal without showing it, or from a pipe.
+static std::string read_passphrase(const char* question) {
+    const bool terminal = isatty(fileno(stdin));
+#ifdef _WIN32
+    const HANDLE console = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (terminal && GetConsoleMode(console, &mode)) SetConsoleMode(console, mode & ~DWORD{ENABLE_ECHO_INPUT});
+#else
+    termios shown{};
+    const bool changed = terminal && tcgetattr(STDIN_FILENO, &shown) == 0;
+    if (changed) {
+        termios hidden = shown;
+        hidden.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden);
+    }
+#endif
+    if (terminal) std::cerr << question << std::flush;
+    std::string line;
+    std::getline(std::cin, line);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+#ifdef _WIN32
+    if (terminal && mode != 0) SetConsoleMode(console, mode);
+#else
+    if (changed) tcsetattr(STDIN_FILENO, TCSAFLUSH, &shown);
+#endif
+    if (terminal) std::cerr << "\n";
+    return line;
+}
+
+/// Carries out --backup or --restore. The server may be running.
+static int run_backup_command(bool restore, const std::filesystem::path& file,
+                              const std::filesystem::path& config_file) {
+    using namespace snapllm;
+    namespace fs = std::filesystem;
+    const auto fail = [](const std::string& message) {
+        std::cerr << message << "\n";
+        return 1;
+    };
+    encryption::SecretBox secrets(config_file.parent_path());
+    std::string error;
+    std::error_code problem;
+    if (restore) {
+        std::ifstream input(file, std::ios::binary);
+        if (!input) return fail("The backup " + file.string() + " cannot be read");
+        const std::string text{std::istreambuf_iterator<char>(input), {}};
+        const auto opened = backup::open(text, read_passphrase("Passphrase of the backup: "), error);
+        if (!opened) return fail(error);
+        std::vector<std::string> parts;
+        for (const auto& [part, content] : opened->parts) parts.push_back(part);
+        if (!backup::prepare_restore(*opened, parts, config_file, secrets, error)) return fail(error);
+        std::cout << "The backup is checked. It is restored the next time the SnapLLM server starts.\n";
+        return 0;
+    }
+    if (fs::exists(file, problem) || problem) return fail(file.string() + " exists already. Choose another name.");
+    const std::string passphrase = read_passphrase("Passphrase for the backup (at least 12 characters): ");
+    if (isatty(fileno(stdin)) && read_passphrase("Repeat it: ") != passphrase) {
+        return fail("The passphrases are different");
+    }
+    const auto text = backup::create(config_file, secrets, passphrase, error);
+    if (!text) return fail(error);
+    if (!security::write_private_file(file, *text)) return fail(file.string() + " could not be written");
+    std::cout << "Saved " << file.string() << ". Without the passphrase it cannot be restored.\n";
+    return 0;
+}
+
+/// Replaces the files if a backup is waiting to be restored.
+static void finish_restore(const std::filesystem::path& config_file) {
+    using snapllm::backup::Applied;
+    const auto applied = snapllm::backup::apply_restore(config_file);
+    if (applied.result == Applied::Result::Restored) {
+        std::cout << "[Restore] The backup was restored. The earlier files are in " << applied.previous << std::endl;
+    } else if (applied.result == Applied::Result::Failed) {
+        std::cerr << "[Restore] The backup could not be restored, and will be tried again at the next start: "
+                  << applied.error << std::endl;
+    }
 }
 
 /**
@@ -299,6 +379,8 @@ void print_usage() {
     std::cout << "  --daemon                  Start the local API as a user-level background process\n";
     std::cout << "  --daemon-stop             Stop the user-level background process\n";
     std::cout << "  --daemon-status           Show daemon status\n";
+    std::cout << "  --backup FILE             Save settings, API keys, routes, servers and usage, encrypted\n";
+    std::cout << "  --restore FILE            Restore a backup at the next start of the server\n";
     std::cout << "  --host HOST               Server host (default: 127.0.0.1)\n";
     std::cout << "  --port PORT               Server port (default: 6930)\n";
     std::cout << "  --ui-dir PATH             Web UI files directory (default: auto-detect)\n";
@@ -513,6 +595,22 @@ int main(int argc, char** argv) {
             if (!origin.empty()) {
                 allowed_origins.push_back(origin);
             }
+        }
+    }
+
+    // Both must happen before the settings are read
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--backup" || arg == "--restore") {
+            if (i + 1 >= argc) {
+                std::cerr << arg << " needs a file name\n";
+                return 1;
+            }
+            return run_backup_command(arg == "--restore", argv[i + 1], config_path);
+        }
+        if (arg == "--server" || arg == "--daemon-child") {
+            finish_restore(config_path);
+            break;
         }
     }
 

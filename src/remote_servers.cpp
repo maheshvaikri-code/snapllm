@@ -18,8 +18,6 @@ namespace {
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-constexpr int kFileVersion = 1;
-constexpr size_t kMaxNameBytes = 64;
 constexpr size_t kMaxModelNameBytes = 300;
 constexpr size_t kMaxModelsPerServer = 500;
 constexpr size_t kMaxListBytes = 4 * 1024 * 1024;
@@ -102,6 +100,10 @@ Reply send(const RemoteServer& server, const std::string& method, const std::str
            const std::string& body, const std::string& via, int read_seconds,
            const std::function<bool(const char*, size_t)>& receive) {
     Reply reply;
+    if (!server.unreadable_key.empty()) {
+        reply.problem = "The saved API key cannot be decrypted. Enter it again.";
+        return reply;
+    }
     const auto url = parse_server_url(server.url, reply.problem);
     if (!url) return reply;
     if (url->https && !RemoteServers::https_supported()) {
@@ -281,26 +283,6 @@ private:
     bool stopped_ = false;
 };
 
-std::string check_settings(const RemoteServer& server) {
-    const bool valid_name = !server.name.empty() && server.name.size() <= kMaxNameBytes &&
-        std::all_of(server.name.begin(), server.name.end(), [](char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                   c == '-' || c == '_' || c == '.';
-        });
-    if (!valid_name) {
-        return "The name must have 1 to 64 letters, digits, dots, dashes or underscores";
-    }
-    if (server.api_key.size() > security::kMaximumApiKeyBytes ||
-        !std::all_of(server.api_key.begin(), server.api_key.end(),
-                     [](char c) { return c > 0x20 && c < 0x7f; })) {
-        return "The API key must not contain spaces or special characters";
-    }
-    if (server.parallel < 1 || server.parallel > RemoteServers::kMaxParallel) {
-        return "'parallel' must be a whole number from 1 to " + std::to_string(RemoteServers::kMaxParallel);
-    }
-    return {};
-}
-
 }  // namespace
 
 bool RemoteServers::https_supported() {
@@ -315,26 +297,32 @@ bool RemoteServers::https_supported() {
 // Settings
 // =============================================================================
 
-RemoteServers::RemoteServers(std::filesystem::path path, std::string instance_id, int timeout_seconds)
-    : path_(std::move(path)), instance_id_(std::move(instance_id)), timeout_seconds_(timeout_seconds) {
+RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& secrets,
+                             std::string instance_id, int timeout_seconds)
+    : path_(std::move(path)), secrets_(secrets), instance_id_(std::move(instance_id)),
+      timeout_seconds_(timeout_seconds) {
     std::error_code error;
     if (std::filesystem::exists(path_, error) || error) {
         try {
             std::ifstream input(path_, std::ios::binary);
-            const json content = json::parse(input);
-            if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
-            for (const auto& item : content.at("servers")) {
+            auto content = servers_file::read({std::istreambuf_iterator<char>(input), {}}, secrets_);
+            input.close();  // Windows cannot replace an open file, which `write` does below
+            for (auto& server : content.servers) {
+                if (!server.unreadable_key.empty()) {
+                    std::cerr << "[Servers] The API key of '" << server.name << "' could not be decrypted"
+                              << std::endl;
+                }
                 Slot slot;
-                slot.entry.server = {item.at("name").get<std::string>(), item.at("url").get<std::string>(),
-                                     item.at("api_key").get<std::string>(), item.at("enabled").get<bool>(),
-                                     item.value("parallel", RemoteServer{}.parallel)};
+                slot.entry.server = std::move(server);
                 slot.revision = next_revision_++;
-                const std::string problem = check_settings(slot.entry.server);
-                if (!problem.empty()) throw std::runtime_error(problem);
                 slots_.push_back(std::move(slot));
             }
+            std::string problem;
+            if (content.plain_keys && !write(slots_, problem)) {
+                std::cerr << "[Servers] The API keys in " << path_ << " are still not encrypted: "
+                          << problem << std::endl;
+            }
         } catch (const std::exception&) {
-            // The reason could quote the file, which has API keys
             slots_.clear();
             damaged_ = true;
             std::cerr << "[Servers] " << path_ << " could not be read, so other servers are not used"
@@ -358,16 +346,11 @@ bool RemoteServers::write(std::vector<Slot> slots, std::string& error) {
         error = "The servers file is damaged. Repair or remove it, then restart SnapLLM.";
         return false;
     }
-    json items = json::array();
-    for (const auto& slot : slots) {
-        const RemoteServer& server = slot.entry.server;
-        items.push_back({{"name", server.name}, {"url", server.url},
-                         {"api_key", server.api_key}, {"enabled", server.enabled},
-                         {"parallel", server.parallel}});
-    }
-    const json content = {{"version", kFileVersion}, {"servers", std::move(items)}};
-    if (!security::write_private_file(
-            path_, content.dump(2, ' ', false, json::error_handler_t::replace) + "\n")) {
+    std::vector<RemoteServer> servers;
+    for (const auto& slot : slots) servers.push_back(slot.entry.server);
+    const auto content = servers_file::write(servers, secrets_, error);
+    if (!content) return false;
+    if (!security::write_private_file(path_, *content)) {
         error = "The servers could not be saved";
         return false;
     }
@@ -386,7 +369,7 @@ bool RemoteServers::save(RemoteServer server, const std::optional<std::string>& 
     }
     server.url = url->text();
     server.api_key = api_key.value_or("");
-    error = check_settings(server);
+    error = servers_file::check(server);
     if (!error.empty()) return false;
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -411,13 +394,14 @@ bool RemoteServers::save(RemoteServer server, const std::optional<std::string>& 
             return false;
         }
         target = slots.insert(slots.end(), Slot{});
-    } else if (!api_key && !target->entry.server.api_key.empty()) {
+    } else if (!api_key && target->entry.server.has_api_key()) {
         // Otherwise the key could be sent to a stranger by changing the address
         if (target->entry.server.url != server.url) {
             error = "Enter the API key again, because the address has changed";
             return false;
         }
         server.api_key = target->entry.server.api_key;
+        server.unreadable_key = target->entry.server.unreadable_key;
     }
     Slot changed;
     changed.entry.server = std::move(server);

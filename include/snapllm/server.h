@@ -204,7 +204,9 @@ private:
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
+    std::unique_ptr<encryption::SecretBox> secrets_;  // Used by remote_
     std::unique_ptr<RemoteServers> remote_;
+    std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
@@ -310,6 +312,9 @@ private:
 
     // Other servers (server_access.cpp)
     void handle_servers_list(const httplib::Request& req, httplib::Response& res);
+    void handle_backup_create(const httplib::Request& req, httplib::Response& res);
+    void handle_backup_check(const httplib::Request& req, httplib::Response& res);
+    void handle_backup_restore(const httplib::Request& req, httplib::Response& res);
     void handle_server_save(const httplib::Request& req, httplib::Response& res);
     void handle_server_check(const httplib::Request& req, httplib::Response& res, const std::string& name);
     void handle_server_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
