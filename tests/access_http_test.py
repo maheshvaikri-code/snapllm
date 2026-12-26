@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Named API keys, limits and usage over HTTP.
+"""Named API keys, limits, usage and routes over HTTP.
 
 Usage: access_http_test.py <snapllm binary> [model.gguf]
 
@@ -139,6 +139,63 @@ def check_access(server):
     return secret
 
 
+def check_routes(server):
+    call = server.call
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Router"}, ADMIN)
+    check(call("GET", "/api/v1/routes")[0] == 401, "routes need a key")
+    for method, path in (("GET", "/api/v1/routes"), ("POST", "/api/v1/routes"), ("DELETE", "/api/v1/routes/x")):
+        check(call(method, path, {} if method == "POST" else None, made["api_key"])[0] == 403, "admin only", path)
+    for body in ({}, [], {"name": "x"}, {"name": "x", "models": []}, {"name": "x", "models": "m"},
+                 {"name": "x", "models": [1]}, {"name": "a*b", "models": ["m"]},
+                 {"name": "x", "models": ["m"], "prefer_idle": 1}, {"name": "x", "models": ["m"], "previous_name": "y"}):
+        check(call("POST", "/api/v1/routes", body, ADMIN)[0] == 400, "bad route", body)
+    status, reply, _ = call("POST", "/api/v1/routes", {"name": "team/fast*", "models": ["m1", "m2"]}, ADMIN)
+    check(status == 200, "add route", reply)
+    routes = call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]
+    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False}, {"name": "m2", "loaded": False}],
+                      "prefer_idle": False, "active_model": None}], "list routes", routes)
+    status, reply, _ = call("POST", "/api/v1/generate", {"model": "team/fast-1", "prompt": "x"}, ADMIN)
+    check(status == 422 and "m1, m2" in reply["error"]["message"], "no model of the route is loaded", reply)
+    check(call("DELETE", "/api/v1/routes/team%2Ffast%2A", key=ADMIN)[0] == 200, "delete route")
+    check(call("DELETE", "/api/v1/routes/team%2Ffast%2A", key=ADMIN)[0] == 404, "delete route twice")
+    call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+
+
+def check_routed_replies(server, model):
+    call = server.call
+    call("POST", "/api/v1/models/load", {"model_id": "second", "file_path": str(model)}, ADMIN)
+    call("POST", "/api/v1/routes", {"name": "best", "models": ["absent", "second", "small"]}, ADMIN)
+    call("POST", "/api/v1/routes", {"name": "claude-*", "models": ["small"]}, ADMIN)
+    ask = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "stream": False}
+
+    def used(path, name, key=ADMIN):
+        status, reply, _ = call("POST", path, {**ask, "model": name, "prompt": "Hi"}, key)
+        return reply["model"] if status == 200 else status
+
+    for path in ("/v1/chat/completions", "/v1/messages", "/api/v1/generate"):
+        check(used(path, "best") == "second", "route falls back to a loaded model", path)
+        check(used(path, "claude-sonnet-9") == "small", "pattern", path)
+        check(used(path, "second") == "second", "plain model", path)
+        check(used(path, "gpt-9") == 422, "unknown name", path)
+    status, reply, _ = call("POST", "/v1/chat/completions", {**ask, "model": "best", "stream": True}, ADMIN)
+    check(status == 200 and '"model":"second"' in reply, "streamed reply names the model", reply)
+
+    ids = [m["id"] for m in call("GET", "/v1/models", key=ADMIN)[1]["data"]]
+    check("best" in ids and "claude-*" not in ids, "routes are listed as models", ids)
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Only best", "allowed_models": ["best"]}, ADMIN)
+    key = made["api_key"]
+    check(used("/v1/chat/completions", "best", key) == "second", "key may use the route")
+    check(used("/v1/chat/completions", "", key) == "second", "and gets it by default")
+    check(used("/v1/chat/completions", "second", key) == 403, "but not its model directly")
+    check(used("/v1/messages", "claude-x", key) == 403, "nor other routes")
+    check([m["id"] for m in call("GET", "/v1/models", key=key)[1]["data"]] == ["best"], "sees only the route")
+    call("POST", "/api/v1/keys/" + made["key"]["id"], {"allowed_models": ["small"]}, ADMIN)
+    check(used("/v1/chat/completions", "best", key) == "small", "a route uses only allowed models")
+    call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+    call("POST", "/api/v1/models/unload", {"name": "second"}, ADMIN)
+    check(used("/v1/chat/completions", "best") == "small", "next model after unloading")
+
+
 def check_accounting(server, model):
     call = server.call
     status, reply, _ = call("POST", "/api/v1/models/load",
@@ -234,6 +291,7 @@ def main():
         server = Server(binary, home, workspace, ADMIN)
         try:
             check_access(server)
+            check_routes(server)
             if model:
                 local = workspace / "models" / "small.gguf"
                 shutil.copyfile(model, local)
@@ -251,6 +309,8 @@ def main():
             try:
                 check(server.call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"] == rows, "usage after restart")
                 check(server.call("GET", "/v1/models", key=working_key)[0] == 200, "key after restart")
+                server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
+                check_routed_replies(server, local)
             finally:
                 server.stop()
 

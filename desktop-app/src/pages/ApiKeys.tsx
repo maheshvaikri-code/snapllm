@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
-  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listModels, updateApiKey,
+  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listModels, listRoutes, updateApiKey,
   type ApiKeySettings, type NamedApiKey,
 } from '../lib/api';
 import { compactNumber } from '../lib/usage';
@@ -239,7 +239,9 @@ function KeyForm({ apiKey, onClose, onSaved }: {
 
   const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
   const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
-  const choices = [...new Set([...loaded, ...allowed])];
+  const { data: routes } = useQuery({ queryKey: ['routes'], queryFn: listRoutes });
+  const routeNames = (routes ?? []).map((route) => route.name);
+  const choices = [...new Set([...routeNames, ...loaded, ...allowed])];
 
   const save = useMutation({
     mutationFn: async () => {
@@ -312,6 +314,7 @@ function KeyForm({ apiKey, onClose, onSaved }: {
                       ? [...allowed, model] : allowed.filter((name) => name !== model))}
                   />
                   <span className="break-all">{model}</span>
+                  {routeNames.includes(model) && <Badge>Route</Badge>}
                 </label>
               ))}
               <div className="flex gap-2">

@@ -19,6 +19,9 @@
  *   POST /api/v1/keys                 - Create a named API key
  *   POST /api/v1/keys/:id             - Change a named API key
  *   DELETE /api/v1/keys/:id           - Delete a named API key
+ *   GET  /api/v1/routes               - List routes: names that stand for models
+ *   POST /api/v1/routes               - Create or change a route
+ *   DELETE /api/v1/routes/:name       - Delete a route
  *   GET  /api/v1/usage                - Requests and tokens per day, key and model
  *   GET  /api/v1/models               - List models (extended format)
  *   POST /api/v1/models/load          - Load a model
@@ -51,6 +54,7 @@
 
 #include "access_control.h"
 #include "model_manager.h"
+#include "model_routes.h"
 #include "request_router.h"
 #include "context_manager.h"
 #include "cache_precision.h"
@@ -194,6 +198,7 @@ private:
     std::unique_ptr<ContextManager> context_manager_;
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
+    std::unique_ptr<ModelRouteStore> routes_;
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -245,9 +250,21 @@ private:
     RouteDecision choose_scheduled_model(const RouteRequest& request, const Caller& caller);
     /// The selected model, or empty if the caller may not use it.
     std::string default_model_for(const Caller& caller) const;
-    /// Sends an error and returns false if the caller may not use this model.
-    bool check_model_allowed(const Caller& caller, const std::string& model,
-                             httplib::Response& res);
+    /// Resolves a model or route name among the loaded models.
+    ModelChoice resolve_model(const std::string& name, const std::vector<std::string>& loaded,
+                              const Caller& caller);
+    /// The text models to try for a request, best first. Sends an error and returns
+    /// an empty list if there is none.
+    std::vector<std::string> pick_text_models(const RouteRequest& request, const Caller& caller,
+                                              httplib::Response& res);
+    /// Sends the error of a choice that found no model.
+    void send_choice_error(const ModelChoice& choice, httplib::Response& res);
+    /// Chats with the first model. If it fails before it wrote anything, the next one
+    /// takes over. `model` is the one in use, already while the callback runs.
+    void chat_with_fallback(const std::vector<std::string>& models,
+                            const std::vector<ChatMessageData>& messages,
+                            const TokenCallback& callback, const ChatOptions& options,
+                            ChatStats& stats, std::string& model);
 
     // Route setup
     void setup_routes();
@@ -269,6 +286,11 @@ private:
     void handle_key_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);
+
+    // Routes (server_access.cpp)
+    void handle_routes_list(const httplib::Request& req, httplib::Response& res);
+    void handle_route_save(const httplib::Request& req, httplib::Response& res);
+    void handle_route_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
 
     // Health & Info
     void handle_health(const httplib::Request& req, httplib::Response& res);

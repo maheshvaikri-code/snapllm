@@ -9,6 +9,14 @@
 - Add a Usage page: requests, input and output tokens per day, key and model, with
   a CSV download. Also at `/api/v1/usage`. Usage is kept after a restart, for 400
   days, as daily totals; prompts and replies are not stored.
+- Add routes: names such as `fast` or `best` that apps use in place of a model. If the
+  first model of a route is not loaded or fails, the next one answers; busy models can
+  be skipped. A name can end in `*`, so a route called `claude-*` answers every model
+  that Claude Code asks for. Set them up on the new Routes page or with `/api/v1/routes`.
+- Streamed `/v1/messages` replies send tool calls and thinking as separate blocks.
+  Before, they were sent as plain text, so Claude Code could not run its tools.
+- Fix tool calls in `/v1/messages` that were missed when their input contained code
+  blocks or line breaks.
 - `/v1/messages` uses the model's own chat format, like `/v1/chat/completions`.
   Before, replies could repeat the question or contain "Human:" and "Assistant:".
   It also keeps the chat loaded between messages, follows the Conversation Size

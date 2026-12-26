@@ -14,6 +14,7 @@ const routes = [
   ['/models', 'Models'],
   ['/compare', 'A/B Compare'],
   ['/switch', 'Quick Switch'],
+  ['/routes', 'Routes'],
   ['/contexts', 'vPID L2 Contexts'],
   ['/playground', 'API Playground'],
   ['/batch', 'Batch Processing'],
@@ -64,6 +65,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Models', '/models'],
     ['A/B Compare', '/compare'],
     ['Quick Switch', '/switch'],
+    ['Routes', '/routes'],
     ['vPID L2 Contexts', '/contexts'],
     ['API Playground', '/playground'],
     ['Batch Processing', '/batch'],
@@ -404,6 +406,67 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await page.getByRole('button', { name: 'Delete Chatbot' }).click();
   await page.getByRole('button', { name: 'Delete key' }).click();
   await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
+test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/models/', (route) => reply(route, {
+    status: 'success', count: 2, current_model: 'small',
+    models: ['small', 'big'].map((id) => ({ id, name: id, type: 'llm', status: 'loaded' })),
+  }));
+  let routes: Array<Record<string, unknown>> = [];
+  let sent: Record<string, unknown> = {};
+  await page.route('**/api/v1/routes', (route) => {
+    if (route.request().method() === 'GET') return reply(route, { status: 'success', routes });
+    sent = route.request().postDataJSON();
+    const names = sent.models as string[];
+    routes = [{
+      name: sent.name, prefer_idle: sent.prefer_idle, active_model: names.find((name) => name !== 'later'),
+      models: names.map((name) => ({ name, loaded: name !== 'later' })),
+    }];
+    return reply(route, { status: 'success', name: sent.name });
+  });
+  let deleted = '';
+  await page.route('**/api/v1/routes/*', (route) => {
+    deleted = route.request().url();
+    routes = [];
+    return reply(route, { status: 'success' });
+  });
+
+  await page.goto('/routes');
+  await expect(page.getByText('No routes yet')).toBeVisible();
+  await page.getByRole('button', { name: /^Claude Code/ }).click();
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('claude-*');
+  const create = page.getByRole('button', { name: 'Create route' });
+  await expect(create).toBeDisabled();
+  await page.getByRole('button', { name: 'small', exact: true }).click();
+  await page.getByRole('button', { name: 'big', exact: true }).click();
+  await page.getByLabel('Name of another model').fill('later');
+  await page.getByLabel('Name of another model').press('Enter');
+  await page.getByRole('button', { name: 'Move later up' }).click();
+  await page.getByRole('button', { name: 'Move later up' }).click();
+  await page.getByRole('button', { name: 'Remove big' }).click();
+  await create.click();
+  const card = page.getByTestId('route-claude-*');
+  await expect(card.getByText('Now answered by small')).toBeVisible();
+  await expect(card.getByText('Not loaded')).toBeVisible();
+  expect(sent).toEqual({ name: 'claude-*', models: ['later', 'small'], prefer_idle: false });
+
+  await page.getByRole('button', { name: 'Edit claude-*' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('a*b');
+  await expect(page.getByText('A * can only be at the end')).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill('fast');
+  await page.getByRole('switch').click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByTestId('route-fast').getByText(/skips busy models/)).toBeVisible();
+  expect(sent).toEqual({ name: 'fast', models: ['later', 'small'], prefer_idle: true, previous_name: 'claude-*' });
+
+  await page.getByRole('button', { name: 'Delete fast' }).click();
+  await page.getByRole('button', { name: 'Delete route' }).click();
+  await expect(page.getByText('No routes yet')).toBeVisible();
+  expect(deleted).toMatch(/\/routes\/fast$/);
 });
 
 test('usage page filters by key and downloads a CSV file', async ({ page }) => {

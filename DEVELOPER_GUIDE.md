@@ -26,6 +26,7 @@ Complete API reference and integration guide for developers.
 - [Overview](#overview)
 - [API Compatibility](#api-compatibility)
 - [Authentication](#authentication)
+- [Model Routes](#model-routes)
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
@@ -83,6 +84,11 @@ export ANTHROPIC_AUTH_TOKEN="${SNAPLLM_API_KEY:-local-loopback-client}"
 # Run Claude Code with your local model
 claude --model your-model-name
 ```
+
+Claude Code also asks for other models by name, all starting with `claude-`. Create a
+[route](#model-routes) called `claude-*` to answer them with your model; `--model` is
+then not needed. Claude Code sends long instructions, so if you see "too long for the
+conversation size", raise **Conversation Size** in Server Settings.
 
 ### Using with OpenAI SDK
 
@@ -202,6 +208,42 @@ compaction are not counted. Keys and usage are kept in `keys.json` and `usage.js
 next to the server's config file. Usage is saved within about three seconds, for 400
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
+
+---
+
+## Model Routes
+
+A route is a name that apps can use in place of a model. To change the model behind it,
+change the route; the apps stay as they are. Create routes on the **Routes** page, or
+with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/routes \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "best", "models": ["qwen3-8b", "gemma3-1b"]}'
+```
+
+| Setting | Meaning |
+|---------|---------|
+| `name` | The name apps send as `model`. With `*` at the end it matches every name that starts this way, such as `claude-*` |
+| `models` | 1 to 50 model names, first choice first. They need not be loaded yet |
+| `prefer_idle` | `true` skips models that are answering another request, if one of the others is free |
+| `previous_name` | The current name of the route, to rename it |
+
+- The first loaded model in the list answers. Routes do not load models.
+- In `/v1/chat/completions` and `/v1/messages`, if a model fails before it has written
+  anything, the next one is tried. If all fail, the error is that of the first one.
+- `model` in the reply, and the usage report, name the model that answered.
+- A loaded model with the requested name comes before a route. Of several matching
+  patterns, the longest is used.
+- A named API key that may use a route may use the route's models through it, even if
+  it may not use them directly.
+- `/v1/models` also lists the routes, except the ones with `*` or without a loaded model.
+
+`GET /api/v1/routes` lists the routes with `active_model`, the model that would answer
+now, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.json`
+next to the server's config file.
 
 ---
 
@@ -358,8 +400,8 @@ POST /v1/messages
 
 `stop_reason` is `max_tokens` if the reply reached a limit. `system` and tool results
 can be a string or an array of text blocks. Reasoning models answer directly unless the
-request enables `thinking`. With `"stream": true`, tool calls and thinking are sent as
-plain text; use a non-streaming request to get them as separate blocks.
+request enables `thinking`. With `"stream": true`, text, thinking and tool calls are sent
+as separate blocks, as in the Anthropic API.
 
 ### Tool Calling (Function Calling)
 

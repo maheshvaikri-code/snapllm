@@ -1,0 +1,292 @@
+// ============================================================================
+// SnapLLM - Routes
+// Names such as "fast" that stand for a list of models
+// ============================================================================
+
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Waypoints, X } from 'lucide-react';
+import {
+  deleteRoute, handleApiError, listModels, listRoutes, saveRoute,
+  type ModelRoute, type ModelRouteSettings,
+} from '../lib/api';
+import {
+  Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
+} from '../components/ui';
+
+const EXAMPLES = [
+  { name: 'fast', title: 'fast', text: 'A small model for quick answers' },
+  { name: 'best', title: 'best', text: 'Your strongest model, with a smaller one as fallback' },
+  { name: 'claude-*', title: 'Claude Code', text: 'Answers every model name that starts with claude-' },
+];
+
+type Editing = { route: ModelRoute | null; name: string };
+
+export default function Routes() {
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [deleting, setDeleting] = useState<ModelRoute | null>(null);
+
+  const { data: routes, error, isLoading } = useQuery({
+    queryKey: ['routes'],
+    queryFn: listRoutes,
+    refetchInterval: 10000,
+  });
+  const reload = () => queryClient.invalidateQueries({ queryKey: ['routes'] });
+  const remove = useMutation({
+    mutationFn: deleteRoute,
+    onSuccess: () => setDeleting(null),
+    onSettled: reload,
+  });
+
+  const examples = EXAMPLES.filter(({ name }) => !routes?.some((route) => route.name === name));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="max-w-2xl">
+          <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Routes</h1>
+          <p className="text-surface-500">
+            A route is a name that apps can use in place of a model. Change the models behind it
+            here, and the apps need no change. If the first model is not loaded or fails, the next
+            one answers.
+          </p>
+        </div>
+        <Button onClick={() => setEditing({ route: null, name: '' })} disabled={!routes}>
+          <Plus className="w-4 h-4" />
+          New route
+        </Button>
+      </div>
+
+      {error && <Alert variant="error">{handleApiError(error)}</Alert>}
+      {isLoading && <div className="flex justify-center py-16"><Spinner /></div>}
+
+      {routes?.length === 0 && (
+        <Card>
+          <EmptyState
+            icon={<Waypoints className="w-8 h-8" />}
+            title="No routes yet"
+            description="Start with one of the examples below, or create your own."
+          />
+        </Card>
+      )}
+
+      {routes?.map((route) => (
+        <Card key={route.name} className="p-5" data-testid={`route-${route.name}`}>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h2 className="font-semibold font-mono text-surface-900 dark:text-white break-all">{route.name}</h2>
+              <p className="text-sm text-surface-500 break-words">
+                {route.active_model
+                  ? <>Now answered by <span className="text-surface-900 dark:text-surface-100">{route.active_model}</span></>
+                  : 'None of its models is loaded, so requests fail'}
+                {route.prefer_idle && ' · skips busy models'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <IconButton
+                icon={<Pencil className="w-4 h-4" />}
+                label={`Edit ${route.name}`}
+                onClick={() => setEditing({ route, name: route.name })}
+              />
+              <IconButton
+                icon={<Trash2 className="w-4 h-4" />}
+                label={`Delete ${route.name}`}
+                onClick={() => { remove.reset(); setDeleting(route); }}
+              />
+            </div>
+          </div>
+          <ol className="mt-4 space-y-2">
+            {route.models.map((model, index) => (
+              <li key={model.name} className="flex items-center gap-3 text-sm">
+                <span className="w-5 text-right text-surface-500">{index + 1}.</span>
+                <span className="min-w-0 break-all text-surface-900 dark:text-surface-100">{model.name}</span>
+                <Badge variant={model.loaded ? 'success' : 'default'}>{model.loaded ? 'Loaded' : 'Not loaded'}</Badge>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      ))}
+
+      {routes && examples.length > 0 && (
+        <section aria-label="Examples" className="space-y-3">
+          <h2 className="text-sm font-medium text-surface-500">Examples to start from</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {examples.map(({ name, title, text }) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => setEditing({ route: null, name })}
+                className="card p-4 flex flex-col justify-start text-left hover:border-brand-400 dark:hover:border-brand-500"
+              >
+                <span className="block font-medium text-surface-900 dark:text-white">{title}</span>
+                <span className="block text-sm text-surface-500 mt-1">{text}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {editing && (
+        <RouteForm
+          {...editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); void reload(); }}
+        />
+      )}
+
+      <Modal
+        isOpen={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${deleting?.name}?`}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setDeleting(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              isLoading={remove.isPending}
+              onClick={() => deleting && remove.mutate(deleting.name)}
+            >
+              Delete route
+            </Button>
+          </>
+        )}
+      >
+        <p className="text-surface-600 dark:text-surface-400">
+          Apps that use this name get an error until it exists again. The models themselves stay.
+        </p>
+        {remove.error && <Alert variant="error" className="mt-4">{handleApiError(remove.error)}</Alert>}
+      </Modal>
+    </div>
+  );
+}
+
+function RouteForm({ route, name: initialName, onClose, onSaved }: Editing & {
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(initialName);
+  const [chosen, setChosen] = useState<string[]>(route?.models.map((model) => model.name) ?? []);
+  const [preferIdle, setPreferIdle] = useState(route?.prefer_idle ?? false);
+  const [otherModel, setOtherModel] = useState('');
+
+  const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
+  const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
+  const available = loaded.filter((model) => !chosen.includes(model));
+
+  const save = useMutation({
+    mutationFn: () => {
+      const settings: ModelRouteSettings = { name: name.trim(), models: chosen, prefer_idle: preferIdle };
+      return saveRoute(settings, route?.name);
+    },
+    onSuccess: onSaved,
+  });
+
+  const add = (model: string) => {
+    if (model && !chosen.includes(model)) setChosen([...chosen, model]);
+  };
+  const addOther = () => {
+    add(otherModel.trim());
+    setOtherModel('');
+  };
+  const swap = (index: number, other: number) => {
+    const next = [...chosen];
+    [next[index], next[other]] = [next[other], next[index]];
+    setChosen(next);
+  };
+
+  const trimmed = name.trim();
+  const nameError = trimmed.slice(0, -1).includes('*') ? 'A * can only be at the end' : undefined;
+  const invalid = !trimmed || nameError !== undefined || chosen.length === 0;
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={route ? `Edit ${route.name}` : 'New route'}
+      footer={(
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button type="submit" form="route-form" disabled={invalid} isLoading={save.isPending}>
+            {route ? 'Save' : 'Create route'}
+          </Button>
+        </>
+      )}
+    >
+      <form
+        id="route-form"
+        className="space-y-5"
+        onSubmit={(event) => { event.preventDefault(); if (!invalid) save.mutate(); }}
+      >
+        <Input
+          label="Name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g. fast"
+          hint="End it with * to match every name that starts this way, e.g. claude-*"
+          error={nameError}
+          maxLength={200}
+          autoFocus
+        />
+
+        <fieldset className="space-y-3">
+          <legend className="label">Models, first choice at the top</legend>
+          {chosen.length === 0 && <p className="text-sm text-surface-500">Add at least one model.</p>}
+          <ol className="space-y-2" aria-label="Chosen models">
+            {chosen.map((model, index) => (
+              <li
+                key={model}
+                className="flex items-center gap-1 pl-3 rounded-lg border border-surface-200 dark:border-surface-700"
+              >
+                <span className="flex-1 min-w-0 py-2 text-sm break-all text-surface-900 dark:text-surface-100">
+                  {index + 1}. {model}
+                  {models && !loaded.includes(model) && <span className="text-surface-500"> (not loaded)</span>}
+                </span>
+                <IconButton
+                  type="button" size="sm" icon={<ArrowUp className="w-4 h-4" />} label={`Move ${model} up`}
+                  disabled={index === 0} onClick={() => swap(index, index - 1)}
+                />
+                <IconButton
+                  type="button" size="sm" icon={<ArrowDown className="w-4 h-4" />} label={`Move ${model} down`}
+                  disabled={index === chosen.length - 1} onClick={() => swap(index, index + 1)}
+                />
+                <IconButton
+                  type="button" size="sm" icon={<X className="w-4 h-4" />} label={`Remove ${model}`}
+                  onClick={() => setChosen(chosen.filter((other) => other !== model))}
+                />
+              </li>
+            ))}
+          </ol>
+          {available.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {available.map((model) => (
+                <Button key={model} type="button" variant="secondary" size="sm" onClick={() => add(model)}>
+                  <Plus className="w-4 h-4 flex-shrink-0" />
+                  <span className="break-all">{model}</span>
+                </Button>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <Input
+              aria-label="Name of another model"
+              placeholder="Name of a model that is not loaded"
+              value={otherModel}
+              onChange={(e) => setOtherModel(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addOther(); } }}
+            />
+            <Button type="button" variant="secondary" onClick={addOther} disabled={!otherModel.trim()}>Add</Button>
+          </div>
+        </fieldset>
+
+        <Toggle
+          checked={preferIdle}
+          onChange={setPreferIdle}
+          label="Skip busy models"
+          description="While the first model is answering someone else, use the next free one."
+        />
+        {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
+      </form>
+    </Modal>
+  );
+}

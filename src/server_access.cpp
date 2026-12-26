@@ -1,6 +1,6 @@
 /**
  * @file server_access.cpp
- * @brief Endpoints for named API keys and token usage
+ * @brief Endpoints for named API keys, token usage and routes
  */
 
 #include "http_library.h"
@@ -255,6 +255,69 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
         response["this_month"] = amount_json(usage_->this_month(caller.key_id));
     }
     send_json(res, dump(response));
+}
+
+void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    const auto loaded = manager_->get_loaded_models();
+    json routes = json::array();
+    for (const auto& route : routes_->list()) {
+        json models = json::array();
+        for (const auto& model : route.models) {
+            models.push_back({{"name", model},
+                              {"loaded", std::find(loaded.begin(), loaded.end(), model) != loaded.end()}});
+        }
+        const auto choice = resolve_model(route.name, loaded, caller);
+        routes.push_back({{"name", route.name},
+                          {"models", models},
+                          {"prefer_idle", route.prefer_idle},
+                          // The model that would answer now
+                          {"active_model", choice.models.empty() ? json(nullptr) : json(choice.models.front())}});
+    }
+    send_json(res, dump({{"status", "success"}, {"routes", routes}}));
+}
+
+void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Response& res) {
+    const json body = json::parse(req.body, nullptr, false);
+    const auto is_text = [&](const char* field) { return body.contains(field) && body[field].is_string(); };
+    if (!body.is_object() || !is_text("name")) {
+        send_error(res, "'name' must be a string");
+        return;
+    }
+    if (!body.contains("models") || !body["models"].is_array() ||
+        !std::all_of(body["models"].begin(), body["models"].end(),
+                     [](const json& model) { return model.is_string(); })) {
+        send_error(res, "'models' must be a list of model names");
+        return;
+    }
+    if (body.contains("prefer_idle") && !body["prefer_idle"].is_boolean()) {
+        send_error(res, "'prefer_idle' must be a boolean");
+        return;
+    }
+    if (body.contains("previous_name") && !is_text("previous_name")) {
+        send_error(res, "'previous_name' must be a string");
+        return;
+    }
+    const ModelRoute route{body["name"].get<std::string>(),
+                           body["models"].get<std::vector<std::string>>(),
+                           body.value("prefer_idle", false)};
+    std::string error;
+    if (!routes_->save(route, body.value("previous_name", ""), error)) {
+        send_error(res, error);
+        return;
+    }
+    send_json(res, dump({{"status", "success"}, {"name", route.name}}));
+}
+
+void SnapLLMServer::handle_route_delete(const httplib::Request&, httplib::Response& res,
+                                        const std::string& name) {
+    std::string error;
+    if (!routes_->remove(name, error)) {
+        if (error.empty()) send_error(res, "Route not found", "not_found", 404);
+        else send_error(res, error, "server_error", 500);
+        return;
+    }
+    send_json(res, dump({{"status", "success"}, {"name", name}}));
 }
 
 }  // namespace snapllm

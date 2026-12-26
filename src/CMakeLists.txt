@@ -26,6 +26,8 @@ set(SNAPLLM_SOURCES
     unified_model_manager.cpp
     server_limits.cpp
     access_control.cpp          # Named API keys, limits and token usage
+    model_routes.cpp            # Names that stand for a list of models
+    reply_parser.cpp            # Tool calls and reasoning in replies
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
 )
@@ -208,6 +210,25 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME access_control COMMAND snapllm_access_control_test)
+
+    add_executable(snapllm_model_routes_test
+        ${CMAKE_SOURCE_DIR}/tests/model_routes_test.cpp
+        model_routes.cpp
+    )
+    target_link_libraries(snapllm_model_routes_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_reply_parser_test
+        ${CMAKE_SOURCE_DIR}/tests/reply_parser_test.cpp
+        reply_parser.cpp
+    )
+    target_include_directories(snapllm_reply_parser_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    foreach(test model_routes reply_parser)
+        target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
+        target_compile_options(snapllm_${test}_test PRIVATE
+            $<$<CXX_COMPILER_ID:MSVC>:/W4>
+            $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+        )
+        add_test(NAME ${test} COMMAND snapllm_${test}_test)
+    endforeach()
 
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp

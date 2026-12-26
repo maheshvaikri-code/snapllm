@@ -26,6 +26,7 @@ import {
   BarChart3,
   KeyRound,
   Coins,
+  Waypoints,
 } from 'lucide-react';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { Badge, Tooltip, Avatar } from '../ui';
@@ -55,6 +56,7 @@ const navigationGroups = [
       { path: '/models', icon: Boxes, label: 'Models', description: 'Load & manage models' },
       { path: '/compare', icon: GitCompare, label: 'A/B Compare', description: 'Side-by-side model comparison' },
       { path: '/switch', icon: Zap, label: 'Quick Switch', description: 'Switch loaded models' },
+      { path: '/routes', icon: Waypoints, label: 'Routes', description: 'Names that stand for models' },
     ],
   },
   {

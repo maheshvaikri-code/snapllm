@@ -1682,3 +1682,34 @@ export const getUsageCsv = async (days: number, keyId?: string): Promise<Blob> =
     params: { days, format: 'csv', ...(keyId ? { key_id: keyId } : {}) },
     responseType: 'blob',
   })).data;
+
+// ============================================================================
+// Model Routes
+// ============================================================================
+
+export interface ModelRouteSettings {
+  /** May end in "*" to match any ending */
+  name: string;
+  /** Best first; the others are fallbacks */
+  models: string[];
+  prefer_idle: boolean;
+}
+
+export interface ModelRoute {
+  name: string;
+  models: Array<{ name: string; loaded: boolean }>;
+  prefer_idle: boolean;
+  /** The model that would answer now */
+  active_model: string | null;
+}
+
+export const listRoutes = async (): Promise<ModelRoute[]> => (await api.get('/routes')).data.routes;
+
+/** Creates a route, or changes the one called `previousName`. */
+export const saveRoute = async (settings: ModelRouteSettings, previousName?: string): Promise<void> => {
+  await api.post('/routes', { ...settings, ...(previousName ? { previous_name: previousName } : {}) });
+};
+
+export const deleteRoute = async (name: string): Promise<void> => {
+  await api.delete(`/routes/${encodeURIComponent(name)}`);
+};
