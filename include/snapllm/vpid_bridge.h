@@ -444,6 +444,9 @@ public:
     /** SHA-256 of a model's file; empty if it was not loaded. */
     std::string model_file_hash(const std::string& model_name) const;
 
+    /** Conversations that are kept loaded, sorted by model name. */
+    std::vector<ChatSessionInfo> chat_session_infos();
+
     /** Free the memory of conversations that are kept loaded. */
     void release_chat_sessions();
 
@@ -459,6 +462,12 @@ private:
     // epoch tells it to free that session instead of returning it.
     std::mutex chat_sessions_mutex_;
     std::unordered_map<std::string, std::shared_ptr<ChatSession>> chat_sessions_;
+    // Kept sessions that a request has taken, to list them meanwhile
+    struct ChatSessionInUse {
+        std::weak_ptr<ChatSession> session;
+        ChatSessionInfo info;
+    };
+    std::unordered_map<std::string, ChatSessionInUse> chat_sessions_in_use_;
     uint64_t chat_session_epoch_ = 0;
     chat::CompactionStore compactions_;
 

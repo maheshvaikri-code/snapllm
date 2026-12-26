@@ -394,6 +394,7 @@ export interface StreamToken {
   token: string;
   index: number;
   finish_reason: string | null;
+  cache_hit?: boolean;  // Part of the chat was still loaded
 }
 
 export interface ErrorResponse {
@@ -753,6 +754,7 @@ export class StreamingClient {
                     token: content,
                     index: this.totalTokens,
                     finish_reason: finishReason || null,
+                    cache_hit: parsed.x_mcb_cache_hit,
                   });
                 }
 
@@ -1377,6 +1379,14 @@ export interface ContextQueryResponse {
   speedup: string;
 }
 
+// A conversation the server keeps in memory for the next message
+export interface ChatSessionInfo {
+  model_id: string;
+  token_count: number;
+  context_size: number;
+  in_use: boolean;
+}
+
 export interface ContextStatsResponse {
   status: string;
   total_contexts: number;
@@ -1395,6 +1405,7 @@ export interface ContextStatsResponse {
     cpu_mb: number;
     disk_mb: number;
   };
+  chat_sessions: ChatSessionInfo[];
 }
 
 export interface ContextTierChangeResponse {
@@ -1483,6 +1494,7 @@ export const getContextStats = async (): Promise<ContextStatsResponse> => {
       cpu_mb: tiering.warm_tier?.memory_mb || stats.warm_memory_mb || 0,
       disk_mb: tiering.cold_tier?.memory_mb || stats.cold_memory_mb || 0,
     },
+    chat_sessions: data.chat_sessions || [],
   };
 };
 

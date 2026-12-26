@@ -149,6 +149,7 @@ export default function Contexts() {
   });
 
   const loadedModels = loadedTextModels(modelsData?.models);
+  const chatSessions = contextStats?.chat_sessions ?? [];
 
   // Mutations
   const ingestMutation = useMutation({
@@ -436,7 +437,7 @@ export default function Contexts() {
         <div className="p-4 border-b border-surface-200 dark:border-surface-700">
           <h3 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
             <Layers className="w-5 h-5 text-purple-500" />
-            Cached Contexts ({filteredContexts.length})
+            Documents ({filteredContexts.length})
           </h3>
         </div>
 
@@ -447,14 +448,21 @@ export default function Contexts() {
         ) : filteredContexts.length === 0 ? (
           <div className="text-center py-12">
             <Database className="w-12 h-12 text-surface-300 dark:text-surface-600 mx-auto mb-4" />
-            <p className="text-surface-600 dark:text-surface-400 mb-2">No contexts found</p>
-            <p className="text-sm text-surface-500 mb-4">
-              Ingest documents to pre-compute KV cache for instant context injection
-            </p>
-            <Button variant="primary" onClick={() => setShowIngestModal(true)}>
-              <Plus className="w-4 h-4" />
-              Ingest First Context
-            </Button>
+            {contextStats?.total_contexts ? (
+              <p className="text-surface-600 dark:text-surface-400">No documents match these filters</p>
+            ) : (
+              <>
+                <p className="text-surface-600 dark:text-surface-400 mb-2">No documents yet</p>
+                <p className="text-sm text-surface-500 mb-4 max-w-lg mx-auto">
+                  Add a text once, then ask any number of questions about it. It stays on
+                  disk after a restart. Chats are not listed here; they are under Chat Cache.
+                </p>
+                <Button variant="primary" onClick={() => setShowIngestModal(true)}>
+                  <Plus className="w-4 h-4" />
+                  Ingest First Context
+                </Button>
+              </>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-surface-200 dark:divide-surface-700">
@@ -562,6 +570,41 @@ export default function Contexts() {
               );
             })}
           </div>
+        )}
+      </Card>
+
+      {/* Chat Cache */}
+      <Card className="overflow-hidden">
+        <div className="p-4 border-b border-surface-200 dark:border-surface-700">
+          <h3 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
+            <MessageSquare className="w-5 h-5 text-sky-500" />
+            Chat Cache ({chatSessions.length})
+          </h3>
+          <p className="text-sm text-surface-500 mt-1">
+            The latest conversation of up to two models stays in memory, so follow-ups start
+            faster. It is released when a model is unloaded or the server restarts.
+          </p>
+        </div>
+        {chatSessions.length === 0 ? (
+          <p className="p-4 text-sm text-surface-500">
+            No conversation in memory. Send a message in Chat to start one.
+          </p>
+        ) : (
+          <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+            {chatSessions.map((chat) => (
+              <li key={chat.model_id} className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <p className="font-medium text-surface-900 dark:text-white">{chat.model_id}</p>
+                  <p className="text-sm text-surface-500">
+                    {chat.token_count.toLocaleString()} of {chat.context_size.toLocaleString()} tokens
+                  </p>
+                </div>
+                <Badge variant={chat.in_use ? 'warning' : 'success'}>
+                  {chat.in_use ? 'Replying' : 'In memory'}
+                </Badge>
+              </li>
+            ))}
+          </ul>
         )}
       </Card>
 

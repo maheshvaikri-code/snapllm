@@ -48,6 +48,14 @@ struct ChatStats {
     std::string error;             ///< Empty on success
 };
 
+/// A conversation that is kept loaded for the next message.
+struct ChatSessionInfo {
+    std::string model_name;
+    size_t token_count = 0;        ///< Before the current message, if in use
+    size_t context_size = 0;
+    bool in_use = false;           ///< A reply or summary is being written
+};
+
 /// A document as the model holds it after reading it.
 struct DocumentState {
     std::vector<uint8_t> data;     ///< llama.cpp sequence state

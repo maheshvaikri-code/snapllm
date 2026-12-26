@@ -772,7 +772,7 @@ export default function Images() {
       </AnimatePresence>
 
       {/* Main Content */}
-      <div className="grid grid-cols-[1fr_320px] gap-6">
+      <div className="grid grid-cols-[minmax(0,1fr)_320px] gap-6">
         {/* Left Side - Gallery & Generation */}
         <div className="space-y-6">
           {/* Prompt Input */}
@@ -869,7 +869,7 @@ export default function Images() {
           </Card>
 
           {/* Gallery Controls */}
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {(['gallery', 'favorites', 'recent'] as const).map(tab => (
                 <button

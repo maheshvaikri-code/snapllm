@@ -259,6 +259,32 @@ test('responsive: primary routes avoid horizontal document overflow', async ({ p
   }
 });
 
+test('contexts page lists chats separately from documents', async ({ page }) => {
+  let chats: unknown[] = [];
+  const reply = (route: Route, body: unknown) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0 }));
+  await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
+    status: 'success', stats: { total_contexts: 0 }, chat_sessions: chats,
+  }));
+
+  await page.goto('/contexts');
+  await expect(page.getByText('Chats are not listed here; they are under Chat Cache.')).toBeVisible();
+  await expect(page.getByText('No conversation in memory.')).toBeVisible();
+
+  // The button styles used to be missing from the production CSS
+  const ingest = page.getByRole('button', { name: 'Ingest Context', exact: true });
+  const padding = await ingest.evaluate((button) => parseFloat(getComputedStyle(button).paddingLeft));
+  expect(padding).toBeGreaterThan(8);
+
+  chats = [{ model_id: 'demo', token_count: 1234, context_size: 8192, in_use: false }];
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('Chat Cache (1)')).toBeVisible();
+  await expect(page.getByText('1,234 of 8,192 tokens')).toBeVisible();
+  await expect(page.getByText('In memory', { exact: true })).toBeVisible();
+});
+
 test('contexts page explains reused documents, cut-off answers and errors', async ({ page }) => {
   const context = {
     context_id: 'ctx_1', model_id: 'demo', name: 'Handbook', token_count: 2931,

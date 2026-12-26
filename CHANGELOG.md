@@ -45,6 +45,11 @@ downloads, this release also includes the changes listed under 1.17.42 to 1.17.4
   before. Loaded contexts use at most 2 GB of memory, the rest stay on disk.
 - Never use more CPU threads than the machine has cores. With fewer than 8 cores,
   text generation on the CPU could become many times slower, mainly on Macs.
+- Show the chats kept in memory on the Contexts page, separately from documents,
+  and in `GET /api/v1/contexts/stats` (`chat_sessions`). The chat screen now calls
+  this the chat cache; before, it used the name of the document cache (vPID L2).
+  Streamed replies now also show whether the chat cache was used.
+- Fix missing colors and padding on buttons and badges throughout the UI.
 - Fix a possible hang when a model was unloaded during a context query.
 - Fix `--seed` being ignored for command-line image and video generation.
 - Stop reserving 6x the model size (at least 10 GB) per model for an unused

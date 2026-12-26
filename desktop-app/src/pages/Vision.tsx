@@ -974,7 +974,7 @@ export default function Vision() {
             {/* Input */}
             <div className="p-4 border-t border-surface-200 dark:border-surface-700">
               <div className="flex gap-2">
-                <div className="flex-1 flex gap-2">
+                <div className="flex-1 min-w-0 flex gap-2">
                   <textarea
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
@@ -982,7 +982,7 @@ export default function Vision() {
                     placeholder={uploadedImage ? 'Ask about this image...' : 'Upload an image first'}
                     disabled={!uploadedImage || !selectedModel || isAnalyzing}
                     rows={1}
-                    className="flex-1 resize-none rounded-xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 text-sm placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:opacity-50"
+                    className="flex-1 min-w-0 resize-none rounded-xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 text-sm placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:opacity-50"
                   />
                   <IconButton icon={<Save className="w-4 h-4" />} label="Save Prompt" onClick={savePrompt} />
                   <IconButton icon={<BookMarked className="w-4 h-4" />} label="Prompt Library" onClick={() => setShowPromptLibrary(true)} />
