@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -40,6 +41,15 @@ std::string hex(const uint8_t* data, size_t size) {
         text += "0123456789abcdef"[data[i] & 15];
     }
     return text;
+}
+
+RemoteServer make_server(const std::string& name, const std::string& url, const std::string& key, int parallel = 8) {
+    RemoteServer server;
+    server.name = name;
+    server.url = url;
+    server.api_key = key;
+    server.parallel = parallel;
+    return server;
 }
 
 /// Published test values, so that a wrong build of the library is noticed.
@@ -104,11 +114,11 @@ void set_key_file(const char* value) {
 
 void check_servers_file(const fs::path& folder) {
     std::string error;
-    const RemoteServer server{"gpu", "http://localhost:8000", "server-secret", true, 4, {}};
+    RemoteServer server = make_server("gpu", "http://localhost:8000", "server-secret", 4);
     std::string text;
     {
         encryption::SecretBox secrets(folder);
-        text = *servers_file::write({{"free", "http://localhost:1", {}, true, 8, {}}}, secrets, error);
+        text = *servers_file::write({make_server("free", "http://localhost:1", "")}, secrets, error);
         check(!fs::exists(folder / "encryption_key"), "no key file without a secret");
         text = *servers_file::write({server}, secrets, error);
         check(text.find("server-secret") == std::string::npos, "not readable");
@@ -121,6 +131,19 @@ void check_servers_file(const fs::path& folder) {
     auto content = servers_file::read(text, secrets);
     check(content.servers.at(0).api_key == "server-secret" && content.servers[0].parallel == 4 &&
           !content.plain_keys, "read again");
+
+    RemoteServer cloud = make_server("cloud", "https://example.com", "server-secret");
+    cloud.cloud = true;
+    cloud.monthly_budget = 12.5;
+    cloud.cloud_models = {{"org/big", 3.0, 0.3, 15.0}};
+    const auto stored = servers_file::read(*servers_file::write({cloud}, secrets, error), secrets).servers.at(0);
+    check(stored.cloud && stored.monthly_budget == 12.5 && stored.cloud_models.at(0).cached_price == 0.3, "cloud settings");
+    check(std::abs(cloud.cloud_models[0].cost(1000000, 500000, 200000) - 4.65) < 1e-9, "cost");
+    check(cloud.cloud_models[0].cost(10, 20, 0) > 0.0, "more cached than read");
+    cloud.cloud_models.push_back(cloud.cloud_models[0]);
+    check(!servers_file::check(cloud).empty(), "model twice");
+    cloud.cloud_models = {{"x", -1.0, 0.0, 0.0}};
+    check(!servers_file::check(cloud).empty(), "negative price");
 
     json moved = json::parse(text);
     moved["servers"][0]["url"] = "http://localhost:9000";
@@ -182,7 +205,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
         ModelRouteStore(from / "routes.json").save({"fast", {"a", "b"}, RouteMode::Share}, "", error);
         UsageStore(from / "usage.json").record("key_1", "a", {1, 2, 0, 3, 4.0});
         write(from / "servers.json", *servers_file::write(
-            {{"gpu", "http://localhost:8000", "server-secret", true, 8, {}}}, secrets, error));
+            {make_server("gpu", "http://localhost:8000", "server-secret")}, secrets, error));
     }
 
     check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");

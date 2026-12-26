@@ -13,7 +13,7 @@ import {
 } from 'recharts';
 import { getUsage, getUsageCsv, handleApiError } from '../lib/api';
 import {
-  compactNumber, dailyUsage, groupUsage, shortDate, sumUsage, tokensOf,
+  compactNumber, dailyUsage, dollars, groupUsage, shortDate, sumUsage, tokensOf,
   type UsageGroup, type UsageTotals,
 } from '../lib/usage';
 import { Alert, Button, Card, EmptyState, Select, Spinner } from '../components/ui';
@@ -124,7 +124,7 @@ export default function Usage() {
               value={total.input_tokens}
               note={`${percent(total.cached_tokens, total.input_tokens)} were still loaded`}
             />
-            <Stat label="Output tokens" value={total.output_tokens} />
+            <Stat label="Output tokens" value={total.output_tokens} note={total.cost > 0 ? `${dollars(total.cost)} for cloud models` : undefined} />
           </div>
 
           {daily.length > 1 && <DailyChart daily={daily} />}
@@ -265,6 +265,7 @@ function DailyChart({ daily }: { daily: Day[] }) {
 // ----------------------------------------------------------------------------
 
 function UsageTable({ column, rows, share }: { column: string; rows: UsageGroup[]; share?: boolean }) {
+  const hasCost = rows.some((row) => row.cost > 0);
   const largest = Math.max(1, ...rows.map(tokensOf));
   return (
     <table className="w-full text-sm">
@@ -275,6 +276,7 @@ function UsageTable({ column, rows, share }: { column: string; rows: UsageGroup[
           <th className="py-2 px-3 font-medium text-right">Input</th>
           <th className="py-2 px-3 font-medium text-right">Output</th>
           <th className="py-2 pl-3 font-medium text-right">Total</th>
+          {hasCost && <th className="py-2 pl-3 font-medium text-right">Cost</th>}
         </tr>
       </thead>
       <tbody>
@@ -296,6 +298,11 @@ function UsageTable({ column, rows, share }: { column: string; rows: UsageGroup[
                 {value.toLocaleString()}
               </td>
             ))}
+            {hasCost && (
+              <td className="py-2 pl-3 text-right tabular-nums text-surface-700 dark:text-surface-300">
+                {dollars(row.cost)}
+              </td>
+            )}
           </tr>
         ))}
       </tbody>

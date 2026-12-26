@@ -4,7 +4,7 @@ import { compactNumber, dailyUsage, groupUsage, sumUsage, tokensOf } from './usa
 
 const row = (date: string, key: string, model: string, input: number, output: number): UsageRow => ({
   date, key_id: key, key_name: key.toUpperCase(), model, requests: 1,
-  input_tokens: input, cached_tokens: 0, output_tokens: output, total_tokens: input + output, latency_ms: 1,
+  input_tokens: input, cached_tokens: 0, output_tokens: output, total_tokens: input + output, latency_ms: 1, cost: 0,
 });
 const rows = [
   row('2026-02-27', 'a', 'small', 10, 5),

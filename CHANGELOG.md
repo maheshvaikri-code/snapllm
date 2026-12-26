@@ -29,6 +29,13 @@
   limits and usage counts. Set them up on the new Servers page or with
   `/api/v1/servers`. `https://` addresses work in the Docker images, or in builds with
   `-DSNAPLLM_HTTPS=ON`.
+- Use paid models of cloud providers such as OpenAI, OpenRouter, Mistral or Groq in chats
+  and routes, with prices, costs on the Usage page, and monthly budgets per provider and
+  API key. Off by default: allow it in Settings, and for each named API key that may use
+  them. `X-SnapLLM-Local-Only: 1` keeps a request in your network. Needs `https://`
+  support, as in the Docker images.
+- **Changed:** servers with a public internet address must be connected as cloud providers.
+- Switches in the web UI have a name for screen readers.
 - **Security:** API keys of other servers are stored encrypted. Set
   `SNAPLLM_ENCRYPTION_KEY_FILE` to keep the encryption key in another place.
 - Add backup and restore of settings, API keys, routes, servers and usage, as one file

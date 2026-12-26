@@ -5,11 +5,14 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { Network, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
-  checkServer, deleteServer, handleApiError, listServers, saveServer,
+  checkServer, deleteServer, getConfig, handleApiError, listServers, saveServer,
   type RemoteServer, type RemoteServerSettings,
 } from '../lib/api';
+import CloudModels, { readModels, toRows, type ModelRow } from '../components/CloudModels';
+import { dollars } from '../lib/usage';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
 } from '../components/ui';
@@ -21,6 +24,17 @@ const PROGRAMS = [
   { title: 'Another SnapLLM', name: 'office', port: 6930, text: 'Use the models of a second computer' },
 ];
 
+const PROVIDERS = [
+  { title: 'OpenAI', name: 'openai', url: 'https://api.openai.com' },
+  { title: 'Anthropic', name: 'anthropic', url: 'https://api.anthropic.com' },
+  { title: 'OpenRouter', name: 'openrouter', url: 'https://openrouter.ai/api' },
+  { title: 'Mistral', name: 'mistral', url: 'https://api.mistral.ai' },
+  { title: 'Groq', name: 'groq', url: 'https://api.groq.com/openai' },
+  { title: 'Together AI', name: 'together', url: 'https://api.together.ai' },
+  { title: 'DeepSeek', name: 'deepseek', url: 'https://api.deepseek.com' },
+  { title: 'Another provider', name: 'cloud', url: 'https://' },
+];
+
 const STATES = {
   online: { label: 'Online', variant: 'success' },
   offline: { label: 'Offline', variant: 'error' },
@@ -30,7 +44,7 @@ const STATES = {
 
 const SHOWN_MODELS = 12;
 
-type Editing = { server: RemoteServer | null; name: string; url: string };
+type Editing = { server: RemoteServer | null; name: string; url: string; cloud: boolean };
 
 export default function Servers() {
   const queryClient = useQueryClient();
@@ -53,6 +67,9 @@ export default function Servers() {
     onSettled: reload,
   });
 
+  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig });
+  const cloudOff = config !== undefined && !config.cloud_providers;
+
   const servers = data?.servers;
 
   return (
@@ -65,7 +82,7 @@ export default function Servers() {
             next to your own in Chat, Routes and API keys.
           </p>
         </div>
-        <Button onClick={() => setEditing({ server: null, name: '', url: '' })} disabled={!servers}>
+        <Button onClick={() => setEditing({ server: null, name: '', url: '', cloud: false })} disabled={!servers}>
           <Plus className="w-4 h-4" />
           Connect server
         </Button>
@@ -92,6 +109,7 @@ export default function Servers() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-semibold text-surface-900 dark:text-white break-all">{server.name}</h2>
                 <Badge variant={STATES[server.state].variant}>{STATES[server.state].label}</Badge>
+                {server.cloud && <Badge variant="info">Cloud</Badge>}
                 {server.enabled && server.paused_seconds > 0 && <Badge variant="warning">Paused</Badge>}
               </div>
               <p className="text-sm text-surface-500 break-all">
@@ -99,6 +117,12 @@ export default function Servers() {
                 {server.state === 'online' && ` · answers in ${Math.max(1, Math.round(server.latency_ms))} ms`}
                 {server.state === 'online' && ` · ${server.active_chats} of ${server.parallel} chats`}
               </p>
+              {server.cloud && (
+                <p className="text-sm text-surface-500">
+                  {dollars(server.spent_this_month ?? 0)} this month
+                  {server.monthly_budget ? ` of ${dollars(server.monthly_budget)}` : ', no budget set'}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
               <IconButton
@@ -110,7 +134,7 @@ export default function Servers() {
               <IconButton
                 icon={<Pencil className="w-4 h-4" />}
                 label={`Edit ${server.name}`}
-                onClick={() => setEditing({ server, name: server.name, url: server.url })}
+                onClick={() => setEditing({ server, name: server.name, url: server.url, cloud: server.cloud ?? false })}
               />
               <IconButton
                 icon={<Trash2 className="w-4 h-4" />}
@@ -129,7 +153,11 @@ export default function Servers() {
           )}
           {server.state === 'online' && (
             server.models.length === 0
-              ? <p className="mt-4 text-sm text-surface-500">It has no models yet.</p>
+              ? (
+                <p className="mt-4 text-sm text-surface-500">
+                  {server.cloud ? 'Connected. Edit it to choose the models you want to use.' : 'It has no models yet.'}
+                </p>
+              )
               : (
                 <ul className="mt-4 flex flex-wrap gap-2" aria-label={`Models of ${server.name}`}>
                   {server.models.slice(0, SHOWN_MODELS).map((model) => (
@@ -152,7 +180,7 @@ export default function Servers() {
               <button
                 key={name}
                 type="button"
-                onClick={() => setEditing({ server: null, name, url: `http://localhost:${port}` })}
+                onClick={() => setEditing({ server: null, name, url: `http://localhost:${port}`, cloud: false })}
                 className="card p-4 flex flex-col justify-start text-left hover:border-brand-400 dark:hover:border-brand-500"
               >
                 <span className="block font-medium text-surface-900 dark:text-white">{title}</span>
@@ -160,15 +188,44 @@ export default function Servers() {
               </button>
             ))}
           </div>
+          <h2 className="text-sm font-medium text-surface-500 pt-3">Cloud providers</h2>
+          <p className="text-sm text-surface-500">
+            Chats with their models leave your network and cost money.
+            {cloudOff && (
+              <>
+                {' '}They are switched off. Allow them in{' '}
+                <Link to="/settings" className="text-brand-600 dark:text-brand-400 hover:underline">Server Settings</Link>.
+              </>
+            )}
+            {data && !data.https_supported && ' This build of SnapLLM cannot connect to them, because it has no https:// support. The Docker images have it.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {PROVIDERS.map(({ title, name, url }) => (
+              <Button
+                key={name}
+                variant="secondary"
+                disabled={!data?.https_supported}
+                onClick={() => setEditing({ server: null, name, url, cloud: true })}
+              >
+                {title}
+              </Button>
+            ))}
+          </div>
         </section>
       )}
 
       {editing && (
         <ServerForm
+          key={editing.server?.name ?? ''}
           {...editing}
           httpsSupported={data?.https_supported ?? false}
           onClose={() => setEditing(null)}
-          onSaved={() => { setEditing(null); reload(); }}
+          onSaved={(saved) => {
+            // The list of models is known only now
+            const choose = editing.cloud && !editing.server && saved.state === 'online';
+            setEditing(choose ? { server: saved, name: saved.name, url: saved.url, cloud: true } : null);
+            reload();
+          }}
         />
       )}
 
@@ -198,10 +255,10 @@ export default function Servers() {
   );
 }
 
-function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported, onClose, onSaved }: Editing & {
+function ServerForm({ server, name: initialName, url: initialUrl, cloud, httpsSupported, onClose, onSaved }: Editing & {
   httpsSupported: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (server: RemoteServer) => void;
 }) {
   const [name, setName] = useState(initialName);
   const [url, setUrl] = useState(initialUrl);
@@ -210,10 +267,16 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
   const [parallel, setParallel] = useState(String(server?.parallel ?? 8));
 
+  const [budget, setBudget] = useState(String(server ? server.monthly_budget || '' : 10));
+  const [models, setModels] = useState<ModelRow[]>(() => toRows(server?.cloud_models ?? []));
+  const budgetError = !cloud || /^(\d{1,9}(\.\d{1,2})?)?$/.test(budget.trim()) ? undefined : 'Enter an amount such as 20 or 7.50';
+  const chosen = readModels(models);
+
   const save = useMutation({
     mutationFn: () => {
       const settings: RemoteServerSettings = { name: name.trim(), url: url.trim(), enabled, parallel: Number(parallel) };
       if (apiKey.trim() || removeKey) settings.api_key = removeKey ? '' : apiKey.trim();
+      if (cloud) Object.assign(settings, { cloud, cloud_models: chosen ?? [], monthly_budget: Number(budget) });
       return saveServer(settings, server?.name);
     },
     onSuccess: onSaved,
@@ -228,13 +291,13 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
   const renamed = server !== null && trimmed !== server.name;
   const parallelError = /^\d{1,4}$/.test(parallel) && Number(parallel) >= 1 && Number(parallel) <= 1000
     ? undefined : 'Use a whole number from 1 to 1000';
-  const invalid = !trimmed || !address || [nameError, urlError, parallelError].some((error) => error !== undefined);
+  const invalid = !trimmed || !address || (cloud && chosen === null) || [nameError, urlError, parallelError, budgetError].some((error) => error !== undefined);
 
   return (
     <Modal
       isOpen
       onClose={onClose}
-      title={server ? `Edit ${server.name}` : 'Connect a server'}
+      title={server ? `Edit ${server.name}` : cloud ? 'Connect a cloud provider' : 'Connect a server'}
       footer={(
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
@@ -253,10 +316,10 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
           label="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. gpu-box"
+          placeholder={cloud ? 'e.g. openrouter' : 'e.g. gpu-box'}
           hint={renamed
             ? 'Its models get a new name too. Change it in routes and API keys that use them.'
-            : `Its models are called ${nameError || !trimmed ? 'gpu-box' : trimmed}/model-name`}
+            : `Its models are called ${nameError || !trimmed ? (cloud ? 'openrouter' : 'gpu-box') : trimmed}/model-name`}
           error={nameError}
           maxLength={64}
           autoFocus
@@ -265,8 +328,8 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
           label="Address"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="http://192.168.1.20:8000"
-          hint="Chats are sent to this address. On http:// they are not encrypted, so SnapLLM allows it only on this computer and in private networks."
+          placeholder={cloud ? 'https://openrouter.ai/api/v1' : 'http://192.168.1.20:8000'}
+          hint={cloud ? 'Chats are sent to this address.' : "Chats are sent to this address. On http:// they are not encrypted, so SnapLLM allows it only on this computer and in private networks."}
           error={urlError}
           spellCheck={false}
         />
@@ -275,12 +338,27 @@ function ServerForm({ server, name: initialName, url: initialUrl, httpsSupported
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder={server?.has_api_key ? 'Leave empty to keep the saved key' : 'Only if the server asks for one'}
+          placeholder={server?.has_api_key ? 'Leave empty to keep the saved key' : cloud ? 'From your account with the provider' : 'Only if the server asks for one'}
           disabled={removeKey}
           autoComplete="off"
         />
         {server?.has_api_key && (
           <Toggle checked={removeKey} onChange={setRemoveKey} label="Remove the saved key" />
+        )}
+        {cloud && (
+          <>
+            <Input
+              label="Budget per month (US dollars)"
+              inputMode="decimal"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              hint="SnapLLM stops using this provider when the next chat could exceed it. Empty means no limit. Set a limit at the provider as well."
+              error={budgetError}
+            />
+            {server
+              ? <CloudModels rows={models} offered={server.offered_models ?? []} onChange={setModels} />
+              : <p className="text-sm text-surface-500">You choose the models after connecting.</p>}
+          </>
         )}
         <Input
           label="Chats at the same time"

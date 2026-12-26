@@ -567,6 +567,7 @@ int main(int argc, char** argv) {
     int parallel_chats = 4;
     int chat_memory = 1;
     bool context_compaction = true;
+    bool cloud_providers = false;
     int compaction_percent = 75;
     std::vector<std::string> launch_managed_fields;
     std::string ui_dir = "";
@@ -690,6 +691,7 @@ int main(int argc, char** argv) {
         try_get_int(persisted_config, "runtime", "chat_memory", config_memory);
         chat_memory = std::clamp(config_memory, 1, 16);
         try_get_bool(persisted_config, "runtime", "context_compaction", context_compaction);
+        try_get_bool(persisted_config, "runtime", "cloud_providers", cloud_providers);
         int config_percent = compaction_percent;
         if (try_get_int(persisted_config, "runtime", "compaction_percent", config_percent) &&
             config_percent >= 50 && config_percent <= 90) {
@@ -1078,6 +1080,7 @@ int main(int argc, char** argv) {
         config.parallel_chats = parallel_chats;
         config.chat_memory = chat_memory;
         config.context_compaction = context_compaction;
+        config.cloud_providers = cloud_providers;
         config.compaction_percent = compaction_percent;
         config.api_key_path = api_key_path.string();
         config.api_key_from_environment = api_key_from_environment;

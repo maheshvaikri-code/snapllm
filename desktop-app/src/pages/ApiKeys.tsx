@@ -12,7 +12,7 @@ import {
   createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listModels, listRoutes, updateApiKey,
   type ApiKeySettings, type NamedApiKey,
 } from '../lib/api';
-import { compactNumber } from '../lib/usage';
+import { compactNumber, dollars } from '../lib/usage';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
 } from '../components/ui';
@@ -103,6 +103,7 @@ export default function ApiKeys() {
               <p className="text-sm text-surface-500 mt-1 break-words">
                 {key.allowed_models.length ? `Models: ${key.allowed_models.join(', ')}` : 'All models'}
                 {key.requests_per_minute > 0 && ` · ${key.requests_per_minute.toLocaleString()} requests per minute`}
+                {key.allow_cloud && ' · may use cloud providers'}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -125,6 +126,9 @@ export default function ApiKeys() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mt-4">
             <Meter label="Tokens today" used={key.today.total_tokens} limit={key.tokens_per_day} />
             <Meter label="Tokens this month" used={key.this_month.total_tokens} limit={key.tokens_per_month} />
+            {key.allow_cloud && (
+              <Meter label="Cloud cost this month" used={key.this_month.cost} limit={key.cost_per_month} money />
+            )}
           </div>
         </Card>
       ))}
@@ -169,16 +173,17 @@ export default function ApiKeys() {
   );
 }
 
-function Meter({ label, used, limit }: { label: string; used: number; limit: number }) {
+function Meter({ label, used, limit, money }: { label: string; used: number; limit: number; money?: boolean }) {
+  const show = money ? dollars : compactNumber;
   const share = limit > 0 ? Math.min(used / limit, 1) : 0;
   const full = limit > 0 && used >= limit;
   return (
     <div>
       <div className="flex justify-between text-sm">
         <span className="text-surface-500">{label}</span>
-        <span className="text-surface-900 dark:text-surface-100" title={`${used.toLocaleString()} tokens`}>
-          {compactNumber(used)}
-          {limit > 0 ? ` of ${compactNumber(limit)}` : ''}
+        <span className="text-surface-900 dark:text-surface-100" title={money ? undefined : `${used.toLocaleString()} tokens`}>
+          {show(used)}
+          {limit > 0 ? ` of ${show(limit)}` : ''}
           {full && <strong className="font-medium"> · limit reached</strong>}
         </span>
       </div>
@@ -219,6 +224,9 @@ const limitError = (text: string, maximum: number): string | undefined => {
     ? undefined : `Enter a whole number up to ${maximum.toLocaleString()}`;
 };
 
+/** Empty means no limit */
+const isAmount = (text: string): boolean => /^(\d{1,9}(\.\d{1,2})?)?$/.test(text.trim());
+
 function KeyForm({ apiKey, onClose, onSaved }: {
   apiKey: NamedApiKey | null;
   onClose: () => void;
@@ -237,6 +245,10 @@ function KeyForm({ apiKey, onClose, onSaved }: {
     };
   });
 
+  const [allowCloud, setAllowCloud] = useState(apiKey?.allow_cloud ?? false);
+  const [budget, setBudget] = useState(apiKey?.cost_per_month ? String(apiKey.cost_per_month) : '');
+  const budgetError = isAmount(budget) ? undefined : 'Enter an amount such as 20 or 7.50';
+
   const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
   const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
   const { data: routes } = useQuery({ queryKey: ['routes'], queryFn: listRoutes });
@@ -251,6 +263,8 @@ function KeyForm({ apiKey, onClose, onSaved }: {
         requests_per_minute: Number(limits.requests_per_minute),
         tokens_per_day: Number(limits.tokens_per_day),
         tokens_per_month: Number(limits.tokens_per_month),
+        allow_cloud: allowCloud,
+        cost_per_month: allowCloud ? Number(budget) : 0,
       };
       if (!apiKey) return (await createApiKey(settings)).api_key;
       await updateApiKey(apiKey.id, settings);
@@ -264,7 +278,7 @@ function KeyForm({ apiKey, onClose, onSaved }: {
     if (model && !allowed.includes(model)) setAllowed([...allowed, model]);
     setOtherModel('');
   };
-  const invalid = !name.trim() || (onlySome && allowed.length === 0) ||
+  const invalid = !name.trim() || (allowCloud && budgetError !== undefined) || (onlySome && allowed.length === 0) ||
     LIMITS.some(({ field, maximum }) => limitError(limits[field], maximum));
 
   return (
@@ -330,6 +344,25 @@ function KeyForm({ apiKey, onClose, onSaved }: {
             </div>
           )}
         </fieldset>
+
+        <div className="space-y-3">
+          <Toggle
+            checked={allowCloud}
+            onChange={setAllowCloud}
+            label="Allow cloud providers"
+            description="When off, chats with this key never go to a provider on the internet."
+          />
+          {allowCloud && (
+            <Input
+              label="Cloud budget per month (US dollars)"
+              inputMode="decimal"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              error={budgetError}
+              hint="Empty means no limit."
+            />
+          )}
+        </div>
 
         <fieldset className="space-y-3">
           <legend className="label">Limits (empty means no limit)</legend>

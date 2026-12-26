@@ -85,9 +85,9 @@ export default function AboutPage() {
               </p>
             </div>
             <div className="p-4 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800">
-              <div className="text-sm font-semibold text-surface-900 dark:text-white">Local-Only</div>
+              <div className="text-sm font-semibold text-surface-900 dark:text-white">Private by Default</div>
               <p className="text-sm text-surface-600 dark:text-surface-400 mt-2">
-                No telemetry by default; remote binds require API-key authentication.
+                No telemetry. Cloud providers are off until you allow them, and access from other computers needs an API key.
               </p>
             </div>
           </div>

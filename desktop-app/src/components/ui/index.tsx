@@ -849,7 +849,7 @@ interface ToggleProps {
   description?: string;
   disabled?: boolean;
   size?: 'sm' | 'md' | 'lg';
-  /** Name for screen readers when there is no label */
+  /** Name for screen readers; the label is used if this is not given */
   ariaLabel?: string;
 }
 
@@ -913,6 +913,7 @@ export const Toggle: React.FC<ToggleProps> = ({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={ariaLabel ?? label}
         disabled={disabled}
         onClick={handleClick}
         className={clsx(

@@ -221,7 +221,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/keys',
-      description: 'Create a named API key (admin key needed). The key is shown only in this reply. Limits are optional; 0 means no limit.',
+      description: 'Create a named API key (admin key needed). The key is shown only in this reply. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars.',
       requestBody: JSON.stringify({
         name: 'Website chatbot',
         allowed_models: ['my-model'],
@@ -253,7 +253,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/servers',
-      description: 'Connect or change a server that runs models, such as vLLM, SGLang, Ollama or another SnapLLM (admin key needed). Its models can then be used as server/model in chats and routes. GET lists the servers; POST /api/v1/servers/{name}/check asks one for its models now; DELETE /api/v1/servers/{name} removes one. API keys are never returned.',
+      description: 'Connect or change a server that runs models, such as vLLM, SGLang, Ollama or another SnapLLM (admin key needed). Its models can then be used as server/model in chats and routes. GET lists the servers; POST /api/v1/servers/{name}/check asks one for its models now; DELETE /api/v1/servers/{name} removes one. API keys are never returned. For a cloud provider, add cloud: true, cloud_models (name, input_price, cached_price and output_price in US dollars per million tokens) and monthly_budget; cloud providers must be allowed in Settings.',
       requestBody: JSON.stringify({ name: 'gpu-box', url: 'http://192.168.1.20:8000', api_key: 'key-of-that-server' }, null, 2),
       responseBody: JSON.stringify({
         status: 'success',

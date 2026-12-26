@@ -37,8 +37,8 @@ enum class AddressKind {
 AddressKind classify_address(const std::array<uint8_t, 16>& bytes);
 
 /// Looks the host up and returns an IP address that may be used. Connect to that
-/// address, not to the name: it could lead elsewhere a moment later. Without https
-/// only this computer and private networks are allowed.
-std::optional<std::string> resolve_allowed(const ServerUrl& url, std::string& error);
+/// address, not to the name: it could lead elsewhere a moment later. Addresses on the
+/// internet need `internet` and https.
+std::optional<std::string> resolve_allowed(const ServerUrl& url, bool internet, std::string& error);
 
 }  // namespace snapllm

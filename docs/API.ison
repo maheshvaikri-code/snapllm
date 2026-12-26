@@ -51,7 +51,7 @@ path method description
 table.endpoints.servers
 path method description
 /api/v1/servers GET "List connected servers, their state and their models (admin key)"
-/api/v1/servers POST "Connect or change a server: name, url, api_key, enabled, parallel, previous_name (admin key)"
+/api/v1/servers POST "Connect or change a server: name, url, api_key, enabled, parallel, previous_name; for a provider also cloud, cloud_models, monthly_budget (admin key)"
 /api/v1/servers/{name}/check POST "Ask a server for its models now (admin key)"
 /api/v1/servers/{name} DELETE "Delete a server (admin key)"
 

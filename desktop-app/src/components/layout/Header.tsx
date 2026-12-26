@@ -4,6 +4,7 @@
 
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { clsx } from 'clsx';
 import {
@@ -24,6 +25,7 @@ import {
   Info,
   X,
 } from 'lucide-react';
+import { getConfig } from '../../lib/api';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { IconButton, Badge } from '../ui';
 import { ModelQuickSwitcher } from '../models/ModelQuickSwitcher';
@@ -57,6 +59,7 @@ export const Header: React.FC = () => {
   const { theme, setTheme, setCommandPaletteOpen, notifications, markNotificationRead, clearNotifications } = useAppStore();
   const { models, activeModelId, setActiveModel } = useModelStore();
   const { systemMetrics, isConnected } = useMetricsStore();
+  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig, enabled: isConnected });
 
   const [showModelSwitcher, setShowModelSwitcher] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -142,10 +145,14 @@ export const Header: React.FC = () => {
 
       {/* Right Section - Actions */}
       <div className="flex items-center gap-2">
-        {/* Local-only indicator */}
-        <div className="hidden lg:flex items-center">
-          <Badge variant="info">Local-only</Badge>
-        </div>
+        {/* Whether chats can go to the internet */}
+        {config && (
+          <div className="hidden lg:flex items-center">
+            <Badge variant={config.cloud_providers ? 'warning' : 'info'}>
+              {config.cloud_providers ? 'Cloud allowed' : 'No cloud'}
+            </Badge>
+          </div>
+        )}
 
         {/* System Status */}
         {systemMetrics && (

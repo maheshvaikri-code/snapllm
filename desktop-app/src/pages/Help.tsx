@@ -148,7 +148,7 @@ const FEATURE_GUIDES: HelpArticle[] = [
     content: [
       'Use /v1/messages with tool definitions for structured calls.',
       'Return tool results back into the conversation loop.',
-      'Keep prompts local-only for full privacy.',
+      'Leave cloud providers off in Settings to keep prompts in your network.',
     ],
   },
   {

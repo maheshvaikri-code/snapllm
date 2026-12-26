@@ -42,6 +42,10 @@ SnapLLM is local-first and listens on loopback by default.
   with one. `http://` is allowed only for this computer and private networks; the
   public internet needs `https://` with a valid certificate. Link-local and cloud
   metadata addresses are refused, and redirects are not followed.
+- Cloud providers are off by default and none is contacted until an admin allows them.
+  Named API keys need a permission of their own to use them, and
+  `X-SnapLLM-Local-Only: 1` keeps a single request in the network. A model server in the
+  network that forwards chats to the internet by itself cannot be detected.
 - API keys of other servers are encrypted in `servers.json` next to the config file and
   are never returned or logged. The encryption key is in `encryption_key` in the same
   folder, readable by the owner only, so someone who can read the whole folder can decrypt

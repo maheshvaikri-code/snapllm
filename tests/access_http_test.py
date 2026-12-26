@@ -701,6 +701,147 @@ def check_backup(server, home):
     call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
 
 
+def check_cloud(server):
+    """A provider that is strict about fields, with prices and budgets."""
+    call = server.call
+    seen, release = [], threading.Event()
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def answer(self, status, body, kind="application/json"):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            seen.append((self.path, None, dict(self.headers)))
+            self.answer(200, json.dumps({"data": [
+                {"id": "org/big", "pricing": {"prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003"}},
+                {"id": "secret-model"}]}).encode())
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body, dict(self.headers)))
+            if set(body) - {"model", "messages", "max_tokens", "stream", "stream_options", "temperature", "top_p"} or \
+                    set(body["stream_options"]) != {"include_usage"}:
+                return self.answer(400, b'{"error": {"message": "unknown field"}}')
+            if body["model"] == "slow":
+                release.wait(30)
+            events = [{"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]}]
+            if body["model"] == "broken":
+                events = [{"error": {"message": "overloaded"}}]
+            events.append({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 100,
+                                                    "prompt_tokens_details": {"cached_tokens": 400}}})
+            text = "".join("data: " + json.dumps(event) + "\n\n" for event in events) + "data: [DONE]\n\n"
+            self.answer(200, text.encode(), "text/event-stream")
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    web.daemon_threads = True
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    path = "/api/v1/servers"
+    price = {"input_price": 3, "cached_price": 0.3, "output_price": 15}
+    settings = {"name": "cloud", "url": f"http://127.0.0.1:{web.server_address[1]}", "api_key": "cloud-secret", "cloud": True,
+                "cloud_models": [{"name": name, **price} for name in ("org/big", "slow", "broken")], "monthly_budget": 1}
+
+    def save(**changes):
+        return call("POST", path, {**settings, **changes}, ADMIN)[:2]
+
+    def chat(model="cloud/org/big", key=ADMIN, endpoint="/v1/chat/completions", **more):
+        return call("POST", endpoint, {"model": model, "max_tokens": 50,
+                                       "messages": [{"role": "user", "content": "Say hello."}], **more}, key)[:2]
+
+    for bad in ({"cloud": 1}, {"monthly_budget": -1}, {"monthly_budget": "5"}, {"cloud_models": {}},
+                {"cloud_models": [{"name": "x"}]}, {"cloud_models": [{"name": "x", "input_price": -1, "output_price": 1}]},
+                {"cloud_models": [{"name": "", **price}]}, {"cloud_models": [{"name": "x", **price}] * 2}):
+        check(save(**bad)[0] == 400, "bad provider", bad)
+
+    # Nothing is sent before cloud providers are allowed
+    status, reply = save()
+    check(status == 200 and "switched off" in reply["server"]["error"], "off at first", reply)
+    check(chat()[0] in (403, 422), "no chat while off")
+    call("POST", path + "/cloud/check", key=ADMIN)
+    check(seen == [], "nothing was sent while off", seen)
+    check(call("POST", "/api/v1/config", {"cloud_providers": "yes"}, ADMIN)[0] == 400, "bad setting")
+    check(call("POST", "/api/v1/config", {"cloud_providers": True}, ADMIN)[0] == 200, "allow providers")
+    status, reply, _ = call("POST", path + "/cloud/check", key=ADMIN)
+    entry = reply["server"]
+    check(entry["state"] == "online" and entry["models"] == ["org/big", "slow", "broken"], "only chosen models", entry)
+    check(entry["offered_models"][0] == {"name": "org/big", **price}, "prices of the provider", entry)
+
+    # Cost: 600 new, 400 cached and 100 written tokens
+    cost = (600 * 3 + 400 * 0.3 + 100 * 15) / 1e6
+    status, reply = chat(temperature=0.5, top_k=5, repeat_penalty=1.2, enable_thinking=False)
+    check(status == 200 and reply["choices"][0]["message"]["content"] == "Hi", "chat", reply)
+    sent = seen[-1]
+    check(sent[0] == "/v1/chat/completions" and sent[1]["model"] == "org/big" and sent[1]["temperature"] == 0.5 and
+          sent[2]["Authorization"] == "Bearer cloud-secret" and
+          not any(name.lower().startswith("x-snapllm") for name in sent[2]), "request", sent)
+    check(chat(endpoint="/v1/messages")[0] == 200 and "Hi" in chat(stream=True)[1], "other ways to chat")
+
+    def spent():
+        servers = call("GET", path, key=ADMIN)[1]["servers"]
+        return next(s for s in servers if s["name"] == "cloud")["spent_this_month"]
+
+    check(abs(spent() - 3 * cost) < 1e-9, "cost", spent())
+    rows = [row for row in call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"] if row["model"] == "cloud/org/big"]
+    check(abs(sum(row["cost"] for row in rows) - 3 * cost) < 1e-9, "cost in usage", rows)
+    check(chat("cloud/secret-model")[0] == 422, "a model that was not chosen")
+
+    # Keys need permission, also through a route
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Cloud"}, ADMIN)
+    key, key_path = made["api_key"], "/api/v1/keys/" + made["key"]["id"]
+    call("POST", "/api/v1/routes", {"name": "cloudy", "models": ["cloud/broken", "cloud/org/big"]}, ADMIN)
+    count = len(seen)
+    for model in ("cloud/org/big", "cloudy"):
+        status, reply = chat(model, key)
+        check(status == 403 and "cloud" in reply["error"]["message"], "key without permission", reply)
+    check(all("cloud/" not in entry["id"] for entry in call("GET", "/v1/models", key=key)[1]["data"]), "not listed either")
+    check(len(seen) == count, "nothing was sent")
+    for bad in ({"allow_cloud": 1}, {"cost_per_month": -1}, {"cost_per_month": "5"}):
+        check(call("POST", key_path, bad, ADMIN)[0] == 400, "bad key setting", bad)
+    call("POST", key_path, {"allow_cloud": True, "cost_per_month": 0.01}, ADMIN)
+    before = spent()
+    status, reply = chat("cloudy", key)
+    check(status == 200 and reply["model"] == "cloud/org/big", "route with a failing model", reply)
+    check(cost < spent() - before < 2 * cost, "the failed attempt is counted too", (before, spent()))
+    request = urllib.request.Request(f"http://127.0.0.1:{server.port}/v1/chat/completions", method="POST", data=json.dumps(
+        {"model": "cloud/org/big", "messages": [{"role": "user", "content": "x"}]}).encode(), headers={
+        "Authorization": "Bearer " + ADMIN, "Content-Type": "application/json", "X-SnapLLM-Local-Only": "1"})
+    try:
+        urllib.request.urlopen(request, timeout=30)
+        check(False, "a request that must stay local")
+    except urllib.error.HTTPError as error:
+        check(error.code == 403, "a request that must stay local", error.code)
+
+    # Budgets: the most a chat can cost is set aside before it starts
+    status, reply = chat(key=key, max_tokens=2000)
+    check(status == 429 and "budget of this API key" in reply["error"]["message"], "budget of a key", reply)
+    check(chat(max_tokens=2000)[0] == 200, "others are not affected")
+    now = spent()
+    save(monthly_budget=now + 0.04)
+    with ThreadPoolExecutor(4) as pool:
+        waiting = [pool.submit(chat, "cloud/slow", max_tokens=2000) for _ in range(4)]
+        deadline = time.time() + 20
+        while sum(done.done() for done in waiting) < 3 and time.time() < deadline:
+            time.sleep(0.05)
+        release.set()
+        results = sorted(done.result()[0] for done in waiting)
+    check(results == [200, 429, 429, 429], "chats at the same time share a budget", results)
+    check(spent() <= now + 0.04, "the budget holds", spent())
+
+    call("POST", "/api/v1/config", {"cloud_providers": False}, ADMIN)
+    count = len(seen)
+    check(chat()[0] in (403, 422) and len(seen) == count, "off again at once")
+    web.shutdown()
+    web.server_close()
+    for target in (path + "/cloud", "/api/v1/routes/cloudy", key_path):
+        check(call("DELETE", target, key=ADMIN)[0] == 200, "clean up " + target)
+
+
 def check_routed_replies(server, model):
     call = server.call
     call("POST", "/api/v1/models/load", {"model_id": "second", "file_path": str(model)}, ADMIN)
@@ -970,12 +1111,13 @@ def main():
         try:
             check_servers(server)
             check_sharing(server)
+            check_cloud(server)
             check_backup(server, other_home)
         finally:
             server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
-              b"box-secret" not in stored, "no secrets or prompts on disk")
+              b"box-secret" not in stored and b"cloud-secret" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
             for name in ("keys.json", "usage.json", "servers.json", "audit.log", "encryption_key"):
                 for path in home.rglob(name):
