@@ -40,7 +40,8 @@ class Server:
         env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
                "APPDATA": str(home / "config"), "LOCALAPPDATA": str(home / "config"),
                "USERPROFILE": str(home), "SNAPLLM_RESTARTED": "1"}
-        for name in ("SNAPLLM_API_KEY", "SNAPLLM_API_KEY_FILE", "SNAPLLM_WORKSPACE_ROOT"):
+        for name in ("SNAPLLM_API_KEY", "SNAPLLM_API_KEY_FILE", "SNAPLLM_WORKSPACE_ROOT",
+                     "SNAPLLM_CONFIG_PATH"):
             env.pop(name, None)
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key

@@ -6,25 +6,10 @@
  * Uses cpp-httplib for HTTP and nlohmann/json for JSON parsing.
  */
 
-// httplib configuration - MUST come before including httplib.h
-#define CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH 1048576  // 1MB
-#define CPPHTTPLIB_LISTEN_BACKLOG 512
-#define CPPHTTPLIB_TCP_NODELAY true
-#define CPPHTTPLIB_THREAD_POOL_COUNT 8  // Cap HTTP threads (inference serialized by semaphore)
+#include "http_library.h"  // First: it sets up the Windows socket headers
 
-// Windows socket headers need to come before httplib on Windows
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
 #include <shellapi.h>
-#pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "shell32.lib")
 #else
 #include <sys/types.h>
@@ -57,7 +42,6 @@ namespace fs = std::filesystem;
 
 // Include vendor libraries
 #include "llama.h"
-#include "cpp-httplib/httplib.h"
 #include "nlohmann/json.hpp"
 
 #include <iostream>
