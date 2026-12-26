@@ -72,6 +72,18 @@ int main() {
     tools_of({{"tool_choice", "required"}}, false);
     tools_of({{"tools", {kWeather}}, {"parallel_tool_calls", "no"}}, false);
 
+    // Stop sequences
+    for (const auto& [body, expected] : std::vector<std::pair<std::string, std::string>>{
+             {"{}", ""}, {R"({"stop": null})", ""}, {R"({"stop": "a b"})", "a b|"},
+             {R"({"stop": ["a", "", "b"]})", "a|b|"}, {R"({"stop": []})", ""},
+             {R"({"stop": 1})", "error"}, {R"({"stop": ["a", null]})", "error"}, {R"({"stop": {"a": "b"}})", "error"}}) {
+        std::vector<std::string> stops;
+        std::string error, actual;
+        if (read_stop_sequences(json::parse(body), stops, error)) for (const auto& stop : stops) actual += stop + "|";
+        else actual = error.empty() ? "no message" : "error";
+        check(actual == expected, body + " gives " + actual);
+    }
+
     // Messages
     check_messages(R"([{"content": "a"}, {"role": "assistant", "content": ""}])", "[user:a][assistant:]");
     check_messages(R"([{"role": "developer", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}])",

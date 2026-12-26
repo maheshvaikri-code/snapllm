@@ -15,8 +15,13 @@
   that Claude Code asks for. Set them up on the new Routes page or with `/api/v1/routes`.
 - `/v1/chat/completions` supports tool calling as in the OpenAI API: `tools`,
   `tool_choice`, `parallel_tool_calls`, and messages with tool calls and results.
-  Before, `tools` was ignored and tool messages were rejected. Requests with `tools`
-  get one JSON reply unless they ask for `"stream": true`.
+  Before, `tools` was ignored and tool messages were rejected.
+- **Changed:** `/v1/chat/completions` sends one JSON reply unless the request has
+  `"stream": true`, as in the OpenAI API. Before, it streamed by default, which broke
+  basic use of the OpenAI SDKs. Apps that relied on this must now ask for streaming.
+- `/v1/chat/completions` supports `stop` and `max_completion_tokens`; both were ignored.
+- Fix the Compare page and chats with streaming turned off, which could not read the
+  streamed replies they got.
 - `/v1/chat/completions` accepts message content as an array of text parts, and the
   `developer` role.
 - Streamed `/v1/messages` replies send tool calls and thinking as separate blocks.

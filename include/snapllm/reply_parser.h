@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace snapllm {
@@ -52,6 +53,33 @@ private:
     std::string open_tag_;     ///< Of the current block
     bool in_text_ = false;     ///< The current text or reasoning has begun
     bool has_tool_calls_ = false;
+    bool complete_ = false;
+};
+
+/**
+ * Ends a reply where one of the stop sequences begins; the sequence itself is left
+ * out. Reasoning, blank space before the answer, and tool calls are not searched, so
+ * that a sequence such as a line break cannot end a reply before the answer starts.
+ */
+class StopFilter {
+public:
+    explicit StopFilter(std::vector<std::string> stops) : stops_(std::move(stops)) {}
+
+    /// Returns the text that is decided. Pass `last` once after the last text.
+    std::string push(const std::string& text, bool last = false);
+    /// The same for the parts that ReplyParser returns.
+    std::vector<ReplyPart> push(std::vector<ReplyPart> parts, bool last = false);
+
+    /// True once a stop sequence was found; the rest of the reply is dropped.
+    bool complete() const { return complete_; }
+
+private:
+    enum class State { Start, Thinking, Answer };
+
+    std::vector<std::string> stops_;
+    State state_ = State::Start;
+    std::string pending_;      ///< Not decided yet
+    std::string close_tag_;    ///< Of the reasoning
     bool complete_ = false;
 };
 

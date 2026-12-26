@@ -208,7 +208,9 @@ def check_tools(server):
     check(reply["usage"]["prompt_tokens"] > plain["usage"]["prompt_tokens"] + 20, "tools reach the model", reply)
     none = call("POST", "/v1/chat/completions", {**ask, "tools": [tool], "tool_choice": "none"}, ADMIN)[1]
     check(none["usage"]["prompt_tokens"] == plain["usage"]["prompt_tokens"], "tool_choice none", none)
-    check(str(call("POST", "/v1/chat/completions", ask, ADMIN)[1]).startswith("data: "), "chats stream by default")
+    for nothing in ({}, {"stream": None, "max_tokens": None, "max_completion_tokens": 4, "stop": None}):
+        reply = call("POST", "/v1/chat/completions", {**ask, **nothing}, ADMIN)[1]
+        check(isinstance(reply, dict) and reply["usage"]["completion_tokens"] <= 4, "plain reply by default", reply)
     _, text, _ = call("POST", "/v1/chat/completions", {**ask, "tools": [tool], "stream": True}, ADMIN)
     check('"role":"assistant"' in text and text.endswith("data: [DONE]\n\n"), "streamed with tools", text)
 
@@ -226,9 +228,40 @@ def check_tools(server):
         "missing function": {"tools": [tool], "tool_choice": {"type": "function", "function": {"name": "x"}}},
         "image": {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]},
         "no content": {"messages": [{"role": "user"}]},
+        "stop": {"stop": 5},
+        "stream": {"stream": "yes"},
+        "max_completion_tokens": {"max_completion_tokens": 0},
     }.items():
         status, reply, _ = call("POST", "/v1/chat/completions", {**ask, **wrong}, ADMIN)
         check(status == 400 and reply["error"]["message"], name, reply)
+
+
+def check_stop(server):
+    def chat(**extra):
+        ask = {"model": "small", "messages": [{"role": "user", "content": "Count from one to twenty in words."}],
+               "max_completion_tokens": 30, "temperature": 0, **extra}
+        status, reply, _ = server.call("POST", "/v1/chat/completions", ask, ADMIN)
+        check(status == 200, "stop", reply)
+        if not extra.get("stream"):
+            choice = reply["choices"][0]
+            return choice["message"]["content"], choice["finish_reason"], reply["usage"]["completion_tokens"]
+        chunks = [json.loads(line[6:]) for line in reply.split("\n") if line.startswith("data: {")]
+        return ("".join(c["choices"][0]["delta"].get("content", "") for c in chunks),
+                chunks[-1]["choices"][0]["finish_reason"], chunks[-1]["usage"]["completion_tokens"])
+
+    chat()
+    text, _, tokens = chat()
+    check(len(text) > 12 and tokens <= 30, "max_completion_tokens", (text, tokens))
+    start = len(text) // 2
+    while text[start].isspace():
+        start += 1
+    stop = text[start:start + 5]  # Rarely the start or end of a token
+    for stream in (False, True):
+        got, reason, used = chat(stop=["never written", stop], stream=stream)
+        check(got == text[:text.index(stop)] and reason == "stop" and used < tokens,
+              "stop, stream %s" % stream, (text, stop, got, reason, used))
+        got = chat(stop="never written", stream=stream)[0]
+        check(got == text, "nothing lost without a match, stream %s" % stream, (text, got))
 
 
 def check_accounting(server, model):
@@ -346,6 +379,7 @@ def main():
                 check(server.call("GET", "/v1/models", key=working_key)[0] == 200, "key after restart")
                 server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
                 check_tools(server)
+                check_stop(server)
                 check_routed_replies(server, local)
             finally:
                 server.stop()

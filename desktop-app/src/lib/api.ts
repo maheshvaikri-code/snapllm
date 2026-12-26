@@ -1002,7 +1002,7 @@ export const sendChatMessage = async (params: {
 }): Promise<any> => {
   const { data } = await api.post(
     '/v1/chat/completions',
-    params,
+    { stream: false, ...params },
     {
       baseURL: API_TRANSPORT_BASE_URL,
       timeout: 300000, // 5 minutes

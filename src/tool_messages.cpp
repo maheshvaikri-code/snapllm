@@ -179,6 +179,26 @@ bool read_openai_tools(const json& body, ToolRequest& request, std::string& erro
     return true;
 }
 
+bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std::string& error) {
+    stops.clear();
+    if (!has(body, "stop")) return true;
+    const json list = body["stop"].is_array() ? body["stop"] : json::array({body["stop"]});
+    bool valid = list.size() <= limits::kMaximumBatchItems;
+    for (const auto& stop : list) {
+        if (!valid || !stop.is_string() ||
+            stop.get_ref<const std::string&>().size() > limits::kMaximumStringBytes) {
+            valid = false;
+            break;
+        }
+        if (!stop.get_ref<const std::string&>().empty()) stops.push_back(stop.get<std::string>());
+    }
+    if (!valid) {
+        error = "'stop' must be a string or an array of at most " +
+                std::to_string(limits::kMaximumBatchItems) + " strings";
+    }
+    return valid;
+}
+
 bool read_openai_messages(const json& messages, const std::string& instructions,
                           std::vector<ChatMessageData>& result, std::string& error) {
     result.clear();

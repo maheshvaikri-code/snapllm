@@ -103,8 +103,7 @@ client = OpenAI(
 
 response = client.chat.completions.create(
     model="your-model-name",
-    messages=[{"role": "user", "content": "Hello!"}],
-    stream=False  # SnapLLM streams chats unless told otherwise
+    messages=[{"role": "user", "content": "Hello!"}]
 )
 ```
 
@@ -278,10 +277,12 @@ POST /v1/chat/completions
 |-----------|------|----------|---------|-------------|
 | `model` | string | Yes | - | Model ID to use |
 | `messages` | array | Yes | - | Array of message objects |
-| `max_tokens` | integer | No | 2000 | Maximum tokens to generate |
+| `max_completion_tokens` | integer | No | 2000 | Maximum tokens to generate, including reasoning |
+| `max_tokens` | integer | No | 2000 | Older name for `max_completion_tokens`, which wins if both are sent |
 | `temperature` | float | No | 0.8 | Sampling temperature (0-2) |
 | `top_p` | float | No | 0.95 | Nucleus sampling threshold |
-| `stream` | boolean | No | true, or false with `tools` | Stream the reply |
+| `stream` | boolean | No | false | Send the reply while it is written |
+| `stop` | string or array | No | - | End the answer before any of these texts, at most 64. Reasoning and tool calls are not searched |
 | `tools` | array | No | - | Functions the model may call, at most 64 |
 | `tool_choice` | string or object | No | `auto` | `auto`, `none`, `required`, or one function |
 | `parallel_tool_calls` | boolean | No | true | Allow several calls in one reply |
@@ -1157,8 +1158,7 @@ response = client.chat.completions.create(
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello!"}
     ],
-    max_tokens=256,
-    stream=False
+    max_tokens=256
 )
 print(response.choices[0].message.content)
 
@@ -1232,8 +1232,7 @@ const client = new OpenAI({
 // Non-streaming
 const response = await client.chat.completions.create({
   model: 'llama3',
-  messages: [{ role: 'user', content: 'Hello!' }],
-  stream: false
+  messages: [{ role: 'user', content: 'Hello!' }]
 });
 console.log(response.choices[0].message.content);
 

@@ -76,8 +76,11 @@ endpoint.chat.request
 model medicine
 max_tokens 2000
 temperature 0.8
-# Streaming defaults to true, or to false with tools; set false for one buffered JSON response.
+# max_completion_tokens is accepted as well and wins if both are sent.
+# stream defaults to false: one JSON response.
 stream true
+# Optional: a string or an array; the answer ends before the first match.
+stop ["END"]
 messages [
   {role system content "You are a medical assistant."}
   {role user content "What is diabetes?"}

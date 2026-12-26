@@ -1996,21 +1996,31 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         }
         const std::vector<std::string> usable_models = pick_text_models(route_request, caller, res);
         if (usable_models.empty()) return;
-        // Streaming is the responsive default for chat clients. Callers that
-        // require a single buffered JSON response can still opt out with
-        // `"stream": false`. Apps with tools are mostly written for the OpenAI SDKs, which leave
-        // `stream` out to ask for a buffered response.
         ToolRequest tool_request;
         if (!read_openai_tools(body, tool_request, validation_error)) {
             send_error(res, validation_error);
             return;
         }
         const bool has_tools = !tool_request.tools.empty();
-        const bool sent_tools = body.contains("tools") && !body["tools"].is_null();
-        bool stream = body.value("stream", !sent_tools);
+        std::vector<std::string> stops;
+        if (!read_stop_sequences(body, stops, validation_error)) {
+            send_error(res, validation_error);
+            return;
+        }
+        // Clients may send null for a setting they leave out
+        for (const char* field : {"stream", "max_tokens", "max_completion_tokens"}) {
+            if (body.contains(field) && body[field].is_null()) body.erase(field);
+        }
+        // As in the OpenAI API; its SDKs leave `stream` out to get one JSON reply
+        if (body.contains("stream") && !body["stream"].is_boolean()) {
+            send_error(res, "'stream' must be a boolean");
+            return;
+        }
+        const bool stream = body.value("stream", false);
+        // `max_completion_tokens` is OpenAI's newer name for `max_tokens`
         int max_tokens = 0;
         if (!read_bounded_integer(
-                body, "max_tokens", 2000,
+                body, body.contains("max_completion_tokens") ? "max_completion_tokens" : "max_tokens", 2000,
                 limits::kMinimumMaxTokens, limits::kMaximumMaxTokens,
                 max_tokens, validation_error)) {
             send_error(res, validation_error);
@@ -2108,7 +2118,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
                 [this, caller, chat_messages, options, completion_id, created, usable_models, usage_json,
-                 has_tools, one_call, new_tool_call](
+                 has_tools, one_call, new_tool_call, stops](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     ChatStats stats;
                     std::string current_model = usable_models.front();
@@ -2153,6 +2163,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     Utf8StreamBuffer utf8;
                     chat::EmptyThinkFilter think_filter;
                     ReplyParser parser(!options.no_think, true);
+                    StopFilter stop_filter(stops);
                     chat_with_fallback(
                         usable_models, chat_messages,
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
@@ -2167,19 +2178,22 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             }
                             if (has_tools) {
                                 if (is_done && !stats.error.empty()) return true;  // Reported below
-                                send_parts(parser.push(text));
-                                if (is_done) send_parts(parser.finish());
-                                return sink.is_writable() && !parser.complete() && !(one_call && calls > 0);
+                                send_parts(stop_filter.push(parser.push(text)));
+                                if (is_done) send_parts(stop_filter.push(parser.finish(), true));
+                                return sink.is_writable() && !parser.complete() && !stop_filter.complete() &&
+                                       !(one_call && calls > 0);
                             }
+                            text = stop_filter.push(text, is_done);
                             if (!text.empty()) {
                                 send_chunk({{"content", text}}, nullptr, false);
                             }
-                            return sink.is_writable();
+                            return sink.is_writable() && !stop_filter.complete();
                         },
                         options, stats, current_model);
 
                     if (stats.error.empty()) {
-                        send_chunk(json::object(), calls > 0 ? "tool_calls" : stats.hit_length_limit ? "length" : "stop", true);
+                        const bool cut_off = stats.hit_length_limit && !stop_filter.complete();
+                        send_chunk(json::object(), calls > 0 ? "tool_calls" : cut_off ? "length" : "stop", true);
                     } else {
                         total_errors_++;
                         const std::string data = "data: " + dump_response(json{
@@ -2207,6 +2221,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             std::string reasoning;
             json tool_calls = json::array();
             ReplyParser parser(enable_thinking, true);
+            StopFilter stop_filter(stops);
             const auto add_parts = [&](const std::vector<ReplyPart>& parts) {
                 for (const auto& part : parts) {
                     if (part.kind == ReplyPart::Kind::Thinking) reasoning += part.text;
@@ -2223,14 +2238,15 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     std::string text = utf8.push(token);
                     if (is_done) text += utf8.finish();
                     if (!has_tools) {
-                        result += text;
-                        return true;
+                        result += stop_filter.push(text, is_done);
+                        return !stop_filter.complete();
                     }
                     text = think_filter.push(text);
                     if (is_done) text += think_filter.finish();
-                    add_parts(parser.push(text));
-                    if (is_done) add_parts(parser.finish());
-                    return !parser.complete() && !(one_call && !tool_calls.empty());
+                    add_parts(stop_filter.push(parser.push(text)));
+                    if (is_done) add_parts(stop_filter.push(parser.finish(), true));
+                    return !parser.complete() && !stop_filter.complete() &&
+                           !(one_call && !tool_calls.empty());
                 },
                 options, stats, current_model);
             if (!stats.error.empty()) {
@@ -2246,7 +2262,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
 
             json message = {{"role", "assistant"}, {"content", result}};
             if (!reasoning.empty()) message["reasoning_content"] = reasoning;
-            std::string finish_reason = stats.hit_length_limit ? "length" : "stop";
+            std::string finish_reason =
+                stats.hit_length_limit && !stop_filter.complete() ? "length" : "stop";
             if (!tool_calls.empty()) {
                 if (result.empty()) message["content"] = nullptr;
                 message["tool_calls"] = std::move(tool_calls);
