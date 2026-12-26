@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     git \
+    libssl-dev \
     pkg-config \
     python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -25,6 +26,7 @@ RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
     fi; \
     cmake -B build -DCMAKE_BUILD_TYPE=Release \
     -DGGML_NATIVE=OFF \
+    -DSNAPLLM_HTTPS=ON \
     ${ARCH_FLAGS:-} \
     -DSNAPLLM_CUDA=${SNAPLLM_CUDA} \
     -DSNAPLLM_ENABLE_DIFFUSION=${SNAPLLM_ENABLE_DIFFUSION} \
@@ -48,7 +50,9 @@ LABEL org.opencontainers.image.title="SnapLLM" \
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
     libgomp1 \
+    libssl3 \
     wget \
     && rm -rf /var/lib/apt/lists/*
 

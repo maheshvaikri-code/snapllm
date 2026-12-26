@@ -29,4 +29,9 @@
 #pragma comment(lib, "ws2_32.lib")
 #endif
 
+// SNAPLLM_HTTPS in CMake; needed to connect to https:// servers
+#ifdef SNAPLLM_HAS_HTTPS
+#define CPPHTTPLIB_OPENSSL_SUPPORT
+#endif
+
 #include "cpp-httplib/httplib.h"

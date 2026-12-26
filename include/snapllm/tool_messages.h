@@ -42,8 +42,9 @@ std::string tool_result_text(const std::string& result);
 /// false and explains why.
 bool read_openai_tools(const nlohmann::json& body, ToolRequest& request, std::string& error);
 
-/// Reads `stop`: one text or an array of them.
-bool read_stop_sequences(const nlohmann::json& body, std::vector<std::string>& stops, std::string& error);
+/// Reads `stop`, or another field: one text or an array of them.
+bool read_stop_sequences(const nlohmann::json& body, std::vector<std::string>& stops, std::string& error,
+                         const char* field = "stop");
 
 /// Reads OpenAI messages, including tool calls and results, and adds
 /// `instructions` to the system message.

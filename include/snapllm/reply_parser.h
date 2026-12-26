@@ -72,6 +72,8 @@ public:
 
     /// True once a stop sequence was found; the rest of the reply is dropped.
     bool complete() const { return complete_; }
+    /// The stop sequence that ended the reply.
+    const std::string& found() const { return found_; }
 
 private:
     enum class State { Start, Thinking, Answer };
@@ -80,6 +82,7 @@ private:
     State state_ = State::Start;
     std::string pending_;      ///< Not decided yet
     std::string close_tag_;    ///< Of the reasoning
+    std::string found_;
     bool complete_ = false;
 };
 

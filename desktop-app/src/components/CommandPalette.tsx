@@ -28,6 +28,7 @@ import {
   Command,
   Cpu,
   KeyRound,
+  Network,
   Waypoints,
   Coins,
 } from 'lucide-react';
@@ -74,6 +75,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     { id: 'nav-compare', title: 'Go to A/B Compare', icon: GitCompare, category: 'Navigation', action: () => { navigate('/compare'); onClose(); } },
     { id: 'nav-switch', title: 'Go to Quick Switch', icon: Zap, category: 'Navigation', action: () => { navigate('/switch'); onClose(); } },
     { id: 'nav-routes', title: 'Go to Routes', icon: Waypoints, category: 'Navigation', keywords: ['fallback', 'alias', 'claude'], action: () => { navigate('/routes'); onClose(); } },
+    { id: 'nav-servers', title: 'Go to Servers', icon: Network, category: 'Navigation', keywords: ['vllm', 'sglang', 'ollama', 'remote'], action: () => { navigate('/servers'); onClose(); } },
     { id: 'nav-playground', title: 'Go to API Playground', icon: Code2, category: 'Navigation', action: () => { navigate('/playground'); onClose(); } },
     { id: 'nav-metrics', title: 'Go to Metrics', icon: BarChart3, category: 'Navigation', action: () => { navigate('/metrics'); onClose(); } },
     { id: 'nav-keys', title: 'Go to API Keys', icon: KeyRound, category: 'Navigation', action: () => { navigate('/keys'); onClose(); } },

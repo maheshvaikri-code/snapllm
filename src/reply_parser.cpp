@@ -268,6 +268,7 @@ std::string StopFilter::push(const std::string& text, bool last) {
     if (begin == std::string::npos) {
         release(pending_.size() - keep);
     } else {
+        found_ = pending_.substr(begin, end - begin);
         release(begin);
         pending_.clear();
         complete_ = true;

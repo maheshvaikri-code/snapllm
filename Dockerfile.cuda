@@ -6,11 +6,11 @@ ARG SNAPLLM_ENABLE_MULTIMODAL=ON
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake git pkg-config python3 \
+    build-essential cmake git libssl-dev pkg-config python3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DSNAPLLM_CUDA=ON \
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DSNAPLLM_CUDA=ON -DSNAPLLM_HTTPS=ON \
     -DSNAPLLM_ENABLE_DIFFUSION=${SNAPLLM_ENABLE_DIFFUSION} \
     -DSNAPLLM_ENABLE_MULTIMODAL=${SNAPLLM_ENABLE_MULTIMODAL} \
     -DSNAPLLM_ENABLE_PYTHON_BINDINGS=OFF
@@ -25,7 +25,7 @@ LABEL org.opencontainers.image.title="SnapLLM CUDA" \
 ENV DEBIAN_FRONTEND=noninteractive \
     SNAPLLM_MODELS_PATH=/models \
     SNAPLLM_NETWORK_GUARD=loopback-port-publish
-RUN apt-get update && apt-get install -y --no-install-recommends wget libgomp1 \
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates libgomp1 libssl3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN groupadd --system snapllm && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \

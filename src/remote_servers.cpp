@@ -1,0 +1,646 @@
+#include "http_library.h"  // First: it sets up the Windows socket headers
+
+#include "snapllm/remote_servers.h"
+
+#include "snapllm/remote_address.h"
+#include "snapllm/server_security.h"
+
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+
+namespace snapllm {
+namespace {
+
+using json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+constexpr int kFileVersion = 1;
+constexpr size_t kMaxNameBytes = 64;
+constexpr size_t kMaxModelNameBytes = 300;
+constexpr size_t kMaxModelsPerServer = 500;
+constexpr size_t kMaxListBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxErrorBytes = 64 * 1024;
+constexpr size_t kMaxLineBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxReplyBytes = 64 * 1024 * 1024;
+constexpr uint64_t kMaxPlausibleTokens = 100'000'000;
+constexpr int kConnectSeconds = 5;
+constexpr auto kCheckEvery = std::chrono::seconds(30);
+
+double elapsed_ms(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+bool is_printable(const std::string& text) {
+    return std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+/// The other server is not trusted, so the type of every field is checked.
+const json* find(const json& object, const char* field) {
+    if (!object.is_object()) return nullptr;
+    const auto it = object.find(field);
+    return it == object.end() || it->is_null() ? nullptr : &*it;
+}
+
+std::string find_text(const json& object, const char* field) {
+    const json* value = find(object, field);
+    return value && value->is_string() ? value->get<std::string>() : std::string();
+}
+
+std::optional<size_t> find_count(const json& object, const char* field) {
+    const json* value = find(object, field);
+    if (!value || !value->is_number_unsigned() || value->get<uint64_t>() > kMaxPlausibleTokens) {
+        return std::nullopt;
+    }
+    return static_cast<size_t>(value->get<uint64_t>());
+}
+
+/// The explanation in an error reply, short enough to show.
+std::string error_text(const std::string& body) {
+    const json reply = json::parse(body, nullptr, false);
+    std::string text;
+    if (const json* error = find(reply, "error")) {
+        text = error->is_string() ? error->get<std::string>() : find_text(*error, "message");
+    }
+    if (text.empty()) text = find_text(reply, "message");
+    for (char& c : text) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    constexpr size_t kShown = 300;
+    if (text.size() > kShown) {
+        size_t end = kShown;
+        while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+        text = text.substr(0, end) + "...";
+    }
+    return text;
+}
+
+struct Reply {
+    int status = 0;             ///< 0 if there was no answer
+    bool complete = false;      ///< The whole body arrived
+    std::string error_body;
+    std::string problem;        ///< Why there was no answer
+};
+
+/// Sends a request and passes the body of a successful answer to `receive`.
+Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
+           const std::string& body, const std::string& via, int read_seconds,
+           const std::function<bool(const char*, size_t)>& receive) {
+    Reply reply;
+    const auto url = parse_server_url(server.url, reply.problem);
+    if (!url) return reply;
+    if (url->https && !RemoteServers::https_supported()) {
+        reply.problem = "This build of SnapLLM cannot use https:// addresses";
+        return reply;
+    }
+    const auto address = resolve_allowed(*url, reply.problem);
+    if (!address) return reply;
+
+    httplib::Client client(url->origin());
+    if (!client.is_valid()) {
+        reply.problem = "The connection could not be set up";
+        return reply;
+    }
+    client.set_hostname_addr_map({{url->host, *address}});
+    client.set_follow_location(false);  // It could lead to an address that is not allowed
+    client.set_connection_timeout(kConnectSeconds);
+    client.set_write_timeout(30);
+    client.set_read_timeout(read_seconds);
+
+    httplib::Request request;
+    request.method = method;
+    request.path = url->path + path;
+    request.headers = {{"Accept", "application/json, text/event-stream"},
+                       {"User-Agent", "SnapLLM"},
+                       {RemoteServers::kViaHeader, via}};
+    if (!server.api_key.empty()) request.set_header("Authorization", "Bearer " + server.api_key);
+    if (!body.empty()) {
+        request.body = body;
+        request.set_header("Content-Type", "application/json");
+    }
+    request.response_handler = [&](const httplib::Response& response) {
+        reply.status = response.status;
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        if (reply.status == 200) return receive(data, length);
+        reply.error_body.append(data, std::min(length, kMaxErrorBytes - reply.error_body.size()));
+        return reply.error_body.size() < kMaxErrorBytes;
+    };
+    const auto result = client.send(request);
+    reply.complete = static_cast<bool>(result);
+    if (reply.status == 0) {
+        switch (result.error()) {
+            case httplib::Error::ConnectionTimeout:
+            case httplib::Error::Connection:
+                reply.problem = "No connection. Is it running, and is the address right?";
+                break;
+            case httplib::Error::Read:
+                reply.problem = "It did not answer in time";
+                break;
+            case httplib::Error::SSLConnection:
+            case httplib::Error::SSLLoadingCerts:
+            case httplib::Error::SSLServerVerification:
+            case httplib::Error::SSLServerHostnameVerification:
+                reply.problem = "Its https certificate is not trusted";
+                break;
+            default:
+                reply.problem = "The connection failed: " + httplib::to_string(result.error());
+        }
+    }
+    return reply;
+}
+
+/// Turns the event stream of a chat into text, with reasoning in <think> tags as
+/// models on this computer write it.
+class ChatStream {
+public:
+    using Emit = std::function<bool(const std::string&)>;
+    ChatStream(ChatStats& stats, Emit emit) : stats_(stats), emit_(std::move(emit)) {}
+
+    /// Returns false once nothing more is wanted.
+    bool push(const char* data, size_t length) {
+        received_ += length;
+        if (received_ > kMaxReplyBytes) return fail("sent too much data");
+        line_.append(data, length);
+        size_t start = 0;
+        for (size_t end; (end = line_.find('\n', start)) != std::string::npos; start = end + 1) {
+            if (!read_line(line_.substr(start, end - start))) return false;
+        }
+        line_.erase(0, start);
+        return line_.size() <= kMaxLineBytes || fail("sent too much data");
+    }
+
+    /// Call when the connection has ended.
+    void finish() {
+        if (!stopped_ && error_.empty() && !line_.empty()) read_line(line_);
+        if (!stopped_ && error_.empty() && !ended_) {
+            error_ = events_ > 0 ? "stopped in the middle of the reply" : "sent something that is not a chat reply";
+        }
+        if (!stopped_ && error_.empty()) close_reasoning();
+    }
+
+    bool stopped() const { return stopped_; }           ///< The caller has enough
+    const std::string& error() const { return error_; }
+    size_t pieces() const { return pieces_; }
+    bool has_usage() const { return has_usage_; }
+
+private:
+    bool fail(const std::string& error) {
+        error_ = error;
+        return false;
+    }
+
+    bool read_line(std::string line) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, 5, "data:") != 0) return true;
+        line.erase(0, line.size() > 5 && line[5] == ' ' ? 6 : 5);
+        if (line == "[DONE]") {
+            ended_ = true;
+            return true;
+        }
+        const json event = json::parse(line, nullptr, false);
+        if (event.is_discarded()) return fail("sent something that is not a chat reply");
+        if (find(event, "error")) {
+            const std::string text = error_text(line);
+            return fail(text.empty() ? "reported an error" : "reported: " + text);
+        }
+        ++events_;
+        if (const json* usage = find(event, "usage")) read_usage(*usage);
+        const json* choices = find(event, "choices");
+        if (!choices || !choices->is_array() || choices->empty()) return true;
+        const json& choice = choices->front();
+        if (const json* delta = find(choice, "delta")) {
+            std::string reasoning = find_text(*delta, "reasoning_content");
+            if (reasoning.empty()) reasoning = find_text(*delta, "reasoning");
+            if (!reasoning.empty()) {
+                if (!std::exchange(reasoning_open_, true)) reasoning = "<think>\n" + reasoning;
+                if (!emit(reasoning)) return false;
+            }
+            const std::string content = find_text(*delta, "content");
+            if (!content.empty() && (!close_reasoning() || !emit(content))) return false;
+        }
+        const std::string finish = find_text(choice, "finish_reason");
+        if (!finish.empty()) {
+            ended_ = true;
+            stats_.hit_length_limit = finish == "length";
+        }
+        return true;
+    }
+
+    void read_usage(const json& usage) {
+        const auto prompt = find_count(usage, "prompt_tokens");
+        const auto written = find_count(usage, "completion_tokens");
+        if (!prompt || !written) return;
+        has_usage_ = true;
+        stats_.prompt_tokens = *prompt;
+        stats_.generated_tokens = *written;
+        std::optional<size_t> reused = find_count(usage, "context_tokens");  // SnapLLM
+        if (const json* details = find(usage, "prompt_tokens_details")) {
+            if (const auto cached = find_count(*details, "cached_tokens")) reused = cached;
+        }
+        stats_.reused_tokens = std::min(reused.value_or(0), *prompt);
+    }
+
+    bool close_reasoning() {
+        return !std::exchange(reasoning_open_, false) || emit("\n</think>\n\n");
+    }
+
+    bool emit(const std::string& text) {
+        ++pieces_;
+        stopped_ = !emit_(text);
+        return !stopped_;
+    }
+
+    ChatStats& stats_;
+    Emit emit_;
+    std::string line_;
+    std::string error_;
+    size_t received_ = 0;
+    size_t events_ = 0;
+    size_t pieces_ = 0;
+    bool reasoning_open_ = false;
+    bool has_usage_ = false;
+    bool ended_ = false;
+    bool stopped_ = false;
+};
+
+std::string check_settings(const RemoteServer& server) {
+    const bool valid_name = !server.name.empty() && server.name.size() <= kMaxNameBytes &&
+        std::all_of(server.name.begin(), server.name.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '-' || c == '_' || c == '.';
+        });
+    if (!valid_name) {
+        return "The name must have 1 to 64 letters, digits, dots, dashes or underscores";
+    }
+    if (server.api_key.size() > security::kMaximumApiKeyBytes ||
+        !std::all_of(server.api_key.begin(), server.api_key.end(),
+                     [](char c) { return c > 0x20 && c < 0x7f; })) {
+        return "The API key must not contain spaces or special characters";
+    }
+    return {};
+}
+
+}  // namespace
+
+bool RemoteServers::https_supported() {
+#ifdef CPPHTTPLIB_SSL_ENABLED
+    return true;
+#else
+    return false;
+#endif
+}
+
+// =============================================================================
+// Settings
+// =============================================================================
+
+RemoteServers::RemoteServers(std::filesystem::path path, std::string instance_id, int timeout_seconds)
+    : path_(std::move(path)), instance_id_(std::move(instance_id)), timeout_seconds_(timeout_seconds) {
+    std::error_code error;
+    if (std::filesystem::exists(path_, error) || error) {
+        try {
+            std::ifstream input(path_, std::ios::binary);
+            const json content = json::parse(input);
+            if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+            for (const auto& item : content.at("servers")) {
+                Slot slot;
+                slot.entry.server = {item.at("name").get<std::string>(), item.at("url").get<std::string>(),
+                                     item.at("api_key").get<std::string>(), item.at("enabled").get<bool>()};
+                slot.revision = next_revision_++;
+                const std::string problem = check_settings(slot.entry.server);
+                if (!problem.empty()) throw std::runtime_error(problem);
+                slots_.push_back(std::move(slot));
+            }
+        } catch (const std::exception&) {
+            // The reason could quote the file, which has API keys
+            slots_.clear();
+            damaged_ = true;
+            std::cerr << "[Servers] " << path_ << " could not be read, so other servers are not used"
+                      << std::endl;
+        }
+    }
+    monitor_ = std::thread([this] { monitor(); });
+}
+
+RemoteServers::~RemoteServers() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    wake_.notify_all();
+    monitor_.join();
+}
+
+bool RemoteServers::write(std::vector<Slot> slots, std::string& error) {
+    if (damaged_) {
+        error = "The servers file is damaged. Repair or remove it, then restart SnapLLM.";
+        return false;
+    }
+    json items = json::array();
+    for (const auto& slot : slots) {
+        const RemoteServer& server = slot.entry.server;
+        items.push_back({{"name", server.name}, {"url", server.url},
+                         {"api_key", server.api_key}, {"enabled", server.enabled}});
+    }
+    const json content = {{"version", kFileVersion}, {"servers", std::move(items)}};
+    if (!security::write_private_file(
+            path_, content.dump(2, ' ', false, json::error_handler_t::replace) + "\n")) {
+        error = "The servers could not be saved";
+        return false;
+    }
+    slots_ = std::move(slots);
+    return true;
+}
+
+bool RemoteServers::save(RemoteServer server, const std::optional<std::string>& api_key,
+                         const std::string& previous_name, std::string& error) {
+    const auto url = parse_server_url(server.url, error);
+    if (!url) return false;
+    if (url->https && !https_supported()) {
+        error = "This build of SnapLLM cannot use https:// addresses. It has to be built with "
+                "-DSNAPLLM_HTTPS=ON; the Docker images are.";
+        return false;
+    }
+    server.url = url->text();
+    server.api_key = api_key.value_or("");
+    error = check_settings(server);
+    if (!error.empty()) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto slots = slots_;
+    const auto find_slot = [&](const std::string& name) {
+        return std::find_if(slots.begin(), slots.end(),
+                            [&](const Slot& slot) { return slot.entry.server.name == name; });
+    };
+    const std::string& old_name = previous_name.empty() ? server.name : previous_name;
+    auto target = find_slot(old_name);
+    if (target == slots.end() && !previous_name.empty()) {
+        error = "There is no server called '" + previous_name + "'";
+        return false;
+    }
+    if (server.name != old_name && find_slot(server.name) != slots.end()) {
+        error = "Another server already has this name";
+        return false;
+    }
+    if (target == slots.end()) {
+        if (slots.size() >= kMaxServers) {
+            error = "There can be at most " + std::to_string(kMaxServers) + " servers";
+            return false;
+        }
+        target = slots.insert(slots.end(), Slot{});
+    } else if (!api_key && !target->entry.server.api_key.empty()) {
+        // Otherwise the key could be sent to a stranger by changing the address
+        if (target->entry.server.url != server.url) {
+            error = "Enter the API key again, because the address has changed";
+            return false;
+        }
+        server.api_key = target->entry.server.api_key;
+    }
+    target->entry = {std::move(server), {}};
+    target->revision = next_revision_++;
+    return write(std::move(slots), error);
+}
+
+bool RemoteServers::remove(const std::string& name, std::string& error) {
+    error.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto slots = slots_;
+    const auto found = std::find_if(slots.begin(), slots.end(),
+                                    [&](const Slot& slot) { return slot.entry.server.name == name; });
+    if (found == slots.end()) return false;
+    slots.erase(found);
+    return write(std::move(slots), error);
+}
+
+std::vector<RemoteServers::Entry> RemoteServers::list() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Entry> entries;
+    for (const auto& slot : slots_) entries.push_back(slot.entry);
+    return entries;
+}
+
+std::vector<std::string> RemoteServers::models() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> names;
+    for (const auto& slot : slots_) {
+        if (!slot.entry.server.enabled || slot.entry.status.state != RemoteServerStatus::State::Online) continue;
+        for (const auto& model : slot.entry.status.models) names.push_back(slot.entry.server.name + "/" + model);
+    }
+    return names;
+}
+
+bool RemoteServers::has(const std::string& model) const {
+    const auto names = models();
+    return std::find(names.begin(), names.end(), model) != names.end();
+}
+
+bool RemoteServers::owns(const std::string& model) const {
+    const size_t slash = model.find('/');
+    if (slash == std::string::npos) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::any_of(slots_.begin(), slots_.end(), [&](const Slot& slot) {
+        return model.compare(0, slash, slot.entry.server.name) == 0;
+    });
+}
+
+// =============================================================================
+// Checks
+// =============================================================================
+
+RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
+    RemoteServerStatus status;
+    status.state = RemoteServerStatus::State::Offline;
+    std::string body;
+    const auto start = Clock::now();
+    const Reply reply = send(server, "GET", "/v1/models", {}, instance_id_, 10,
+                             [&](const char* data, size_t length) {
+                                 body.append(data, length);
+                                 return body.size() <= kMaxListBytes;
+                             });
+    status.latency_ms = elapsed_ms(start);
+    status.checked_at = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (reply.status == 0) {
+        status.error = reply.problem;
+        return status;
+    }
+    if (reply.status == 401 || reply.status == 403) {
+        status.error = server.api_key.empty() ? "It needs an API key" : "It refused the API key";
+        return status;
+    }
+    if (reply.status == 508) {
+        status.error = "This address leads back to this SnapLLM";
+        return status;
+    }
+    const json list = json::parse(body, nullptr, false);
+    const json* models = reply.status == 200 && reply.complete ? find(list, "data") : nullptr;
+    if (!models || !models->is_array()) {
+        status.error = reply.status == 200 ? "It did not return a list of models"
+                                           : "It answered with status " + std::to_string(reply.status);
+        return status;
+    }
+    for (const auto& model : *models) {
+        const std::string id = find_text(model, "id");
+        if (id.empty() || id.size() > kMaxModelNameBytes || !is_printable(id) ||
+            std::find(status.models.begin(), status.models.end(), id) != status.models.end()) continue;
+        status.models.push_back(id);
+        if (status.models.size() >= kMaxModelsPerServer) break;
+    }
+    status.state = RemoteServerStatus::State::Online;
+    return status;
+}
+
+void RemoteServers::set_status(uint64_t revision, RemoteServerStatus status) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& slot : slots_) {
+        if (slot.revision != revision) continue;
+        const bool was_online = slot.entry.status.state == RemoteServerStatus::State::Online;
+        const bool online = status.state == RemoteServerStatus::State::Online;
+        if (online != was_online) {
+            std::cout << "[Servers] '" << slot.entry.server.name << "' is "
+                      << (online ? "online" : "offline: " + status.error) << std::endl;
+        }
+        slot.entry.status = std::move(status);
+        return;
+    }
+}
+
+bool RemoteServers::check(const std::string& name) {
+    std::optional<Slot> slot;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& candidate : slots_) {
+            if (candidate.entry.server.name == name) slot = candidate;
+        }
+    }
+    if (!slot) return false;
+    if (slot->entry.server.enabled) set_status(slot->revision, ask(slot->entry.server));
+    return true;
+}
+
+void RemoteServers::check_all() {
+    std::vector<Slot> slots;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        slots = slots_;
+    }
+    // At the same time, so that one slow server does not delay news about the others
+    std::vector<std::thread> threads;
+    for (const auto& slot : slots) {
+        if (!slot.entry.server.enabled) continue;
+        threads.emplace_back([this, &slot] { set_status(slot.revision, ask(slot.entry.server)); });
+    }
+    for (auto& thread : threads) thread.join();
+}
+
+void RemoteServers::monitor() {
+    while (true) {
+        try {
+            check_all();
+        } catch (const std::exception& e) {
+            std::cerr << "[Servers] The check failed: " << e.what() << std::endl;
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (wake_.wait_for(lock, kCheckEvery, [this] { return stopping_; })) return;
+    }
+}
+
+// =============================================================================
+// Chat
+// =============================================================================
+
+void RemoteServers::chat(const std::string& model, const std::vector<ChatMessageData>& messages,
+                         const TokenCallback& callback, const ChatOptions& options, ChatStats& stats) {
+    const size_t slash = model.find('/');
+    const std::string server_name = model.substr(0, slash);
+    std::optional<Slot> slot;
+    if (slash != std::string::npos) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& candidate : slots_) {
+            if (candidate.entry.server.name == server_name && candidate.entry.server.enabled) slot = candidate;
+        }
+    }
+    const auto fail = [&](int status, const std::string& error) {
+        stats.error = "The server '" + server_name + "' " + error;
+        stats.error_status = status;
+    };
+    if (!slot) {
+        fail(502, "is not connected");
+        return;
+    }
+
+    json body = {{"model", model.substr(slash + 1)},
+                 {"messages", json::array()},
+                 {"max_tokens", options.max_tokens},
+                 {"stream", true},
+                 // With every piece: a reply that is stopped early has no last one
+                 {"stream_options", {{"include_usage", true}, {"continuous_usage_stats", true}}}};
+    size_t prompt_bytes = 0;
+    for (const auto& message : messages) {
+        prompt_bytes += message.content.size();
+        body["messages"].push_back({{"role", message.role}, {"content", message.content}});
+    }
+    // Settings the client left out are up to the server, which knows its model best
+    for (const auto& [name, value] : options.sampling) {
+        const bool whole = name == "top_k";
+        body[name] = whole ? json(static_cast<int>(value)) : json(value);
+        if (name == "repeat_penalty") body["repetition_penalty"] = value;  // vLLM and SGLang
+    }
+    if (options.no_think) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+
+    const auto start = Clock::now();
+    std::optional<Clock::time_point> first;
+    ChatStream stream(stats, [&](const std::string& text) {
+        if (!first) {
+            first = Clock::now();
+            stats.prefill_ms = elapsed_ms(start);
+        }
+        return callback(text, 0, false);
+    });
+    const std::string via = options.via.empty() ? instance_id_ : options.via + "," + instance_id_;
+    const Reply reply = send(slot->entry.server, "POST", "/v1/chat/completions",
+                             body.dump(-1, ' ', false, json::error_handler_t::replace), via,
+                             timeout_seconds_,
+                             [&](const char* data, size_t length) { return stream.push(data, length); });
+
+    if (reply.status == 0) {
+        RemoteServerStatus offline;
+        offline.state = RemoteServerStatus::State::Offline;
+        offline.error = reply.problem;
+        offline.checked_at = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        set_status(slot->revision, std::move(offline));  // Until the next check
+        fail(502, "could not be reached");
+        return;
+    }
+    if (reply.status != 200) {
+        const std::string text = error_text(reply.error_body);
+        const std::string details = text.empty() ? "" : ": " + text;
+        if (reply.status == 401 || reply.status == 403) fail(502, "refused its API key");
+        else if (reply.status == 508) fail(508, "leads back to this SnapLLM");
+        else if (reply.status == 429 || reply.status == 503) fail(503, "is busy" + details);
+        else if (reply.status == 400 || reply.status == 413 || reply.status == 422) fail(400, "refused the request" + details);
+        else fail(502, "answered with status " + std::to_string(reply.status) + details);
+        return;
+    }
+    stream.finish();
+    if (first) stats.generation_ms = elapsed_ms(*first);
+    if (!stream.has_usage()) {
+        // Limits must also count for servers that do not report tokens
+        stats.prompt_tokens = prompt_bytes / 4 + 1;
+        stats.generated_tokens = stream.pieces();
+    }
+    if (!stream.error().empty()) {
+        fail(502, stream.error());
+        return;
+    }
+    if (stream.stopped()) stats.hit_length_limit = false;
+    callback("", -1, true);
+}
+
+}  // namespace snapllm

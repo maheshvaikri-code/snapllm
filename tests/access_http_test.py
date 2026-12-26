@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Named API keys, limits, usage, routes and OpenAI tool messages over HTTP.
+"""Named API keys, limits, usage, routes, other servers and OpenAI tool messages over HTTP.
 
 Usage: access_http_test.py <snapllm binary> [model.gguf]
 
@@ -8,6 +8,7 @@ access rules are checked; with a small chat model also the token accounting.
 """
 
 import csv
+import http.server
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -221,6 +223,263 @@ def check_routes(server):
     check(call("DELETE", "/api/v1/routes/team%2Ffast%2A", key=ADMIN)[0] == 200, "delete route")
     check(call("DELETE", "/api/v1/routes/team%2Ffast%2A", key=ADMIN)[0] == 404, "delete route twice")
     call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+
+
+class OtherServer:
+    """Stands in for vLLM, SGLang or Ollama. The model's name selects how it behaves."""
+
+    KEY = "other-secret-key"
+
+    def __init__(self):
+        owner = self
+        self.requests = []
+        self.cancelled = threading.Event()
+        self.started = threading.Event()
+        self.go_on = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, status, body, headers=()):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def allowed(self):
+                if self.headers.get("Authorization") == "Bearer " + owner.KEY:
+                    return True
+                self.answer(401, {"error": "no"})
+                return False
+
+            def do_GET(self):
+                if self.path == "/moved/v1/models":
+                    return self.answer(307, {}, [("Location", "/v1/models")])
+                if self.allowed():
+                    names = ["org/chat", "think", "bad", "busy", "cut", "junk", "silent", "endless", "slow", 5, "a\nb", ""]
+                    self.answer(200, {"data": [{"id": name} for name in names]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if not self.allowed():
+                    return
+                owner.requests.append((body, dict(self.headers)))
+                model = body["model"]
+                if model == "bad":
+                    return self.answer(400, {"error": {"message": "Too\nlong"}})
+                if model == "busy":
+                    return self.answer(503, {"message": "queue full"})
+                if model == "slow":
+                    owner.started.set()
+                    owner.go_on.wait(30)
+                if model == "junk":
+                    return self.answer(200, {"hello": ["world"]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+
+                def send(delta, finish=None, **more):
+                    event = {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **more}
+                    self.wfile.write(b"data: " + json.dumps(event).encode() + b"\r\n\r\n")
+                    self.wfile.flush()
+
+                if model == "endless":
+                    try:
+                        while True:
+                            send({"content": "word "})
+                            time.sleep(0.01)
+                    except OSError:
+                        owner.cancelled.set()
+                    return
+                if model == "think":
+                    send({"reasoning_content": "Let me "})
+                    send({"reasoning_content": "see."})
+                send({"role": "assistant", "content": "Hel"})
+                if model == "cut":
+                    return
+                send({"content": "lo \u00fc"})
+                send({}, "length" if body["max_tokens"] == 3 else "stop")
+                if model != "silent":
+                    usage = {"prompt_tokens": 11, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 4}}
+                    self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def check_servers(server):
+    """Settings and chats, without a model on this computer."""
+    call = server.call
+    other = OtherServer()
+    path = "/api/v1/servers"
+
+    def save(status=200, **settings):
+        got, reply, _ = call("POST", path, settings, ADMIN)
+        check(got == status, f"save server gives {status}", (settings, reply))
+        return reply.get("server") or reply
+
+    def chat(model, key=ADMIN, endpoint="/v1/chat/completions", **more):
+        return call("POST", endpoint, {"model": model, "max_tokens": 50,
+                                       "messages": [{"role": "user", "content": "Say hello."}], **more}, key)[:2]
+
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Remote", "allowed_models": ["gpu/org/chat"]}, ADMIN)
+    key = made["api_key"]
+    for method, target in (("GET", path), ("POST", path), ("POST", path + "/gpu/check"), ("DELETE", path + "/gpu")):
+        body = {} if method == "POST" else None
+        check(call(method, target, body, key)[0] == 403, "servers need the admin key", (method, target))
+    for bad in ({}, {"name": "x"}, {"name": "x", "url": 5}, {"name": "a/b", "url": other.url},
+                {"name": "", "url": other.url}, {"name": "x", "url": "file:///etc/passwd"},
+                {"name": "x", "url": "http://me:pw@localhost"}, {"name": "x", "url": other.url, "enabled": 1},
+                {"name": "x", "url": other.url, "api_key": "a\r\nX-Evil: 1"},
+                {"name": "x", "url": other.url, "previous_name": "nobody"}):
+        save(400, **bad)
+    check(call("GET", path, key=ADMIN)[1]["servers"] == [], "nothing saved")
+
+    check(save(name="gpu", url=other.url)["error"] == "It needs an API key", "key needed")
+    check(save(name="gpu", url=other.url, api_key="wrong")["error"] == "It refused the API key", "wrong key")
+    saved = save(name="gpu", url=other.url + "/v1/", api_key=other.KEY)
+    check(saved["state"] == "online" and saved["url"] == other.url and saved["has_api_key"], "online", saved)
+    check(saved["models"] == ["org/chat", "think", "bad", "busy", "cut", "junk", "silent", "endless", "slow"], "models", saved)
+    listing = call("GET", path, key=ADMIN)[1]
+    check(other.KEY not in json.dumps(listing), "the key is never shown")
+    save(name="gpu", url=other.url)  # Without a key: it stays
+    save(400, name="gpu", url="http://127.0.0.1:9")  # A new address needs the key again
+    save(400, name="second", url="http://127.0.0.1:9", previous_name="gpu")
+    check(call("GET", path, key=ADMIN)[1]["servers"][0]["state"] == "online", "still online")
+
+    # Addresses that must not be reached, also not through a redirect
+    for name, url in (("meta", "http://169.254.169.254"), ("public", "http://8.8.8.8"), ("moved", other.url + "/moved")):
+        state = save(name=name, url=url, api_key=other.KEY)
+        check(state["state"] == "offline" and state["error"], "not reached: " + name, state)
+        check(call("DELETE", path + "/" + name, key=ADMIN)[0] == 200, "delete server")
+    check(call("DELETE", path + "/moved", key=ADMIN)[0] == 404, "delete server twice")
+    check(call("POST", path + "/moved/check", {}, ADMIN)[0] == 404, "check an unknown server")
+
+    names = [m["id"] for m in call("GET", "/v1/models", key=ADMIN)[1]["data"]]
+    check("gpu/org/chat" in names, "listed as a model", names)
+    check([m["id"] for m in call("GET", "/v1/models", key=key)[1]["data"]] == ["gpu/org/chat"], "only the allowed one")
+    model = call("GET", "/api/v1/models", key=key)[1]["models"][0]
+    check((model["device"], model["server"], model["type"]) == ("remote", "gpu", "llm"), "model details", model)
+
+    status, reply = chat("gpu/org/chat", key, temperature=0.5, repeat_penalty=1.2)
+    check(status == 200 and reply["choices"][0]["message"]["content"] == "Hello ü" and
+          reply["model"] == "gpu/org/chat" and reply["choices"][0]["finish_reason"] == "stop", "chat", reply)
+    check(reply["usage"]["prompt_tokens"] == 11 and reply["usage"]["completion_tokens"] == 7 and
+          reply["usage"]["context_tokens"] == 4, "usage", reply)
+    sent, headers = other.requests[-1]
+    check(sent["model"] == "org/chat" and sent["temperature"] == 0.5 and sent["repetition_penalty"] == 1.2 and
+          "top_p" not in sent and "top_k" not in sent, "only the settings that were sent", sent)
+    check(key not in json.dumps(headers) and ADMIN not in json.dumps(headers), "our keys stay here", headers)
+    own = call("GET", "/api/v1/usage", key=key)[1]["rows"]
+    check([(row["model"], row["input_tokens"], row["output_tokens"]) for row in own] == [("gpu/org/chat", 11, 7)],
+          "counted for the key", own)
+    check(chat("gpu/think", key)[0] == 403, "other models are not allowed")
+
+    status, reply = chat("gpu/org/chat", stream=True)
+    check(status == 200 and '"content":"Hel"' in reply and reply.endswith("data: [DONE]\n\n"), "stream", reply)
+    check(chat("gpu/org/chat", max_tokens=3)[1]["choices"][0]["finish_reason"] == "length", "length")
+    check(chat("gpu/think")[1]["choices"][0]["message"]["content"].replace("\n", "") ==
+          "<think>Let me see.</think>Hello ü", "reasoning")
+    status, reply = chat("gpu/org/chat", endpoint="/v1/messages")
+    check(status == 200 and reply["content"] == [{"type": "text", "text": "Hello ü"}] and
+          reply["stop_reason"] == "end_turn" and reply["usage"]["input_tokens"] == 11, "messages", reply)
+    check(other.requests[-1][0].get("chat_template_kwargs") == {"enable_thinking": False}, "no reasoning asked for")
+    status, reply = chat("gpu/org/chat", endpoint="/v1/messages", stop_sequences=["lo"])
+    check(status == 200 and reply["content"][0]["text"] == "Hel" and reply["stop_reason"] == "stop_sequence" and
+          reply["stop_sequence"] == "lo", "stop_sequences", reply)
+    status, reply = chat("gpu/org/chat", endpoint="/v1/messages", stop_sequences=["lo"], stream=True)
+    check('"stop_sequence":"lo"' in reply and "lo \u00fc" not in reply, "stop_sequences while streaming", reply)
+    reply = chat("gpu/org/chat", endpoint="/v1/messages", stream=True)[1]
+    check('"usage":{"input_tokens":11,"output_tokens":7}' in reply, "usage of streamed messages", reply)
+    check(chat("gpu/org/chat", endpoint="/v1/messages", stop_sequences=5)[0] == 400, "bad stop_sequences")
+
+    status, reply = chat("gpu/endless", stop="word word word")
+    check(status == 200 and other.cancelled.wait(10), "a stopped reply ends on the other server too", reply)
+    check(reply["usage"]["prompt_tokens"] > 0 and reply["usage"]["completion_tokens"] > 0, "estimated usage", reply)
+    check(chat("gpu/silent")[1]["usage"]["completion_tokens"] == 2, "usage of a server that reports none")
+
+    results = []
+    slow = threading.Thread(target=lambda: results.append(chat("gpu/slow")))
+    slow.start()
+    check(other.started.wait(10), "slow chat started")
+    check(chat("gpu/org/chat")[0] == 200 and not results, "a slow server does not hold up others")
+    other.go_on.set()
+    slow.join(20)
+    check(results and results[0][0] == 200, "the slow reply arrives", results)
+
+    for name, expected, text in (("bad", 400, "Too long"), ("busy", 503, "queue full"), ("junk", 502, "not a chat reply"),
+                                 ("cut", 502, "middle of the reply"), ("absent", 422, "not loaded")):
+        status, reply = chat("gpu/" + name)
+        check(status == expected and text in reply["error"]["message"], "error " + name, (status, reply))
+    status, reply = chat("gpu/cut", stream=True)
+    check('"content":"Hel"' in reply and "middle of the reply" in reply, "error while streaming", reply)
+    status, reply = chat("gpu/busy", endpoint="/v1/messages")
+    check(status == 529 and reply["error"]["type"] == "overloaded_error", "busy for messages", (status, reply))
+    status, reply, _ = call("POST", "/api/v1/generate", {"model": "gpu/org/chat", "prompt": "Hi"}, ADMIN)
+    check(status == 422 and "other servers" in reply["error"]["message"], "generate runs only here", reply)
+    check(chat("")[0] == 422, "a chat without a model never leaves this computer")
+
+    # Routes use them like loaded models
+    call("POST", "/api/v1/routes", {"name": "team", "models": ["gpu/busy", "gpu/org/chat"]}, ADMIN)
+    status, reply = chat("team")
+    check(status == 200 and reply["model"] == "gpu/org/chat", "the next model takes over", reply)
+    call("POST", "/api/v1/keys/" + made["key"]["id"], {"allowed_models": ["team"]}, ADMIN)
+    check(chat("team", key)[0] == 200 and chat("gpu/org/chat", key)[0] == 403, "a key for the route only")
+
+    # A server that is connected to itself
+    itself = save(name="self", url=f"http://127.0.0.1:{server.port}", api_key=ADMIN)
+    check(itself["state"] == "offline" and "leads back" in itself["error"], "circle", itself)
+
+    save(name="gpu", url=other.url, enabled=False)
+    check(chat("gpu/org/chat")[0] == 422, "switched off")
+    save(name="gpu", url=other.url)
+    other.stop()
+    status, reply = chat("gpu/org/chat")
+    check(status == 502 and "could not be reached" in reply["error"]["message"], "gone", (status, reply))
+    state = [entry for entry in call("GET", path, key=ADMIN)[1]["servers"] if entry["name"] == "gpu"][0]
+    check(state["state"] == "offline" and state["models"] == [], "offline at once", state)
+    check(chat("team")[0] == 422, "route without a model")
+
+    actions = [entry["action"] for entry in call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
+    check("server.save" in actions and "server.delete" in actions, "audit log", actions)
+    for target in (path + "/self", path + "/gpu", "/api/v1/routes/team", "/api/v1/keys/" + made["key"]["id"]):
+        check(call("DELETE", target, key=ADMIN)[0] == 200, "clean up " + target)
+
+
+def check_connected_snapllm(server, binary, home):
+    """A second SnapLLM uses the model of the first one, and the other way round."""
+    second_home = home / "second"
+    second_home.mkdir()
+    second = Server(binary, second_home, second_home / "workspace", ADMIN)
+    try:
+        for here, there, name in ((second, server, "first"), (server, second, "second")):
+            status, reply, _ = here.call("POST", "/api/v1/servers", {
+                "name": name, "url": f"http://127.0.0.1:{there.port}", "api_key": ADMIN}, ADMIN)
+            check(status == 200 and reply["server"]["state"] == "online", "connected", reply)
+        names = second.call("POST", "/api/v1/servers/first/check", {}, ADMIN)[1]["server"]["models"]
+        check("small" in names and not any(name.startswith("second/") for name in names),
+              "models are not passed on", names)
+        ask = {"model": "first/small", "messages": [{"role": "user", "content": "Say hello."}],
+               "max_tokens": 5, "temperature": 0}
+        here = server.call("POST", "/v1/chat/completions", {**ask, "model": "small"}, ADMIN)[1]
+        there = second.call("POST", "/v1/chat/completions", ask, ADMIN)[1]
+        check(here["choices"] == there["choices"], "same reply from the other server", (here, there))
+        for field in ("prompt_tokens", "completion_tokens"):
+            check(here["usage"][field] == there["usage"][field], "same " + field, (here, there))
+        server.call("DELETE", "/api/v1/servers/second", key=ADMIN)
+    finally:
+        second.stop()
 
 
 def check_routed_replies(server, model):
@@ -429,10 +688,17 @@ def main():
                 rows, working_key = check_accounting(server, local)
         finally:
             server.stop()
+        other_home = home / "servers"
+        other_home.mkdir()
+        server = Server(binary, other_home, other_home / "workspace", ADMIN)
+        try:
+            check_servers(server)
+        finally:
+            server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
-        check(b"snapllm_" not in stored and b"Say hello" not in stored, "no secrets or prompts on disk")
+        check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json", "audit.log"):
+            for name in ("keys.json", "usage.json", "servers.json", "audit.log"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:
@@ -444,6 +710,7 @@ def main():
                 check_tools(server)
                 check_stop(server)
                 check_routed_replies(server, local)
+                check_connected_snapllm(server, binary, home)
             finally:
                 server.stop()
 

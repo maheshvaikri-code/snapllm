@@ -150,10 +150,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Install OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
       - name: Configure
         run: >-
           cmake -S . -B build_checks
           -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_HTTPS=ON
           -DSNAPLLM_OPENMP=OFF
           -DSNAPLLM_ENABLE_DIFFUSION=OFF
           -DSNAPLLM_SANITIZE=ON

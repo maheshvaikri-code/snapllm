@@ -18,6 +18,7 @@ import Vision from './pages/Vision';
 import Compare from './pages/Compare';
 import QuickSwitch from './pages/QuickSwitch';
 import RoutesPage from './pages/Routes';
+import Servers from './pages/Servers';
 import Contexts from './pages/Contexts';
 import Playground from './pages/Playground';
 import BatchProcessing from './pages/BatchProcessing';
@@ -59,6 +60,7 @@ function App() {
               <Route path="/switch" element={<QuickSwitch />} />
 
               <Route path="/routes" element={<RoutesPage />} />
+              <Route path="/servers" element={<Servers />} />
 
               {/* Advanced */}
               <Route path="/contexts" element={<Contexts />} />

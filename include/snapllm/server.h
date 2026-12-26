@@ -56,6 +56,7 @@
 #include "audit_log.h"
 #include "model_manager.h"
 #include "model_routes.h"
+#include "remote_servers.h"
 #include "request_router.h"
 #include "context_manager.h"
 #include "cache_precision.h"
@@ -200,6 +201,7 @@ private:
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
+    std::unique_ptr<RemoteServers> remote_;
     std::unique_ptr<AuditLog> audit_log_;
     WrongKeyCounter wrong_keys_;
     WorkspacePaths workspace_paths_;
@@ -256,10 +258,13 @@ private:
     /// Resolves a model or route name among the loaded models.
     ModelChoice resolve_model(const std::string& name, const std::vector<std::string>& loaded,
                               const Caller& caller);
+    /// The loaded text models, followed by those on other servers.
+    std::vector<std::string> text_models() const;
     /// The text models to try for a request, best first. Sends an error and returns
-    /// an empty list if there is none.
+    /// an empty list if there is none. Models on other servers are only used if the
+    /// request names them or a route with them.
     std::vector<std::string> pick_text_models(const RouteRequest& request, const Caller& caller,
-                                              httplib::Response& res);
+                                              httplib::Response& res, bool local_only = false);
     /// Sends the error of a choice that found no model.
     void send_choice_error(const ModelChoice& choice, httplib::Response& res);
     /// Chats with the first model. If it fails before it wrote anything, the next one
@@ -297,6 +302,12 @@ private:
     void handle_routes_list(const httplib::Request& req, httplib::Response& res);
     void handle_route_save(const httplib::Request& req, httplib::Response& res);
     void handle_route_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
+
+    // Other servers (server_access.cpp)
+    void handle_servers_list(const httplib::Request& req, httplib::Response& res);
+    void handle_server_save(const httplib::Request& req, httplib::Response& res);
+    void handle_server_check(const httplib::Request& req, httplib::Response& res, const std::string& name);
+    void handle_server_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
 
     // Health & Info
     void handle_health(const httplib::Request& req, httplib::Response& res);
