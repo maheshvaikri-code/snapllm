@@ -5,6 +5,7 @@
 
 #include "http_library.h"
 
+#include "snapllm/version.h"
 #include "snapllm/server.h"
 #include "snapllm/backup.h"
 
@@ -97,6 +98,14 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
         }
         limits.allowed_models = std::move(allowed);
     }
+    if (body.contains("role")) {
+        const auto role = body["role"].is_string() ? parse_role(body["role"].get<std::string>()) : std::nullopt;
+        if (!role) {
+            error = "'role' must be user, viewer, operator or admin";
+            return false;
+        }
+        limits.role = *role;
+    }
     if (body.contains("allow_cloud")) {
         if (!body["allow_cloud"].is_boolean()) {
             error = "'allow_cloud' must be a boolean";
@@ -112,7 +121,8 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
 }
 
 json limits_json(const ApiKeyLimits& limits) {
-    return {{"allowed_models", limits.allowed_models},
+    return {{"role", role_name(limits.role)},
+            {"allowed_models", limits.allowed_models},
             {"requests_per_minute", limits.requests_per_minute},
             {"tokens_per_day", limits.tokens_per_day},
             {"tokens_per_month", limits.tokens_per_month},
@@ -283,6 +293,87 @@ void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response
     send_json(res, dump({{"status", "success"}, {"id", id}}));
 }
 
+void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    send_json(res, dump({{"status", "success"},
+                         {"id", caller.key_id},
+                         {"name", api_keys_->name_of(caller.key_id)},
+                         {"role", role_name(caller.role)}}));
+}
+
+void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response& res) {
+    metrics::Text text;
+    const auto count = [](auto value) { return static_cast<double>(value); };
+    text.family("snapllm_build_info", "gauge", "The version that runs; always 1");
+    text.sample(1, {{"version", SNAPLLM_VERSION}});
+    text.family("snapllm_uptime_seconds", "gauge", "Seconds since the server started");
+    text.sample(std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time_).count());
+    text.family("snapllm_errors_total", "counter", "Requests to models that failed, also after a reply began");
+    text.sample(count(total_errors_.load()));
+
+    const auto gate = inference_gate_.state();
+    text.family("snapllm_inferences_active", "gauge", "Requests that a local model works on");
+    text.sample(count(gate.active));
+    text.family("snapllm_inferences_waiting", "gauge", "Requests that wait for a local model");
+    text.sample(count(gate.waiting));
+    text.family("snapllm_inferences_limit", "gauge", "Requests that local models work on at most");
+    text.sample(count(gate.limit));
+    text.family("snapllm_model_loaded", "gauge", "Models in memory; always 1");
+    for (const auto& name : manager_->get_loaded_models()) text.sample(1, {{"model", name}});
+
+    std::map<std::string, ModelRuntimeMetrics> models;
+    {
+        std::lock_guard<std::mutex> lock(model_metrics_mutex_);
+        models.insert(model_metrics_.begin(), model_metrics_.end());
+    }
+    const auto per_model = [&](const char* name, const char* type, const char* help, auto value) {
+        text.family(name, type, help);
+        for (const auto& [model, metrics] : models) text.sample(count(value(metrics)), {{"model", model}});
+    };
+    per_model("snapllm_model_in_progress", "gauge", "Requests that a model works on or that wait for it",
+              [](const auto& m) { return m.in_flight; });
+    per_model("snapllm_model_requests_total", "counter", "Finished requests",
+              [](const auto& m) { return m.requests; });
+    per_model("snapllm_model_input_tokens_total", "counter", "Tokens read, including cached ones",
+              [](const auto& m) { return m.input_tokens; });
+    per_model("snapllm_model_cached_tokens_total", "counter", "Input tokens that were still in memory",
+              [](const auto& m) { return m.cached_tokens; });
+    per_model("snapllm_model_output_tokens_total", "counter", "Tokens written",
+              [](const auto& m) { return m.tokens_generated; });
+    per_model("snapllm_model_cost_dollars_total", "counter", "Calculated cost of cloud models in US dollars",
+              [](const auto& m) { return m.cost; });
+
+    const auto servers = remote_->list();
+    const auto chats = chats_in_progress();
+    const auto per_server = [&](const char* name, const char* help, auto value) {
+        text.family(name, "gauge", help);
+        for (const auto& entry : servers) {
+            if (entry.server.enabled) text.sample(count(value(entry)), {{"server", entry.server.name}});
+        }
+    };
+    per_server("snapllm_server_up", "1 if a connected server answers", [](const auto& entry) {
+        return entry.status.state == RemoteServerStatus::State::Online ? 1 : 0;
+    });
+    per_server("snapllm_server_paused", "1 if routes avoid a server because it failed or is busy",
+               [](const auto& entry) { return entry.status.paused_seconds > 0 ? 1 : 0; });
+    per_server("snapllm_server_chats", "Chats that a connected server works on", [&](const auto& entry) {
+        const auto active = chats.find(entry.server.name);
+        return active == chats.end() ? size_t{0} : active->second;
+    });
+    text.family("snapllm_provider_month_cost_dollars", "gauge", "Calculated cost of a cloud provider this month");
+    for (const auto& entry : servers) {
+        if (entry.server.cloud) text.sample(usage_->server_cost(entry.server.name), {{"server", entry.server.name}});
+    }
+    text.family("snapllm_provider_month_budget_dollars", "gauge", "Monthly budget of a cloud provider, if it has one");
+    for (const auto& entry : servers) {
+        if (entry.server.cloud && entry.server.monthly_budget > 0) {
+            text.sample(entry.server.monthly_budget, {{"server", entry.server.name}});
+        }
+    }
+    recorder_.write(text);
+    res.set_content(text.take(), "text/plain; version=0.0.4; charset=utf-8");
+}
+
 void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response& res) {
     size_t limit = 100;
     if (req.has_param("limit")) {
@@ -309,8 +400,8 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
 void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     std::string key_id = req.get_param_value("key_id");
-    if (caller.role != Caller::Role::Admin) {
-        if (caller.role != Caller::Role::User || (!key_id.empty() && key_id != caller.key_id)) {
+    if (caller.role == Role::User || caller.role == Role::Rejected) {
+        if (caller.role == Role::Rejected || (!key_id.empty() && key_id != caller.key_id)) {
             send_error(res, "This API key can only see its own usage", "permission_error", 403);
             return;
         }
@@ -369,7 +460,7 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
                      {"server_date", usage_->date()},
                      {"total", amount_json(total)},
                      {"rows", rows_json}};
-    if (caller.role == Caller::Role::User) {
+    if (caller.key_id != Caller::kAdminId) {
         response["limits"] = limits_json(caller.limits);
         response["today"] = amount_json(usage_->today(caller.key_id));
         response["this_month"] = amount_json(usage_->this_month(caller.key_id));

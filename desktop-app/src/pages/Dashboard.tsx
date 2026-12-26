@@ -68,6 +68,7 @@ import {
   RadialBar,
 } from 'recharts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMe } from '../lib/roles';
 import { useHealth, useModels, useServerStatus, useCacheStats, useContextStats, useContextList } from '../hooks/useApi';
 import { handleApiError, getApiBaseUrl, getMetrics, isTauriAvailable } from '../lib/api';
 import { ensureDaemonRunning, startCommand } from '../lib/daemon';
@@ -245,7 +246,8 @@ export default function Dashboard() {
 
   // vPID L2 Context (KV Cache) metrics
   const { data: contextStats, refetch: refetchContextStats } = useContextStats();
-  const { data: contextList } = useContextList();
+  const role = useMe()?.role;
+  const { data: contextList } = useContextList(undefined, undefined, { enabled: role === undefined || role === 'admin' });
 
   // Server metrics with proper refresh interval
   const { data: metricsData, refetch: refetchMetrics } = useQuery({

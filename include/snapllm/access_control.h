@@ -29,8 +29,24 @@
 
 namespace snapllm {
 
-/// What a named key may do. Zero and an empty list mean "no limit".
+enum class Role {
+    Rejected,   ///< Unknown key
+    User,       ///< Uses models
+    Viewer,     ///< Sees usage, metrics and the audit log, but uses no models
+    Operator,   ///< User and viewer, who also loads models and changes routes
+    Admin       ///< Everything
+};
+const char* role_name(Role role);
+/// "user", "viewer", "operator" or "admin".
+std::optional<Role> parse_role(std::string_view name);
+/// Whether a role may send this request. Whatever is not known is only for admins.
+bool role_allows(Role role, std::string_view method, std::string_view path);
+/// Requests that count towards the limits of a key.
+bool is_model_endpoint(std::string_view method, std::string_view path);
+
+/// What a named key may do. Zero and an empty list mean "no limit". Admins have no limits.
 struct ApiKeyLimits {
+    Role role = Role::User;
     std::vector<std::string> allowed_models;
     uint64_t requests_per_minute = 0;
     uint64_t tokens_per_day = 0;       ///< Input and output, by server date
@@ -52,7 +68,7 @@ struct ApiKey {
 
 /// Who sent a request.
 struct Caller {
-    enum class Role { Rejected, User, Admin };
+    using Role = snapllm::Role;
     static constexpr const char* kAdminId = "admin";
 
     Role role = Role::Rejected;

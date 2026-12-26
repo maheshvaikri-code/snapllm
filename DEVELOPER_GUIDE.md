@@ -175,6 +175,7 @@ once, because the server stores only a hash of it.
 | Setting | Meaning |
 |---------|---------|
 | `name` | 1 to 100 characters, different from the other keys |
+| `role` | `user`, `viewer`, `operator` or `admin`; see [Roles](#roles). `user` if left out |
 | `allowed_models` | Model names; an empty list allows all models |
 | `requests_per_minute` | 0 means no limit |
 | `tokens_per_day`, `tokens_per_month` | Input plus output tokens; 0 means no limit |
@@ -185,10 +186,8 @@ once, because the server stores only a hash of it.
 `POST /api/v1/keys/{id}` changes only the settings it is given, and
 `DELETE /api/v1/keys/{id}` deletes the key.
 
-A named key can call the chat, messages, generate, batch, vision and image
-endpoints, list the models it may use, and read its own usage. Other endpoints,
-and models it may not use, answer with status 403. When a limit is reached, the
-answer is 429 with a `Retry-After` header.
+Endpoints that the role does not include, and models that the key may not use, answer
+with status 403. When a limit is reached, the answer is 429 with a `Retry-After` header.
 
 - Days and months follow the clock and time zone of the server.
 - A reply that is being written when a token limit is reached is still finished,
@@ -216,6 +215,46 @@ next to the server's config file. Usage is saved within about three seconds, for
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
 
+### Roles
+
+| Role | May do |
+|------|--------|
+| `user` | Use models, list them, and see its own usage |
+| `viewer` | See the usage of all keys, metrics, the audit log, routes and connected servers. Uses no models |
+| `operator` | All of the above, read the settings, load and unload models, change routes, and check servers |
+| `admin` | Everything, like the admin key. Its limits are ignored |
+
+- Only admins can change settings, API keys and connected servers, make or restore
+  backups, restart the server, and see contexts.
+- Operators can change what stands behind a route, and that affects everyone who uses it.
+- A changed role takes effect with the next request. The audit log records it.
+- `GET /api/v1/me` tells a key its own name and role. The web UI uses it to show only the
+  pages that a key can use.
+- Earlier versions of SnapLLM cannot read `keys.json` once a key has another role than
+  `user`. Named keys then do not work there; the admin key does.
+
+### Monitoring
+
+`GET /api/v1/metrics` returns counters for [Prometheus](https://prometheus.io). Create a
+key with the role `viewer` for it. [docs/monitoring](docs/monitoring) has a configuration
+and alerts to start from.
+
+| Metric | Meaning |
+|--------|---------|
+| `snapllm_http_requests_total` | Requests by `method`, `endpoint` and `status` |
+| `snapllm_errors_total` | Requests to models that failed |
+| `snapllm_first_token_seconds`, `snapllm_chat_seconds` | Histograms by `model`: time to the first token, and for the whole reply. Waiting for a free place is not included |
+| `snapllm_inferences_active`, `_waiting`, `_limit` | Requests that local models work on, that wait, and the maximum |
+| `snapllm_model_requests_total`, `_input_tokens_total`, `_cached_tokens_total`, `_output_tokens_total`, `_cost_dollars_total` | Use by `model` |
+| `snapllm_model_in_progress`, `snapllm_model_loaded` | Current state by `model` |
+| `snapllm_server_up`, `_paused`, `_chats` | Connected servers, by `server` |
+| `snapllm_provider_month_cost_dollars`, `_budget_dollars` | Cloud providers, by `server` |
+| `snapllm_build_info`, `snapllm_uptime_seconds` | Version, and time since the start |
+
+Counters start at 0 when the server starts, which Prometheus expects. They contain no
+prompts and no names of API keys; use `/api/v1/usage` for the use per key. `/health` needs
+no key and only tells whether the server runs.
+
 ### Audit Log
 
 The server records who changed what: settings, API keys, routes, loaded models,
@@ -234,7 +273,8 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
   "request_id": "req_5f0c...", "status": 201}]}
 ```
 
-- Newest first; `limit` is 1 to 1000, by default 100. Only the admin key can read it.
+- Newest first; `limit` is 1 to 1000, by default 100. It needs the role `viewer` or higher.
+- The web UI shows it on the **Audit Log** page.
 - A `status` of 400 or above means that the change was refused.
 - Behind a proxy, `address` is the address of the proxy.
 - The log is kept in `audit.log` next to the config file, one JSON object per line. At

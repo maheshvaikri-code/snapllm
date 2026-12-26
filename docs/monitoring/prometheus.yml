@@ -1,0 +1,15 @@
+# Example for Prometheus: reads the counters of one SnapLLM server.
+# Create an API key with the role "Viewer" and save it in the file named below.
+global:
+  scrape_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: snapllm
+    metrics_path: /api/v1/metrics
+    authorization:
+      credentials_file: snapllm_viewer_key
+    static_configs:
+      - targets: ["127.0.0.1:6930"]

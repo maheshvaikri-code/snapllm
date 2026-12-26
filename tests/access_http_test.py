@@ -13,6 +13,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -604,6 +605,95 @@ def check_connected_snapllm(server, binary, home):
         second.stop()
 
 
+def check_roles(server):
+    """What each role may do, and that nobody can give themselves more."""
+    call = server.call
+    keys = {}
+    for role in ("user", "viewer", "operator", "admin"):
+        status, made, _ = call("POST", "/api/v1/keys", {"name": "Role " + role, "role": role}, ADMIN)
+        check(status == 201 and made["key"]["role"] == role, "create " + role, made)
+        keys[role] = (made["api_key"], made["key"]["id"])
+        me = call("GET", "/api/v1/me", key=made["api_key"])[1]
+        check((me["role"], me["name"], me["id"]) == (role, "Role " + role, made["key"]["id"]), "me", me)
+    check(call("GET", "/api/v1/me", key=ADMIN)[1]["role"] == "admin", "me as admin")
+    check(call("GET", "/api/v1/me")[0] == 401, "me without a key")
+    for bad in ("owner", "rejected", "", 1, None):
+        check(call("POST", "/api/v1/keys", {"name": "Bad", "role": bad}, ADMIN)[0] == 400, "bad role", bad)
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Plain"}, ADMIN)
+    check(made["key"]["role"] == "user", "role if left out", made)
+    call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+
+    chat = {"model": "none", "messages": [{"role": "user", "content": "x"}]}
+    route = {"name": "by-operator", "models": ["none"]}
+    requests = (  # Who may send it
+        ("GET", "/v1/models", None, "user viewer operator admin"),
+        ("GET", "/api/v1/usage", None, "user viewer operator admin"),
+        ("POST", "/v1/chat/completions", chat, "user operator admin"),
+        ("POST", "/v1/messages", {**chat, "max_tokens": 5}, "user operator admin"),
+        ("GET", "/api/v1/metrics", None, "viewer operator admin"),
+        ("GET", "/api/v1/audit", None, "viewer operator admin"),
+        ("GET", "/api/v1/servers", None, "viewer operator admin"),
+        ("GET", "/api/v1/routes", None, "viewer operator admin"),
+        ("POST", "/api/v1/routes", route, "operator admin"),
+        ("DELETE", "/api/v1/routes/by-operator", None, "operator admin"),
+        ("POST", "/api/v1/models/unload", {"name": "none"}, "operator admin"),
+        ("POST", "/api/v1/servers/none/check", None, "operator admin"),
+        ("GET", "/api/v1/keys", None, "admin"),
+        ("POST", "/api/v1/keys", {"name": ""}, "admin"),
+        ("GET", "/api/v1/config", None, "operator admin"),
+        ("GET", "/api/v1/contexts/stats", None, "viewer operator admin"),
+        ("POST", "/api/v1/config", {"cloud_providers": 5}, "admin"),
+        ("POST", "/api/v1/servers", {"name": "x"}, "admin"),
+        ("DELETE", "/api/v1/servers/none", None, "admin"),
+        ("DELETE", "/api/v1/models/none", None, "operator admin"),
+        ("POST", "/api/v1/backup", {"passphrase": "short"}, "admin"),
+        ("POST", "/api/v1/auth/key", {"api_key": "short"}, "admin"),
+        ("GET", "/api/v1/contexts", None, "admin"),
+    )
+    for method, path, body, allowed in requests:
+        for role, (key, _) in keys.items():
+            status = call(method, path, body, key)[0]
+            check((status == 403) == (role not in allowed.split()), f"{method} {path} as {role}", status)
+    for role in ("user", "viewer", "operator"):
+        key, key_id = keys[role]
+        check(call("POST", "/api/v1/keys/" + key_id, {"role": "admin"}, key)[0] == 403, "no more rights for oneself")
+        check(call("GET", "/api/v1/me", key=key)[1]["role"] == role, "role is the same", role)
+
+    # Users see their own usage, the others all of it
+    other = keys["admin"][1]
+    check(call("GET", "/api/v1/usage?key_id=" + other, key=keys["user"][0])[0] == 403, "usage of others")
+    check(call("GET", "/api/v1/usage?key_id=" + other, key=keys["viewer"][0])[0] == 200, "viewers see all usage")
+
+    # A change of the role works at once, and the audit log names it
+    key, key_id = keys["viewer"]
+    call("POST", "/api/v1/keys/" + key_id, {"role": "user"}, keys["admin"][0])
+    check(call("GET", "/api/v1/audit", key=key)[0] == 403, "role taken away")
+    entries = call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]
+    change = next(e for e in entries if e["action"] == "key.update" and e["status"] == 200)
+    check(change["actor_name"] == "Role admin" and change["target"].endswith("Role viewer, role user"), "who changed it", change)
+    check(any(e["action"] == "key.create" and e["target"] == "Role admin, role admin" for e in entries), "new admin", entries[-5:])
+    check(any(e["action"] == "key.update" and e["status"] == 403 and e["actor"] == keys["operator"][1] for e in entries), "refused")
+
+    # Limits do not hold back admins
+    call("POST", "/api/v1/keys/" + other, {"requests_per_minute": 1}, ADMIN)
+    check(all(call("POST", "/v1/chat/completions", chat, keys["admin"][0])[0] != 429 for _ in range(3)), "admins have no limits")
+
+    status, text, headers = call("GET", "/api/v1/metrics", key=keys["operator"][0])
+    check(status == 200 and headers["Content-Type"].startswith("text/plain; version=0.0.4"), "content type", headers)
+    names = set()
+    for line in text.splitlines():
+        if line.startswith("# TYPE "):
+            check(line.split()[2] not in names, "each metric once", line)
+            names.add(line.split()[2])
+        elif not line.startswith("# HELP "):
+            check(re.fullmatch(r'[a-z_]+(\{([a-z]+="([^"\\\n]|\\.)*",?)+\})? [0-9.e+-]+', line), "format", line)
+    refused = re.search(r'snapllm_http_requests_total\{method="POST",endpoint="/api/v1/keys/\{name\}",status="403"\} (\d+)', text)
+    check(refused and int(refused[1]) >= 3, "refused requests are counted")
+    check("Role " not in text and "key_" not in text and "snapllm_\"" not in text, "no names or ids of keys")
+    for _, key_id in keys.values():
+        call("DELETE", "/api/v1/keys/" + key_id, key=ADMIN)
+
+
 def check_backup(server, home):
     """Backup of one server, restored on another one with settings of its own."""
     call, passphrase = server.call, "correct horse battery"
@@ -1099,6 +1189,7 @@ def main():
             check_access(server)
             check_routes(server)
             check_hardening(server)
+            check_roles(server)
             if model:
                 local = workspace / "models" / "small.gguf"
                 shutil.copyfile(model, local)

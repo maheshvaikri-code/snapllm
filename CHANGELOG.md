@@ -36,6 +36,13 @@
   support, as in the Docker images.
 - **Changed:** servers with a public internet address must be connected as cloud providers.
 - Switches in the web UI have a name for screen readers.
+- Add roles for named API keys. Besides users of models, there are viewers, who see usage,
+  metrics and the audit log, operators, who also load models and change routes, and
+  admins. The web UI shows each role only its pages. Existing keys stay users.
+- Add `GET /api/v1/metrics` for Prometheus: requests, tokens, response times, waiting
+  requests, connected servers and costs. `docs/monitoring` has a configuration and alerts.
+- Add an Audit Log page. Unloading a model is recorded as `model.unload`, and giving a key a
+  role is recorded with the role.
 - **Security:** API keys of other servers are stored encrypted. Set
   `SNAPLLM_ENCRYPTION_KEY_FILE` to keep the encryption key in another place.
 - Add backup and restore of settings, API keys, routes, servers and usage, as one file

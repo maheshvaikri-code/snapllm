@@ -398,6 +398,12 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/keys` | List or create named API keys |
 | POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
 | GET | `/api/v1/usage` | Requests and tokens per day, key and model (JSON or CSV) |
+| GET | `/api/v1/me` | Name and role of the key that is used |
+| GET | `/api/v1/audit` | Who changed what, and wrong API keys |
+| GET | `/api/v1/metrics` | Counters for Prometheus |
+
+A key has a role: user, viewer, operator or admin; see
+[Roles](DEVELOPER_GUIDE.md#roles) and [Monitoring](DEVELOPER_GUIDE.md#monitoring).
 
 #### Text Generation
 

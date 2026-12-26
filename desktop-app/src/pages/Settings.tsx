@@ -29,6 +29,7 @@ import {
   getRuntimeApiKeyValidationError,
   handleApiError,
   isAuthenticationError,
+  isPermissionError,
   requestServerRestart,
   setRuntimeApiKey,
   updateConfig,
@@ -459,7 +460,8 @@ export default function SettingsPage() {
       setApiKeyError('The server did not accept this key.');
       return;
     }
-    if (error) {
+    // Only admins can read the settings, but other keys are accepted as well
+    if (error && !isPermissionError(error)) {
       setApiKeyError(handleApiError(error));
       return;
     }

@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { getConfig } from '../../lib/api';
+import { roleTitle, useMe } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { IconButton, Badge } from '../ui';
 import { ModelQuickSwitcher } from '../models/ModelQuickSwitcher';
@@ -47,6 +48,7 @@ const pageTitles: Record<string, { title: string; description: string }> = {
   '/metrics': { title: 'Metrics', description: 'Performance analytics and monitoring' },
   '/keys': { title: 'API Keys', description: 'Keys and limits for people and apps' },
   '/usage': { title: 'Usage', description: 'Requests and tokens' },
+  '/audit': { title: 'Audit Log', description: 'Who changed what' },
   '/docs/api': { title: 'API Docs', description: 'Local API endpoint reference' },
   '/settings': { title: 'Server Settings', description: 'Runtime defaults and feature flags' },
   '/about': { title: 'About', description: 'Legacy server snapshot and build highlights' },
@@ -59,7 +61,9 @@ export const Header: React.FC = () => {
   const { theme, setTheme, setCommandPaletteOpen, notifications, markNotificationRead, clearNotifications } = useAppStore();
   const { models, activeModelId, setActiveModel } = useModelStore();
   const { systemMetrics, isConnected } = useMetricsStore();
-  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig, enabled: isConnected });
+  const me = useMe();
+  const readsConfig = me === undefined || me.role === 'admin' || me.role === 'operator';
+  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig, enabled: isConnected && readsConfig });
 
   const [showModelSwitcher, setShowModelSwitcher] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -145,6 +149,11 @@ export const Header: React.FC = () => {
 
       {/* Right Section - Actions */}
       <div className="flex items-center gap-2">
+        {me && me.id !== 'admin' && (
+          <div className="hidden lg:flex items-center" title={`Connected as ${me.name}`}>
+            <Badge>{roleTitle(me.role)}</Badge>
+          </div>
+        )}
         {/* Whether chats can go to the internet */}
         {config && (
           <div className="hidden lg:flex items-center">

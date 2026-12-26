@@ -53,6 +53,7 @@
 #pragma once
 
 #include "access_control.h"
+#include "metrics.h"
 #include "audit_log.h"
 #include "model_manager.h"
 #include "model_routes.h"
@@ -237,12 +238,16 @@ private:
     struct ModelRuntimeMetrics {
         uint64_t requests = 0;
         uint64_t tokens_generated = 0;
+        uint64_t input_tokens = 0;
+        uint64_t cached_tokens = 0;
+        double cost = 0.0;
         double total_latency_ms = 0.0;
         double last_tokens_per_second = 0.0;  ///< Writing speed of the latest chat reply
         uint32_t in_flight = 0;
     };
     std::unordered_map<std::string, ModelRuntimeMetrics> model_metrics_;
     std::mutex model_metrics_mutex_;
+    metrics::Recorder recorder_;
     std::atomic<uint64_t> routing_cursor_{0};
 
     void record_chat_metrics(const Caller& caller, const std::string& model_id,
@@ -347,6 +352,8 @@ private:
 
     // Server Metrics
     void handle_server_metrics(const httplib::Request& req, httplib::Response& res);
+    void handle_prometheus(const httplib::Request& req, httplib::Response& res);
+    void handle_me(const httplib::Request& req, httplib::Response& res);
 
     // Text Generation (non-chat)
     void handle_generate(const httplib::Request& req, httplib::Response& res);

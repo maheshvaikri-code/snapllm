@@ -402,7 +402,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
 
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
   expect(sent).toEqual({
-    name: 'Chatbot', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
+    name: 'Chatbot', role: 'user', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
     allow_cloud: true, cost_per_month: 7.5,
   });
   await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
@@ -692,4 +692,61 @@ test('servers page connects a cloud provider with prices and a budget', async ({
       { name: 'org/unknown', input_price: 0.5, cached_price: 0.5, output_price: 2 },
     ],
   });
+});
+
+test('a viewer sees monitoring pages but nothing to change', async ({ page }) => {
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  let role = 'viewer';
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/api/v1/me', (route) => reply(route, { id: 'key_1', name: 'Wall screen', role }));
+  await page.route('**/api/v1/routes', (route) => reply(route, {
+    routes: [{ name: 'fast', mode: 'order', active_model: 'demo', models: [{ name: 'demo', loaded: true }] }],
+  }));
+  await page.route('**/api/v1/servers', (route) => reply(route, { servers: [], https_supported: true }));
+  await page.route('**/api/v1/audit?*', (route) => reply(route, { entries: [
+    { time: '2026-01-30T10:00:00Z', action: 'key.create', target: 'Bo, role admin', actor: 'admin', actor_name: 'Admin', address: '127.0.0.1', request_id: 'r2', status: 201 },
+    { time: '2026-01-30T09:00:00Z', action: 'access.wrong_key', target: '/v1/models', actor: '', actor_name: '', address: '10.0.0.9', request_id: 'r1', status: 401 },
+  ] }));
+
+  await page.goto('/audit');
+  const menu = page.getByRole('navigation').first();
+  await expect(page.getByRole('row', { name: /Admin Created an API key Bo, role admin Done/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Unknown Used a wrong API key .* Refused/ })).toBeVisible();
+  await expect(menu.getByRole('link', { name: 'Usage' })).toBeVisible();
+  await expect(menu.getByRole('link', { name: 'API Keys' })).toHaveCount(0);
+  await expect(menu.getByRole('link', { name: 'Chat', exact: true })).toHaveCount(0);
+
+  await menu.getByRole('link', { name: 'Routes' }).click();
+  await expect(page.getByText('Now answered by')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit fast' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'New route' })).toBeDisabled();
+
+  await page.goto('/keys');
+  await expect(page.getByText('You are connected as Wall screen with the role Viewer')).toBeVisible();
+  role = 'admin';
+  await page.getByLabel('Another API key').fill('x'.repeat(40));
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('heading', { name: 'API Keys', level: 1 }).last()).toBeVisible();
+  await expect(menu.getByRole('link', { name: 'Chat', exact: false }).first()).toBeVisible();
+});
+
+test('a key gets a role, and limits only if they matter', async ({ page }) => {
+  let sent: Record<string, unknown> = {};
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/api/v1/keys', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { keys: [], key_required: true, server_date: '2026-01-30' } });
+    sent = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: { api_key: 'snapllm_x', key: {} } });
+  });
+  await page.goto('/keys');
+  await page.getByRole('button', { name: 'New key' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Prometheus');
+  await page.getByLabel('Tokens per day').fill('5');
+  await page.getByRole('radio', { name: /^Viewer/ }).check();
+  await expect(page.getByLabel('Tokens per day')).toHaveCount(0);
+  await expect(page.getByRole('switch', { name: 'Allow cloud providers' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Create key' }).click();
+  await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
+  expect(sent).toMatchObject({ name: 'Prometheus', role: 'viewer', tokens_per_day: 0, allow_cloud: false, allowed_models: [] });
 });

@@ -10,8 +10,9 @@ import { clsx } from 'clsx';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listModels, listRoutes, updateApiKey,
-  type ApiKeySettings, type NamedApiKey,
+  type ApiKeySettings, type NamedApiKey, type Role,
 } from '../lib/api';
+import { ROLES, roleTitle } from '../lib/roles';
 import { compactNumber, dollars } from '../lib/usage';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
@@ -54,8 +55,7 @@ export default function ApiKeys() {
         <div>
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">API Keys</h1>
           <p className="text-surface-500">
-            Give each person or app its own key. These keys can use models but cannot change
-            anything. The admin key is in{' '}
+            Give each person or app its own key. The role decides what a key can do. The admin key is in{' '}
             <Link to="/settings" className="text-brand-600 dark:text-brand-400 hover:underline">Server Settings</Link>.
           </p>
         </div>
@@ -91,6 +91,7 @@ export default function ApiKeys() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="font-semibold text-surface-900 dark:text-white truncate">{key.name}</h2>
+                {key.role !== 'user' && <Badge variant={key.role === 'admin' ? 'warning' : 'info'}>{roleTitle(key.role)}</Badge>}
                 {!key.enabled && <Badge variant="warning">Off</Badge>}
               </div>
               <p className="text-sm text-surface-500">
@@ -100,11 +101,11 @@ export default function ApiKeys() {
                   ? `last used ${new Date(key.last_used_at * 1000).toLocaleString()}`
                   : 'not used yet'}
               </p>
-              <p className="text-sm text-surface-500 mt-1 break-words">
+              {usesModels(key.role) && <p className="text-sm text-surface-500 mt-1 break-words">
                 {key.allowed_models.length ? `Models: ${key.allowed_models.join(', ')}` : 'All models'}
                 {key.requests_per_minute > 0 && ` · ${key.requests_per_minute.toLocaleString()} requests per minute`}
                 {key.allow_cloud && ' · may use cloud providers'}
-              </p>
+              </p>}
             </div>
             <div className="flex items-center gap-2">
               <span title={key.enabled ? 'Turn off' : 'Turn on'}>
@@ -123,13 +124,13 @@ export default function ApiKeys() {
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mt-4">
-            <Meter label="Tokens today" used={key.today.total_tokens} limit={key.tokens_per_day} />
-            <Meter label="Tokens this month" used={key.this_month.total_tokens} limit={key.tokens_per_month} />
-            {key.allow_cloud && (
+          {key.role !== 'viewer' && <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mt-4">
+            <Meter label="Tokens today" used={key.today.total_tokens} limit={key.role === 'admin' ? 0 : key.tokens_per_day} />
+            <Meter label="Tokens this month" used={key.this_month.total_tokens} limit={key.role === 'admin' ? 0 : key.tokens_per_month} />
+            {key.allow_cloud && key.role !== 'admin' && (
               <Meter label="Cloud cost this month" used={key.this_month.cost} limit={key.cost_per_month} money />
             )}
-          </div>
+          </div>}
         </Card>
       ))}
 
@@ -172,6 +173,9 @@ export default function ApiKeys() {
     </div>
   );
 }
+
+/** Whether the models, limits and cloud permission of a key mean anything */
+const usesModels = (role: Role) => role === 'user' || role === 'operator';
 
 function Meter({ label, used, limit, money }: { label: string; used: number; limit: number; money?: boolean }) {
   const show = money ? dollars : compactNumber;
@@ -233,6 +237,8 @@ function KeyForm({ apiKey, onClose, onSaved }: {
   onSaved: (secret: string | null, name: string) => void;
 }) {
   const [name, setName] = useState(apiKey?.name ?? '');
+  const [role, setRole] = useState<Role>(apiKey?.role ?? 'user');
+  const limited = usesModels(role);
   const [onlySome, setOnlySome] = useState((apiKey?.allowed_models.length ?? 0) > 0);
   const [allowed, setAllowed] = useState<string[]>(apiKey?.allowed_models ?? []);
   const [otherModel, setOtherModel] = useState('');
@@ -259,12 +265,13 @@ function KeyForm({ apiKey, onClose, onSaved }: {
     mutationFn: async () => {
       const settings: ApiKeySettings = {
         name: name.trim(),
-        allowed_models: onlySome ? allowed : [],
-        requests_per_minute: Number(limits.requests_per_minute),
-        tokens_per_day: Number(limits.tokens_per_day),
-        tokens_per_month: Number(limits.tokens_per_month),
-        allow_cloud: allowCloud,
-        cost_per_month: allowCloud ? Number(budget) : 0,
+        role,
+        allowed_models: limited && onlySome ? allowed : [],
+        requests_per_minute: limited ? Number(limits.requests_per_minute) : 0,
+        tokens_per_day: limited ? Number(limits.tokens_per_day) : 0,
+        tokens_per_month: limited ? Number(limits.tokens_per_month) : 0,
+        allow_cloud: limited && allowCloud,
+        cost_per_month: limited && allowCloud ? Number(budget) : 0,
       };
       if (!apiKey) return (await createApiKey(settings)).api_key;
       await updateApiKey(apiKey.id, settings);
@@ -278,8 +285,9 @@ function KeyForm({ apiKey, onClose, onSaved }: {
     if (model && !allowed.includes(model)) setAllowed([...allowed, model]);
     setOtherModel('');
   };
-  const invalid = !name.trim() || (allowCloud && budgetError !== undefined) || (onlySome && allowed.length === 0) ||
-    LIMITS.some(({ field, maximum }) => limitError(limits[field], maximum));
+  const invalid = !name.trim() || (limited && (
+    (allowCloud && budgetError !== undefined) || (onlySome && allowed.length === 0) ||
+    LIMITS.some(({ field, maximum }) => limitError(limits[field], maximum))));
 
   return (
     <Modal
@@ -309,6 +317,20 @@ function KeyForm({ apiKey, onClose, onSaved }: {
           autoFocus
         />
 
+        <fieldset className="space-y-2">
+          <legend className="label">Role</legend>
+          {ROLES.map(({ value, title, text }) => (
+            <label key={value} className="flex items-start gap-2 text-sm text-surface-700 dark:text-surface-300">
+              <input type="radio" name="role" className="mt-1" checked={role === value} onChange={() => setRole(value)} />
+              <span>
+                <span className="font-medium text-surface-900 dark:text-surface-100">{title}</span>
+                <span className="block text-surface-500">{text}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+
+        {limited && <>
         <fieldset className="space-y-2">
           <legend className="label">Models</legend>
           {[false, true].map((some) => (
@@ -381,6 +403,7 @@ function KeyForm({ apiKey, onClose, onSaved }: {
             is still finished.
           </p>
         </fieldset>
+        </>}
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
       </form>
     </Modal>

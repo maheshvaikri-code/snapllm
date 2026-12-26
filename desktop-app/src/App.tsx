@@ -25,6 +25,7 @@ import BatchProcessing from './pages/BatchProcessing';
 import Metrics from './pages/Metrics';
 import ApiKeys from './pages/ApiKeys';
 import Usage from './pages/Usage';
+import Audit from './pages/Audit';
 import SettingsPage from './pages/Settings';
 import AboutPage from './pages/About';
 import Help from './pages/Help';
@@ -72,6 +73,7 @@ function App() {
               {/* Access */}
               <Route path="/keys" element={<ApiKeys />} />
               <Route path="/usage" element={<Usage />} />
+              <Route path="/audit" element={<Audit />} />
 
               {/* Settings & Help */}
               <Route path="/settings" element={<SettingsPage />} />

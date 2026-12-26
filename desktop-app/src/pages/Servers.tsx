@@ -11,6 +11,7 @@ import {
   checkServer, deleteServer, getConfig, handleApiError, listServers, saveServer,
   type RemoteServer, type RemoteServerSettings,
 } from '../lib/api';
+import { useMe } from '../lib/roles';
 import CloudModels, { readModels, toRows, type ModelRow } from '../components/CloudModels';
 import { dollars } from '../lib/usage';
 import {
@@ -67,7 +68,9 @@ export default function Servers() {
     onSettled: reload,
   });
 
-  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig });
+  const role = useMe()?.role;
+  const isAdmin = role === undefined || role === 'admin';
+  const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig, enabled: isAdmin });
   const cloudOff = config !== undefined && !config.cloud_providers;
 
   const servers = data?.servers;
@@ -82,7 +85,7 @@ export default function Servers() {
             next to your own in Chat, Routes and API keys.
           </p>
         </div>
-        <Button onClick={() => setEditing({ server: null, name: '', url: '', cloud: false })} disabled={!servers}>
+        <Button onClick={() => setEditing({ server: null, name: '', url: '', cloud: false })} disabled={!servers || !isAdmin}>
           <Plus className="w-4 h-4" />
           Connect server
         </Button>
@@ -124,24 +127,24 @@ export default function Servers() {
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-2 flex-shrink-0">
+            {role !== 'viewer' && <div className="flex items-center gap-2 flex-shrink-0">
               <IconButton
                 icon={<RefreshCw className="w-4 h-4" />}
                 label={`Check ${server.name}`}
                 disabled={!server.enabled || check.isPending}
                 onClick={() => check.mutate(server.name)}
               />
-              <IconButton
+              {isAdmin && <IconButton
                 icon={<Pencil className="w-4 h-4" />}
                 label={`Edit ${server.name}`}
                 onClick={() => setEditing({ server, name: server.name, url: server.url, cloud: server.cloud ?? false })}
-              />
-              <IconButton
+              />}
+              {isAdmin && <IconButton
                 icon={<Trash2 className="w-4 h-4" />}
                 label={`Delete ${server.name}`}
                 onClick={() => { remove.reset(); setDeleting(server); }}
-              />
-            </div>
+              />}
+            </div>}
           </div>
           {server.state === 'offline' && server.error && (
             <Alert variant="warning" className="mt-4">{server.error}</Alert>
@@ -172,7 +175,7 @@ export default function Servers() {
         </Card>
       ))}
 
-      {servers && (
+      {servers && isAdmin && (
         <section aria-label="Programs" className="space-y-3">
           <h2 className="text-sm font-medium text-surface-500">Programs you can connect</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">

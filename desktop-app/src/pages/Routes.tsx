@@ -11,6 +11,7 @@ import {
   deleteRoute, handleApiError, listModels, listRoutes, listServers, saveRoute,
   type ModelRoute, type ModelRouteSettings, type RemoteServer, type RouteMode,
 } from '../lib/api';
+import { useMe } from '../lib/roles';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner,
 } from '../components/ui';
@@ -50,6 +51,7 @@ const sharedModels = (servers: RemoteServer[]) => {
 
 export default function Routes() {
   const queryClient = useQueryClient();
+  const canChange = useMe()?.role !== 'viewer';
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<ModelRoute | null>(null);
 
@@ -82,7 +84,7 @@ export default function Routes() {
             route answers.
           </p>
         </div>
-        <Button onClick={() => setEditing({ route: null, name: '' })} disabled={!routes}>
+        <Button onClick={() => setEditing({ route: null, name: '' })} disabled={!routes || !canChange}>
           <Plus className="w-4 h-4" />
           New route
         </Button>
@@ -113,7 +115,7 @@ export default function Routes() {
                 {MODE_SUMMARY[route.mode]}
               </p>
             </div>
-            <div className="flex items-center gap-2 flex-shrink-0">
+            {canChange && <div className="flex items-center gap-2 flex-shrink-0">
               <IconButton
                 icon={<Pencil className="w-4 h-4" />}
                 label={`Edit ${route.name}`}
@@ -124,7 +126,7 @@ export default function Routes() {
                 label={`Delete ${route.name}`}
                 onClick={() => { remove.reset(); setDeleting(route); }}
               />
-            </div>
+            </div>}
           </div>
           <ol className="mt-4 space-y-2">
             {route.models.map((model, index) => (
@@ -138,7 +140,7 @@ export default function Routes() {
         </Card>
       ))}
 
-      {routes && examples.length + shared.length > 0 && (
+      {routes && canChange && examples.length + shared.length > 0 && (
         <section aria-label="Examples" className="space-y-3">
           <h2 className="text-sm font-medium text-surface-500">Examples to start from</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

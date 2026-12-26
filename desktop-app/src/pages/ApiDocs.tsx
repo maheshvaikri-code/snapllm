@@ -221,7 +221,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/keys',
-      description: 'Create a named API key (admin key needed). The key is shown only in this reply. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars.',
+      description: 'Create a named API key (admin key needed). The key is shown only in this reply. The role is user, viewer, operator or admin. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars.',
       requestBody: JSON.stringify({
         name: 'Website chatbot',
         allowed_models: ['my-model'],
@@ -300,8 +300,16 @@ data: [DONE]`,
     },
     {
       method: 'GET',
+      path: '/api/v1/metrics',
+      description: 'Counters in the text format of Prometheus: requests, tokens, response times, waiting requests, connected servers and costs (role viewer or higher).',
+      responseBody: 'snapllm_model_output_tokens_total{model="my-model"} 5120\nsnapllm_inferences_waiting 0',
+      curlExample: `curl ${serverUrl}/api/v1/metrics \\
+  -H "Authorization: Bearer $VIEWER_KEY"`,
+    },
+    {
+      method: 'GET',
       path: '/api/v1/audit',
-      description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the admin key.',
+      description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the role viewer or higher.',
       responseBody: JSON.stringify({
         status: 'success',
         entries: [{
