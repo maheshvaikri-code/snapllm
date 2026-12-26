@@ -1,6 +1,7 @@
 // Named API keys, their limits, and the usage that is stored for them.
 #include "snapllm/access_control.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -235,12 +236,73 @@ void check_usage(const fs::path& root) {
 
 }  // namespace
 
+void check_roles(const fs::path& root) {
+    const auto everyone = {Role::User, Role::Viewer, Role::Operator, Role::Admin};
+    for (const Role role : everyone) {
+        expect(parse_role(role_name(role)) == role, "role names");
+        expect(role_allows(role, "GET", "/v1/models") && role_allows(role, "GET", "/api/v1/me"), "for everyone");
+        expect(!role_allows(Role::Rejected, "GET", "/api/v1/me"), "nothing without a role");
+    }
+    expect(!parse_role("rejected") && !parse_role("") && !parse_role("Admin"), "wrong role names");
+
+    const auto only = [&](const std::string& method, const std::string& path, std::vector<Role> allowed) {
+        for (const Role role : everyone) {
+            const bool expected = std::find(allowed.begin(), allowed.end(), role) != allowed.end();
+            expect(role_allows(role, method, path) == expected, method + " " + path + " as " + role_name(role));
+        }
+    };
+    only("POST", "/v1/chat/completions", {Role::User, Role::Operator, Role::Admin});
+    only("GET", "/api/v1/images/a.png", {Role::User, Role::Operator, Role::Admin});
+    for (const char* path : {"/api/v1/audit", "/api/v1/metrics", "/api/v1/server/metrics", "/api/v1/servers", "/api/v1/routes"}) {
+        only("GET", path, {Role::Viewer, Role::Operator, Role::Admin});
+    }
+    for (const char* path : {"/api/v1/models/load", "/api/v1/models/unload", "/api/v1/routes", "/api/v1/servers/box/check"}) {
+        only("POST", path, {Role::Operator, Role::Admin});
+    }
+    only("DELETE", "/api/v1/routes/fast", {Role::Operator, Role::Admin});
+    only("DELETE", "/api/v1/models/m", {Role::Operator, Role::Admin});
+    only("GET", "/api/v1/config", {Role::Operator, Role::Admin});
+    // These could be used to get more rights, to send chats elsewhere, or to lose data
+    for (const char* path : {"/api/v1/keys", "/api/v1/keys/key_1", "/api/v1/config", "/api/v1/auth/key", "/api/v1/servers",
+                             "/api/v1/servers/check", "/api/v1/backup", "/api/v1/backup/restore",
+                             "/api/v1/server/restart", "/api/v1/contexts/ingest", "/api/v1/new"}) {
+        only("POST", path, {Role::Admin});
+    }
+    for (const char* path : {"/api/v1/keys", "/api/v1/contexts", "/api/v1/new", "/api/v1/audit/", "/ws/stream"}) {
+        only("GET", path, {Role::Admin});
+    }
+    for (const char* path : {"/api/v1/keys/key_1", "/api/v1/servers/box", "/api/v1/contexts/c"}) {
+        only("DELETE", path, {Role::Admin});
+    }
+    only("PUT", "/api/v1/routes", {Role::Admin});
+
+    const auto path = root / "roles.json";
+    std::string error;
+    ApiKeyLimits limits;
+    std::string id;
+    {
+        ApiKeyStore store(path);
+        store.create("Ana", limits, error);
+        expect(read(path).find("\"version\": 1") != std::string::npos, "earlier programs can read plain keys");
+        limits.role = Role::Viewer;
+        id = store.create("Vic", limits, error).first.id;
+        expect(read(path).find("\"version\": 2") != std::string::npos, "earlier programs must not read roles");
+    }
+    ApiKeyStore again(path);
+    expect(!again.damaged() && again.get(id)->limits.role == Role::Viewer, "roles are kept");
+    std::string text = read(path);
+    text.replace(text.find("\"viewer\""), 8, "\"owner\"");
+    std::ofstream(path, std::ios::binary) << text;
+    expect(ApiKeyStore(path).damaged(), "unknown roles are not guessed");
+}
+
 int main() {
     const auto root = fs::temp_directory_path() / ("snapllm-access-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     check_keys(root);
     check_usage(root);
+    check_roles(root);
     std::error_code error;
     fs::remove_all(root, error);
     if (failures != 0) {

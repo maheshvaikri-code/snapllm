@@ -1,0 +1,36 @@
+# Example alerts. Adjust the numbers to your use.
+groups:
+  - name: snapllm
+    rules:
+      - alert: SnapLLMDown
+        expr: up{job="snapllm"} == 0
+        for: 2m
+        annotations:
+          summary: SnapLLM on {{ $labels.instance }} does not answer
+      - alert: SnapLLMRequestsWait
+        expr: snapllm_inferences_waiting > 0
+        for: 5m
+        annotations:
+          summary: Requests have been waiting for a model for 5 minutes
+      - alert: SnapLLMSlowFirstToken
+        expr: histogram_quantile(0.95, sum by (model, le) (rate(snapllm_first_token_seconds_bucket[10m]))) > 10
+        for: 10m
+        annotations:
+          summary: 1 in 20 chats with {{ $labels.model }} waits more than 10 s for the first token
+      - alert: SnapLLMErrors
+        expr: increase(snapllm_errors_total[10m]) > 10
+        annotations:
+          summary: More than 10 model requests failed in 10 minutes
+      - alert: SnapLLMServerOffline
+        expr: snapllm_server_up == 0
+        for: 5m
+        annotations:
+          summary: The connected server {{ $labels.server }} does not answer
+      - alert: SnapLLMBudgetNearlyUsed
+        expr: snapllm_provider_month_cost_dollars / snapllm_provider_month_budget_dollars > 0.8
+        annotations:
+          summary: More than 80% of this month's budget for {{ $labels.server }} is used
+      - alert: SnapLLMWrongKeys
+        expr: sum by (instance) (increase(snapllm_http_requests_total{status=~"401|429"}[10m])) > 50
+        annotations:
+          summary: Many requests with wrong API keys, or over a limit

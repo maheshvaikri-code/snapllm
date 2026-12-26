@@ -3,11 +3,13 @@
 // ============================================================================
 
 import React, { useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { clsx } from 'clsx';
 import { Toaster } from 'react-hot-toast';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { useModels, useHealth } from '../../hooks/useApi';
+import { canOpen, useMe } from '../../lib/roles';
+import RoleGate from '../RoleGate';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { CommandPalette } from '../CommandPalette';
@@ -23,6 +25,10 @@ export const Layout: React.FC = () => {
   } = useAppStore();
   const { setModels, setActiveModel } = useModelStore();
   const { setIsConnected } = useMetricsStore();
+  const me = useMe();
+  const { pathname } = useLocation();
+  // Settings can be opened by everyone, but only admins can read them
+  const allowed = canOpen(me?.role, pathname) && (pathname !== '/settings' || !me || me.role === 'admin');
 
   // Fetch models from API
   const { data: modelsResponse } = useModels();
@@ -141,7 +147,7 @@ export const Layout: React.FC = () => {
 
         {/* Page Content */}
         <main className="page">
-          <Outlet />
+          {allowed ? <Outlet /> : pathname === '/' ? <Navigate to="/chat" replace /> : me && <RoleGate me={me} />}
         </main>
       </div>
 

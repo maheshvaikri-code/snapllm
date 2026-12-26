@@ -2,7 +2,7 @@
   <img src="logo_files/FULL_TRIMMED_transparent.png" alt="SnapLLM Logo" width="400"/>
 </p>
 
-<h1 align="center">Local Multi-Model LLM Inference with Desktop UI, CLI & API</h1>
+<h1 align="center">One Secure Server for Local, Connected and Cloud Models</h1>
 
 <p align="center">
   <strong>Preprint Paper Link (https://doi.org/10.32388/7MLDM5)</strong></br>
@@ -15,6 +15,8 @@
 
 <p align="center">
   <a href="#features">Features</a> |
+  <a href="#how-it-works">How It Works</a> |
+  <a href="#performance">Performance</a> |
   <a href="#installation">Installation</a> |
   <a href="#quick-start">Quick Start</a> |
   <a href="#api-reference">API Reference</a> |
@@ -46,61 +48,215 @@
 
 ## What is SnapLLM?
 
-SnapLLM is a local inference engine built on llama.cpp and
-stable-diffusion.cpp. It can keep multiple models loaded and select an
-already-resident model without reloading its weights. Actual load, switch, and
-generation latency depends on model size, hardware, memory pressure, and build
-configuration; benchmark your own workload before setting latency targets.
+SnapLLM is one server for all your language models. It runs GGUF models on your own
+computer, connects vLLM, SGLang, Ollama and cloud providers, and offers them all through
+one API that works with OpenAI and Anthropic apps. Each person or app gets its own key,
+with a role, limits and a usage report. Everything can be set up in the web UI.
 
-### The Problem
+```mermaid
+flowchart LR
+    apps["Apps and SDKs<br/>OpenAI, Anthropic, Claude Code"] --> access
+    ui["Web UI"] --> access
+    prom["Prometheus"] --> access
 
-One common single-resident-model workflow:
-```
-Load Model A
-Use Model A
-Unload Model A
-Load Model B
-Use Model B
+    subgraph snap["SnapLLM"]
+        access["Access<br/>keys, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
+        access --> records["Usage, audit log, metrics"]
+        routes --> engine["Local engine<br/>text, vision, images"]
+        routes --> connect["Connected servers"]
+    end
+
+    engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
+    connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
+    connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
 ```
 
-### The SnapLLM Solution
+Chats stay on your computer unless you connect another server. Cloud providers are off
+until an admin allows them.
 
-```
-Load Model A
-Load Model B
-Select A or B without an avoidable reload while both remain resident
-```
+> **Which version has what?** This page describes the `main` branch. Features marked
+> **(new)** are not in the 1.18.0 downloads and images yet. To use them, build from
+> source or with Docker Compose, as described under [Installation](#installation).
 
 ---
 
 ## Features
 
-### Core Capabilities
+### Running models
 
-| Feature | Description |
-|---------|-------------|
-| **Resident Model Selection** | Select between loaded models without reloading their weights |
-| **Reload After Eviction** | Memory mapping can benefit from the operating-system page cache |
-| **Multi-Model Management** | Load and manage multiple models simultaneously |
-| **GPU/CPU Hybrid** | Automatic layer distribution based on available VRAM |
-| **OpenAI-Compatible API** | Drop-in replacement for OpenAI API |
-| **Multi-Modal Support** | LLM, Vision (VLM), and Stable Diffusion models |
-| **KV Cache Persistence** | Persist context state and use indexed cache lookup; generation work still depends on query and context size |
-| **Web UI** | React dashboard served by Vite at `localhost:9780`; the API listens on `localhost:6930` |
-| **Desktop Application** | Beautiful React-based UI for model management |
+| Feature | What it does |
+|---------|--------------|
+| **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
+| **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
+| **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model (new) |
+| **Uses your hardware** | NVIDIA GPUs with CUDA, Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
+| **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
+| **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
 
-### Supported Model Types
+### Working with apps
 
-- **Text LLMs**: Llama 1/2/3, Mistral, Mixtral, Qwen, Gemma, Phi, DeepSeek, and all GGUF models
-- **Vision Models**: Gemma 3 Vision, Qwen-VL, LLaVA (with mmproj files)
-- **Diffusion Models**: Stable Diffusion 1.5, SDXL, SD3, FLUX (via stable-diffusion.cpp)
+| Feature | What it does |
+|---------|--------------|
+| **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
+| **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
+| **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
+| **Sharing load** (new) | A route spreads chats over several servers and keeps each conversation where it is in memory |
+| **Other servers** (new) | Models of vLLM, SGLang, Ollama or another SnapLLM as `server/model` |
+| **Cloud providers** (new) | Paid models with prices, monthly budgets, and a permission for each key |
 
-### Performance
+### Security and operation
 
-SnapLLM reports operation timing at runtime where available. Published
-end-to-end latency guarantees require a reproducible benchmark that records the
-model, quantization, prompt, build flags, hardware, cache state, and sampling
-configuration. No such guarantee is made by this README.
+| Feature | What it does |
+|---------|--------------|
+| **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
+| **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
+| **Audit log** (new) | Who changed what, and attempts with wrong keys |
+| **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
+| **Encryption** (new) | Keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Careful defaults** | Listens only on your own computer. An API key is required in a network |
+
+### Supported Models
+
+- **Text:** Llama, Mistral, Mixtral, Qwen, Gemma, Phi, DeepSeek and other GGUF models that
+  the bundled llama.cpp can load
+- **Vision:** Gemma 3, Qwen-VL and LLaVA, each with its mmproj file
+- **Images:** Stable Diffusion 1.5, SDXL, SD3 and FLUX, through stable-diffusion.cpp
+
+### Good to Know
+
+- `https://` connections to other servers work in the Docker images. Other builds need
+  OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
+- SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
+  connect them as a server.
+- Connected servers answer chats only. Images, batches and saved documents use local models.
+- Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
+  vLLM, SGLang, Ollama or a paid cloud account.
+- Costs are calculated from the prices you enter. The provider's bill decides.
+
+---
+
+## How It Works
+
+### A chat through a route
+
+The app only knows the name `fast`. If the first server fails before it has written
+anything, the next model answers, and the app does not notice.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant A as gpu-box (vLLM)
+    participant B as Local model
+
+    App->>Snap: Chat with model "fast"
+    Snap->>Snap: Check key, role and limits
+    Snap->>Snap: Order the models of the route
+    Snap->>A: Chat
+    A--xSnap: Not reachable
+    Snap->>B: Chat
+    B-->>Snap: Tokens
+    Snap-->>App: Streamed reply
+    Snap->>Snap: Count usage for the key
+```
+
+In a route with the mode `share`, the server that already has the conversation in memory
+comes first, unless it is full. Otherwise it is the least busy one. A server that fails
+three times in a row is used last for a while.
+
+### Several chats with one model
+
+```mermaid
+sequenceDiagram
+    participant A as Anna's app
+    participant B as Ben's app
+    participant Snap as SnapLLM
+    participant GPU as Model on the GPU
+
+    A->>Snap: Chat 1
+    Snap->>GPU: Read prompt 1
+    B->>Snap: Chat 2
+    loop Each step
+        Snap->>GPU: Next token of chat 1 and part of prompt 2
+        GPU-->>Snap: Token
+        Snap-->>A: Token
+    end
+    loop Each step, both together
+        Snap->>GPU: Next token of chats 1 and 2
+        GPU-->>Snap: Two tokens
+        Snap-->>A: Token
+        Snap-->>B: Token
+    end
+    Note over Snap,GPU: Both conversations stay in memory for follow-ups
+```
+
+A conversation is reused only by the API key that started it.
+
+### A chat with a cloud provider
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Cloud as Cloud provider
+
+    App->>Snap: Chat with "openrouter/some-model"
+    alt Cloud is off, or the key has no permission
+        Snap-->>App: Refused, nothing is sent
+    else Highest likely cost is over a budget
+        Snap-->>App: 429, or the next model of the route answers
+    else Allowed
+        Snap->>Snap: Set the highest likely cost aside
+        Snap->>Cloud: Messages, without names of keys or computers
+        Cloud-->>Snap: Reply and token counts
+        Snap-->>App: Reply
+        Snap->>Snap: Record the calculated cost
+    end
+```
+
+The header `X-SnapLLM-Local-Only: 1` keeps a single request away from cloud providers.
+
+### Who may do what
+
+| Role | Use models | See usage, metrics and audit log | Load models, change routes | Settings, keys, servers, backups |
+|------|:---:|:---:|:---:|:---:|
+| **User** | Yes | Own usage | No | No |
+| **Viewer** | No | Yes | No | No |
+| **Operator** | Yes | Yes | Yes | No |
+| **Admin** | Yes | Yes | Yes | Yes |
+
+Requests that SnapLLM does not know are for admins only. More in the
+[Developer Guide](DEVELOPER_GUIDE.md#roles) and the [security policy](SECURITY.md).
+
+---
+
+## Performance
+
+Measured on 26 December 2026 on an Apple M6 with 16 GB of memory, with the `main` branch,
+Metal, and default settings. Values are medians of 3 runs, or of 9 for the small model.
+
+| | Qwen3-8B (Q4_K_M) | SmolVLM-500M (Q8_0) |
+|---|---:|---:|
+| First word, short prompt | 132 ms | 6 ms |
+| First word, new prompt of about 2,060 tokens | 2,687 ms | 199 ms |
+| First word, next message in that conversation | 171 ms | 20 ms |
+| Writing, 1 chat | 24 tokens/s | 236 tokens/s |
+| Writing, 2 chats at once, in total | 48 tokens/s | not measured |
+| Writing, 4 chats at once, in total | 80 tokens/s | not measured |
+| Loading the model | 11 to 16 s | 0.9 s |
+
+- **Changing models:** with both models loaded, selecting the other one took 0.3 ms, and
+  Qwen3-8B wrote its first word after 142 ms, close to the 132 ms without a change.
+- **Connected servers:** a chat passed on to a second SnapLLM on the same computer started
+  0.3 ms later than a direct one. Your network adds its own delay.
+- **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
+
+Your results depend on the model, hardware and settings. Measure a running server with
+loaded models:
+
+```bash
+SNAPLLM_API_KEY=... python3 scripts/benchmark.py --model qwen3-8b
+```
 
 ---
 
@@ -110,9 +266,10 @@ configuration. No such guarantee is made by this README.
 
 - **Windows**: Visual Studio 2022 with C++ workload
 - **Linux**: GCC 11+ or Clang 14+
-- **CUDA**: 12.x (for GPU acceleration)
+- **macOS**: Xcode command line tools, on Apple Silicon
+- **CUDA**: 12.x (for NVIDIA GPUs)
 - **CMake**: 3.18+
-- **Node.js**: 18+ (for desktop app)
+- **Node.js**: 20.19+ (for the web UI)
 
 ### Build from Source
 
@@ -137,13 +294,31 @@ build_cpu.bat
 
 ```bash
 chmod +x build.sh
-./build.sh gpu
+./build.sh gpu    # or: ./build.sh cpu
+```
+
+#### macOS (Apple Silicon, uses the GPU)
+
+```bash
+cmake -S . -B build_cpu -DSNAPLLM_CUDA=OFF -DSNAPLLM_AVX2=OFF -DSNAPLLM_OPENMP=OFF
+cmake --build build_cpu -j 6
+```
+
+#### Web UI
+
+The downloads and Docker images include the web UI. If you build from source, build it
+too, and name its folder when you start the server:
+
+```bash
+npm --prefix desktop-app ci
+npm --prefix desktop-app run build
+build_gpu/bin/snapllm --server --ui-dir desktop-app/dist
 ```
 
 ### Verify Installation
 
 ```bash
-# Check the build
+# Check the build (build_cpu instead of build_gpu for CPU and macOS builds)
 build_gpu/bin/snapllm --help
 
 # Start the server
@@ -277,16 +452,9 @@ curl -X POST http://localhost:6930/api/v1/models/load \
   }'
 ```
 
-### 3. Select a Loaded Model
+### 3. Chat
 
-```bash
-# Select gemma without reloading it if it is still resident
-curl -X POST http://localhost:6930/api/v1/models/switch \
-  -H "Content-Type: application/json" \
-  -d '{"model_id": "gemma"}'
-```
-
-### 4. Chat with the Active Model
+Name the model in each request:
 
 ```bash
 # OpenAI-compatible chat endpoint
@@ -301,20 +469,10 @@ curl -X POST http://localhost:6930/v1/chat/completions \
   }'
 ```
 
-### 5. Use the Web UI
+### 4. Use the Web UI
 
-`Start_Server.bat` starts the API and, when the desktop binary is unavailable, starts the Vite web UI at
-`http://localhost:9780`. The API health endpoint remains available at
-`http://localhost:6930/health`.
-
-To run the standalone desktop app (development mode):
-
-```bash
-cd desktop-app
-npm install
-npm run dev
-# Open http://localhost:9780
-```
+Open `http://localhost:6930` in a browser. The web UI covers everything in this section.
+`http://localhost:6930/health` tells whether the server runs.
 
 ---
 
@@ -360,7 +518,7 @@ The key above is the admin key. Give people and apps their own keys on the
 | POST | `/api/v1/models/load` | Load a model |
 | POST | `/api/v1/models/switch` | Select an already-loaded model |
 | POST | `/api/v1/models/unload` | Unload a model |
-| DELETE | `/api/v1/models/{id}` | Delete a model |
+| DELETE | `/api/v1/models/{id}` | Unload a model; its file stays |
 | POST | `/api/v1/models/scan` | Scan folder for models |
 
 #### Routes
@@ -398,12 +556,20 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/keys` | List or create named API keys |
 | POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
 | GET | `/api/v1/usage` | Requests and tokens per day, key and model (JSON or CSV) |
+| GET | `/api/v1/me` | Name and role of the key that is used |
+| GET | `/api/v1/audit` | Who changed what, and wrong API keys |
+| GET | `/api/v1/metrics` | Counters for Prometheus |
+| POST | `/api/v1/backup`, `/api/v1/backup/check`, `/api/v1/backup/restore` | Make, check or restore an encrypted [backup](DEVELOPER_GUIDE.md#backup-and-restore) |
+
+A key has a role: user, viewer, operator or admin; see
+[Roles](DEVELOPER_GUIDE.md#roles) and [Monitoring](DEVELOPER_GUIDE.md#monitoring).
 
 #### Text Generation
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/v1/chat/completions` | Chat completion (OpenAI) |
+| POST | `/v1/messages` | Chat (Anthropic, Claude Code) |
 | POST | `/api/v1/generate` | Text generation |
 | POST | `/api/v1/generate/batch` | Batch generation |
 
@@ -607,97 +773,69 @@ Response:
 
 ## Architecture
 
-### vPID (Virtual Processing-In-Disk) System
+The overview is at the [top of this page](#what-is-snapllm). This is what happens inside
+the server:
 
-SnapLLM uses a vPID architecture to select already-loaded models without an
-avoidable weight reload:
-
-```
-+--------------------------------------------------------------------+
-|                          SnapLLM Server                             |
-+--------------------------------------------------------------------+
-|  Model A (vPID 1)  |  Model B (vPID 2)  |  Model C (vPID 3)  | ... |
-+---------+----------+---------+----------+---------+----------+-----+
-          |                    |                    |
-          +--------------------+--------------------+
-                               |
-                               v
-+--------------------------------------------------------------------+
-|                    Unified Memory Manager                           |
-|   HOT (GPU VRAM)    |   WARM (CPU RAM)    |    COLD (SSD)           |
-+--------------------------------------------------------------------+
-|               HTTP API Server (OpenAI-compatible)                   |
-+--------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    http["HTTP server<br/>checks address, origin, key, role and limits"]
+    http --> admin["Administration<br/>settings, keys, routes, servers, backup"]
+    http --> choose["Model choice<br/>routes, load, budgets"]
+    choose --> remote["Remote servers<br/>health checks, pauses, retries"]
+    choose --> slots["Inference slots<br/>one kind of work at a time by default"]
+    slots --> chats["Chats of a model<br/>computed together"]
+    slots --> docs["Saved documents<br/>vPID L2"]
+    slots --> media["Images and vision"]
+    chats --> llama["llama.cpp"]
+    docs --> llama
+    media --> llama
+    media --> sd["stable-diffusion.cpp"]
+    admin --> files[("Config folder<br/>keys, routes, servers, usage, audit log")]
+    docs --> work[("Workspace<br/>saved documents")]
 ```
 
-Request flow (simplified):
+### vPID (Virtual Processing-In-Disk)
 
-```
-Client -> HTTP API -> Router -> Model Manager -> Active Model -> Response
-                           |                      ^
-                           v                      |
-                             vPID Cache (L1/L2) 
-```
-
-### vPID Levels
+vPID is how SnapLLM manages models and saved documents:
 
 | Level | Name | Purpose |
 |-------|------|---------|
-| **L1** | Model Cache | Model workspace metadata and engine-managed cache data |
-| **L2** | Context Cache | KV cache persistence with hash-indexed lookup |
+| **L1** | Model cache | Data about each model, and a file per model in the workspace |
+| **L2** | Context cache | Documents that a model has already read, saved for later questions |
 
-### Memory Tiers
-
-| Tier | Storage | Relative access | Capacity constraint |
-|------|---------|-----------------|---------------------|
-| **HOT** | GPU VRAM | Highest | Available VRAM |
-| **WARM** | CPU RAM | Intermediate | Available system RAM |
-| **COLD** | SSD | Lowest | Available storage |
-
-### Per-Model Workspace Structure
+Saved documents are `hot` or `warm` while they are in memory, and `cold` when they are only
+on disk. A question about a cold document loads it first.
 
 ```
 SnapLLM_Workspace/
-|-- index.json                          # Model registry
-|-- medicine-llm/
-|   `-- Q8_0/
-|       `-- workspace.bin               # Engine-managed workspace
-|-- legal-llama/
-|   `-- Q4_K_M/
-|       `-- workspace.bin
-|-- gemma-3-4b/
-|   `-- Q5_K_M/
-|       `-- workspace.bin
-|-- diffusion/
-|   `-- sd15/
-|       `-- workspace.bin
-`-- contexts/                           # vPID L2 KV caches
-    |-- hot/
-    |-- warm/
-    `-- cold/
+|-- index.json                 # Known models
+|-- <model>/<precision>/
+|   `-- workspace.bin          # Managed by SnapLLM
+`-- contexts/                  # Saved documents
+    |-- metadata/
+    `-- hot/  warm/  cold/
 ```
 
+The reasons behind larger decisions are in [docs/adr](docs/adr).
 
 ---
 
-## Desktop Application
+## Web UI and Desktop App
 
-SnapLLM includes a beautiful, modern desktop application built with React and Vite.
+The web UI is at the same address as the API; for source builds, see [Web UI](#web-ui). A key sees only the pages
+that its role can use.
 
-### Features
+| Area | Pages |
+|------|-------|
+| **Overview** | Dashboard |
+| **GenAI Studio** | Chat, Images, Vision |
+| **Model Hub** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
+| **Advanced** | vPID L2 Contexts |
+| **Developer** | API Playground, Batch Processing, Metrics, API Docs |
+| **Access & Usage** (new) | API Keys, Usage, Audit Log |
+| **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 
-- **Dashboard**: System overview and health metrics
-- **Chat**: Interactive chat with loaded models
-- **Images**: Stable Diffusion image generation
-- **Vision**: Multimodal image analysis
-- **Models**: Load, manage, and switch models
-- **A/B Compare**: Side-by-side model comparison
-- **Quick Switch**: select an already-loaded model
-- **Contexts**: vPID L2 KV cache management
-- **Playground**: API testing interface
-- **Metrics**: Performance analytics
-
-### Running the Desktop App
+To work on the UI itself, start it separately. It uses the server on port 6930:
 
 ```bash
 cd desktop-app
@@ -726,83 +864,67 @@ https://github.com/user-attachments/assets/d6d964f9-0883-407d-bb8a-d935501dbb9d
 
 ## Use Cases
 
-### 1. Multi-Domain Assistant
+### 1. One name for several models
 
-Load specialized models for different domains and select them as needed:
+Load models, and put them behind a route. The app keeps working when a model is not
+available:
 
 ```python
 import requests
 
 BASE_URL = "http://localhost:6930"
 
-# Load domain-specific models
-for model in [("medical", "medical.gguf"), ("legal", "legal.gguf"), ("coding", "coding.gguf")]:
+for name in ["qwen3-8b", "gemma3-1b"]:
     requests.post(f"{BASE_URL}/api/v1/models/load", json={
-        "model_id": model[0],
-        "file_path": f"/models/{model[1]}"
-    })
+        "model_id": name, "file_path": f"/models/{name}.gguf"}).raise_for_status()
 
-def ask(domain, question):
-    requests.post(f"{BASE_URL}/api/v1/models/switch", json={"model_id": domain})
-    response = requests.post(f"{BASE_URL}/v1/chat/completions", json={
-        "model": domain,
-        "messages": [{"role": "user", "content": question}]
-    })
-    return response.json()["choices"][0]["message"]["content"]
+requests.post(f"{BASE_URL}/api/v1/routes", json={
+    "name": "best", "models": ["qwen3-8b", "gemma3-1b"]}).raise_for_status()
 
-# Select the loaded domain model
-print(ask("medical", "What are symptoms of flu?"))
-print(ask("legal", "What is intellectual property?"))
-print(ask("coding", "Write a Python fibonacci function"))
+
+def ask(model, question):
+    reply = requests.post(f"{BASE_URL}/v1/chat/completions", json={
+        "model": model, "messages": [{"role": "user", "content": question}]})
+    reply.raise_for_status()
+    return reply.json()["choices"][0]["message"]["content"]
+
+
+print(ask("best", "What is intellectual property?"))
 ```
 
-### 2. A/B Model Comparison
+### 2. Compare models
 
-Compare responses from different models side-by-side:
+With `ask` from above. Changing between loaded models does not reload them:
 
 ```python
-models = ["llama3", "gemma2", "mistral"]
-
-def compare(question):
-    results = {}
-    for model in models:
-        requests.post(f"{BASE_URL}/api/v1/models/switch", json={"model_id": model})
-        response = requests.post(f"{BASE_URL}/v1/chat/completions", json={
-            "model": model,
-            "messages": [{"role": "user", "content": question}]
-        })
-        results[model] = response.json()["choices"][0]["message"]["content"]
-    return results
-
-comparison = compare("Explain machine learning in one paragraph")
-for model, answer in comparison.items():
-    print(f"--- {model} ---\n{answer}\n")
+for model in ["qwen3-8b", "gemma3-1b"]:
+    print(f"--- {model} ---\n{ask(model, 'Explain machine learning in one paragraph')}\n")
 ```
 
-### 3. RAG with Context Caching (vPID L2)
+### 3. Questions about a document
 
-Pre-compute KV cache for large documents:
+The model reads the document once. Later questions start from the saved state:
 
 ```python
-# Ingest a large document (one-time O(n^2) operation)
-response = requests.post(f"{BASE_URL}/api/v1/contexts/ingest", json={
-    "content": open("large_document.txt").read(),
-    "model_id": "llama3",
-    "name": "company-handbook"
-})
-context_id = response.json()["context_id"]
+document = requests.post(f"{BASE_URL}/api/v1/contexts/ingest", json={
+    "content": open("handbook.txt").read(),
+    "model_id": "qwen3-8b",
+    "name": "company-handbook"}).json()
 
-# Query through the indexed context cache
-def query_handbook(question):
-    response = requests.post(f"{BASE_URL}/api/v1/contexts/{context_id}/query", json={
-        "query": question,
-        "max_tokens": 256
-    })
-    return response.json()["response"]
+reply = requests.post(f"{BASE_URL}/api/v1/contexts/{document['context_id']}/query", json={
+    "query": "What is the vacation policy?", "max_tokens": 256})
+print(reply.json()["response"])
+```
 
-# Reuse pre-computed context state; generation still performs model work
-print(query_handbook("What is the vacation policy?"))
-print(query_handbook("How do I submit expenses?"))
+### 4. A key for each app
+
+Create a key on the **API Keys** page, or with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/keys \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Website chatbot", "role": "user", "allowed_models": ["best"], "tokens_per_day": 100000}'
 ```
 
 ---
@@ -877,6 +999,7 @@ Options:
 | `SNAPLLM_CONFIG_PATH` | Server config file path | Platform default |
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
+| `SNAPLLM_ENCRYPTION_KEY_FILE` | File with the key that encrypts the keys of other servers | `encryption_key` in the config folder |
 | `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots for images, contexts and different models; bounded by HTTP workers and defaults to 1 for GPU safety. Chats with one model share a slot | `1` |
 
 ### Changing Settings from the UI
@@ -892,8 +1015,8 @@ releases loaded models and ingested contexts.
 - **Cache precision:** `fp8` (default), `fp16`, or `fp4` for the memory each
   conversation uses. Model weights keep the precision of their GGUF file.
 - **Conversation size:** how many tokens of a chat the model can see (default
-  8192). The latest chat of up to two models stays in memory, so replies start
-  without reading it again.
+  8192). Recent conversations stay in memory while there is room, so follow-ups
+  only read the new message.
 - **Context compaction:** summarizes older messages once a streamed chat is 75%
   full (adjustable). This runs after the reply; a message sent at once waits for
   it. When off, or if a chat fills up anyway, the oldest messages are left out.
@@ -1030,6 +1153,7 @@ SnapLLM is built on the shoulders of giants:
 - [llama.cpp](https://github.com/ggerganov/llama.cpp) - The foundation for LLM inference
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) - Diffusion model support
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib) - HTTP server library
+- [Monocypher](https://monocypher.org) - Encryption
 - NVIDIA CUDA - GPU acceleration
 
 ---

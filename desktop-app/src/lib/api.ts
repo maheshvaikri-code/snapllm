@@ -1244,6 +1244,11 @@ export const isAuthenticationError = (error: unknown): boolean => (
   axios.isAxiosError(error) && error.response?.status === 401
 );
 
+/** The key is right, but its role does not include the request. */
+export const isPermissionError = (error: unknown): boolean => (
+  axios.isAxiosError(error) && error.response?.status === 403
+);
+
 /**
  * Replace the server's API key and use the new one for this session.
  * Without an argument the server generates a random key.
@@ -1628,8 +1633,34 @@ export interface UsageAmount {
 }
 
 /** 0 and an empty list mean "no limit". */
+export type Role = 'user' | 'viewer' | 'operator' | 'admin';
+
+/** Whose key this page uses */
+export interface Me {
+  id: string;
+  name: string;
+  role: Role;
+}
+
+export const getMe = async (): Promise<Me> => (await api.get('/me')).data;
+
+export interface AuditEntry {
+  time: string;
+  action: string;
+  target: string;
+  actor: string;
+  actor_name: string;
+  address: string;
+  request_id: string;
+  status: number;
+}
+
+export const getAudit = async (limit: number): Promise<AuditEntry[]> =>
+  (await api.get('/audit', { params: { limit } })).data.entries;
+
 export interface ApiKeySettings {
   name: string;
+  role: Role;
   allowed_models: string[];
   requests_per_minute: number;
   tokens_per_day: number;

@@ -227,7 +227,7 @@ export const useCacheStats = () => {
 /**
  * Hook to list all contexts
  */
-export const useContextList = (tier?: string, modelId?: string, options?: UseQueryOptions<ContextListResponse, Error>) => {
+export const useContextList = (tier?: string, modelId?: string, options?: Partial<UseQueryOptions<ContextListResponse, Error>>) => {
   return useQuery<ContextListResponse, Error>({
     queryKey: queryKeys.contextList(tier, modelId),
     queryFn: () => listContexts(tier, modelId),

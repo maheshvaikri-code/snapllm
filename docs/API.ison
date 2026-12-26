@@ -72,10 +72,12 @@ path method description
 table.endpoints.access
 path method description
 /api/v1/keys GET "List named API keys (admin key)"
-/api/v1/keys POST "Create a named API key; the reply shows it once (admin key)"
+/api/v1/me GET "Name and role of the API key that is used"
+/api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin (admin key)"
 /api/v1/keys/{id} POST "Change a named API key (admin key)"
 /api/v1/keys/{id} DELETE "Delete a named API key (admin key)"
-/api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000 (admin key)"
+/api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000 (role viewer)"
+/api/v1/metrics GET "Counters in the text format of Prometheus (role viewer)"
 /api/v1/usage GET "Usage per day, key and model; ?days= or ?from=&to=, ?key_id=, ?format=csv"
 
 # ============================================================================

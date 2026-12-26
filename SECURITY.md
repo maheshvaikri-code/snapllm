@@ -35,6 +35,12 @@ SnapLLM is local-first and listens on loopback by default.
   `loopback-port-publish`; this value is not valid for a public host mapping.
 - Authenticate protected routes with `Authorization: Bearer <key>` or
   `X-API-Key: <key>`. The `/` and `/health` endpoints are intentionally public.
+- Named API keys have a role: user, viewer, operator or admin. Give each person and app the
+  lowest one that works. What a role does not include is refused. Only admins can change
+  settings, keys and connected servers. An admin key can do everything the server's own
+  admin key can.
+- `/api/v1/metrics` needs a key too. It contains names of models and servers, but no
+  prompts and no names of API keys.
 - Changes to the server and wrong API keys are recorded in `audit.log` next to the
   config file, readable by the owner only. Read it with `GET /api/v1/audit`.
 - The web UI cannot be embedded in other sites and loads nothing from outside servers.

@@ -32,6 +32,7 @@ set(SNAPLLM_SOURCES
     inference_gate.cpp          # How much runs on the GPU at the same time
     load_balancing.cpp          # Which model of a route answers
     model_routes.cpp            # Names that stand for a list of models
+    metrics.cpp                 # Counters for Prometheus
     remote_address.cpp          # Which addresses may be connected to
     remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
     reply_parser.cpp            # Tool calls and reasoning in replies
@@ -259,6 +260,11 @@ if(BUILD_TESTING)
         inference_gate.cpp
     )
     target_link_libraries(snapllm_inference_gate_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_metrics_test
+        ${CMAKE_SOURCE_DIR}/tests/metrics_test.cpp
+        metrics.cpp
+    )
+    target_include_directories(snapllm_metrics_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_remote_address_test
         ${CMAKE_SOURCE_DIR}/tests/remote_address_test.cpp
         remote_address.cpp
@@ -284,7 +290,7 @@ if(BUILD_TESTING)
         audit_log.cpp
     )
     target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
-    foreach(test audit_log inference_gate load_balancing model_routes remote_address reply_parser tool_messages)
+    foreach(test audit_log inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

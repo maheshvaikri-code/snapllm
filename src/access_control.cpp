@@ -21,6 +21,8 @@ namespace {
 using json = nlohmann::json;
 
 constexpr int kFileVersion = 1;
+/// For keys with other roles than "user". Earlier programs would let viewers use models.
+constexpr int kKeysWithRoles = 2;
 constexpr size_t kMaxNameBytes = 100;
 constexpr size_t kHintLength = 4;
 constexpr auto kWriteDelay = std::chrono::seconds(3);
@@ -71,6 +73,7 @@ json to_json(const ApiKey& key) {
     return {
         {"id", key.id}, {"name", key.name}, {"hint", key.hint}, {"hash", key.hash},
         {"created_at", key.created_at}, {"enabled", key.enabled}, {"deleted", key.deleted},
+        {"role", role_name(key.limits.role)},
         {"allowed_models", key.limits.allowed_models},
         {"requests_per_minute", key.limits.requests_per_minute},
         {"tokens_per_day", key.limits.tokens_per_day},
@@ -89,6 +92,9 @@ ApiKey key_from_json(const json& item) {
     key.created_at = item.at("created_at").get<int64_t>();
     key.enabled = item.at("enabled").get<bool>();
     key.deleted = item.at("deleted").get<bool>();
+    const auto role = parse_role(item.value("role", "user"));
+    if (!role) throw std::runtime_error("unknown role");
+    key.limits.role = *role;
     key.limits.allowed_models = item.at("allowed_models").get<std::vector<std::string>>();
     key.limits.requests_per_minute = item.at("requests_per_minute").get<uint64_t>();
     key.limits.tokens_per_day = item.at("tokens_per_day").get<uint64_t>();
@@ -111,11 +117,65 @@ std::string csv_field(std::string text) {
     return quoted + '"';
 }
 
+constexpr const char* kRoleNames[] = {"rejected", "user", "viewer", "operator", "admin"};
+
+bool starts_with(std::string_view text, std::string_view start) { return text.substr(0, start.size()) == start; }
+
+template <size_t N>
+bool is_one_of(std::string_view path, const std::string_view (&paths)[N]) {
+    return std::find(std::begin(paths), std::end(paths), path) != std::end(paths);
+}
+
 }  // namespace
+
+const char* role_name(Role role) { return kRoleNames[static_cast<size_t>(role)]; }
+
+std::optional<Role> parse_role(std::string_view name) {
+    for (const Role role : {Role::User, Role::Viewer, Role::Operator, Role::Admin}) {
+        if (name == role_name(role)) return role;
+    }
+    return std::nullopt;
+}
+
+bool is_model_endpoint(std::string_view method, std::string_view path) {
+    static constexpr std::string_view kPaths[] = {
+        "/v1/chat/completions", "/v1/messages", "/api/v1/generate", "/api/v1/generate/batch",
+        "/api/v1/vision/generate", "/api/v1/diffusion/generate"};
+    return method == "POST" && is_one_of(path, kPaths);
+}
+
+bool role_allows(Role role, std::string_view method, std::string_view path) {
+    static constexpr std::string_view kEveryone[] = {
+        "/api", "/api/v1/me", "/v1/models", "/api/v1/models", "/api/v1/models/", "/api/v1/usage"};
+    static constexpr std::string_view kViewers[] = {
+        "/api/v1/audit", "/api/v1/config/recommendations", "/api/v1/contexts/stats", "/api/v1/metrics", "/api/v1/models/cache/stats",
+        "/api/v1/routes", "/api/v1/server/metrics", "/api/v1/servers"};
+    static constexpr std::string_view kOperators[] = {
+        "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
+        "/api/v1/routes"};
+    if (role == Role::Admin) return true;
+    if (role == Role::Rejected) return false;
+    const bool uses_models = role != Role::Viewer;
+    if (method == "GET" || method == "HEAD") {
+        return is_one_of(path, kEveryone) || (uses_models && starts_with(path, "/api/v1/images/")) ||
+               (role != Role::User && is_one_of(path, kViewers)) ||
+               (role == Role::Operator && path == "/api/v1/config");  // Has no secrets
+    }
+    if (uses_models && is_model_endpoint(method, path)) return true;
+    if (role != Role::Operator) return false;
+    // Deleting a model only takes it out of memory
+    if (method == "DELETE") return starts_with(path, "/api/v1/routes/") || starts_with(path, "/api/v1/models/");
+    if (method != "POST") return false;
+    static constexpr std::string_view kServer = "/api/v1/servers/";
+    static constexpr std::string_view kCheck = "/check";
+    return is_one_of(path, kOperators) ||
+           (starts_with(path, kServer) && path.size() > kServer.size() + kCheck.size() &&
+            path.substr(path.size() - kCheck.size()) == kCheck);
+}
 
 bool Caller::may_use(const std::string& model) const {
     if (role == Role::Admin) return true;
-    if (role != Role::User) return false;
+    if (role == Role::Rejected) return false;
     const auto& allowed = limits.allowed_models;
     return allowed.empty() || std::find(allowed.begin(), allowed.end(), model) != allowed.end();
 }
@@ -130,7 +190,8 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
     try {
         std::ifstream input(path_, std::ios::binary);
         const json content = json::parse(input);
-        if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+        const int version = content.at("version").get<int>();
+        if (version != kFileVersion && version != kKeysWithRoles) throw std::runtime_error("unknown version");
         for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
     } catch (const std::exception& e) {
         keys_.clear();
@@ -147,7 +208,10 @@ bool ApiKeyStore::save(const std::vector<ApiKey>& keys, std::string& error) {
     }
     json items = json::array();
     for (const auto& key : keys) items.push_back(to_json(key));
-    const json content = {{"version", kFileVersion}, {"keys", std::move(items)}};
+    const bool roles = std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) {
+        return !key.deleted && key.limits.role != Role::User;
+    });
+    const json content = {{"version", roles ? kKeysWithRoles : kFileVersion}, {"keys", std::move(items)}};
     if (!security::write_private_file(path_, content.dump(2) + "\n")) {
         error = "The key file could not be written";
         return false;

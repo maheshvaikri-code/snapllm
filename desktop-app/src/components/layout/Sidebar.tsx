@@ -27,8 +27,10 @@ import {
   KeyRound,
   Coins,
   Network,
+  ScrollText,
   Waypoints,
 } from 'lucide-react';
+import { canOpen, useMe } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { Badge, Tooltip, Avatar } from '../ui';
 
@@ -85,6 +87,7 @@ const navigationGroups = [
     items: [
       { path: '/keys', icon: KeyRound, label: 'API Keys', description: 'Keys and limits for people and apps' },
       { path: '/usage', icon: Coins, label: 'Usage', description: 'Requests and tokens per day' },
+      { path: '/audit', icon: ScrollText, label: 'Audit Log', description: 'Who changed what' },
     ],
   },
 ];
@@ -100,6 +103,10 @@ export const Sidebar: React.FC = () => {
   const { sidebarCollapsed, toggleSidebar } = useAppStore();
   const { models, activeModelId } = useModelStore();
   const { systemMetrics, isConnected } = useMetricsStore();
+  const role = useMe()?.role;
+  const groups = navigationGroups
+    .map((group) => ({ ...group, items: group.items.filter((item) => canOpen(role, item.path)) }))
+    .filter((group) => group.items.length > 0);
 
   const activeModel = models.find((m) => m.id === activeModelId);
   const loadedModelsCount = models.filter((m) => m.status === 'ready').length;
@@ -222,7 +229,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-6 scrollbar-thin">
-        {navigationGroups.map((group) => (
+        {groups.map((group) => (
           <div key={group.id}>
             <AnimatePresence>
               {!sidebarCollapsed && (

@@ -849,6 +849,9 @@ void SnapLLMServer::record_usage(const Caller& caller, const std::string& model_
     auto& metrics = model_metrics_[model_id];
     metrics.requests += amount.requests;
     metrics.tokens_generated += amount.output_tokens;
+    metrics.input_tokens += amount.input_tokens;
+    metrics.cached_tokens += amount.cached_tokens;
+    metrics.cost += amount.cost;
     metrics.total_latency_ms += amount.latency_ms;
 }
 
@@ -863,6 +866,7 @@ void SnapLLMServer::record_chat_metrics(const Caller& caller, const std::string&
     amount.cost = stats.cost;
     record_usage(caller, model_id, amount);
     if (model_id.empty() || stats.generation_ms <= 0.0) return;
+    if (stats.error.empty()) recorder_.chat(model_id, stats.prefill_ms / 1000.0, amount.latency_ms / 1000.0);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     model_metrics_[model_id].last_tokens_per_second =
         static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms;
@@ -1178,6 +1182,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /api/v1/keys                 - Named API keys\n";
     std::cout << "    GET  /api/v1/routes               - Names that stand for models\n";
     std::cout << "    GET  /api/v1/usage                - Token usage per day, key and model\n";
+    std::cout << "    GET  /api/v1/metrics              - Counters for Prometheus\n";
     std::cout << "    POST /api/v1/backup               - Encrypted backup of the settings\n";
     std::cout << "    POST /api/v1/generate             - Text generation\n";
     std::cout << "    POST /api/v1/generate/batch       - Batch generation\n";
@@ -1284,6 +1289,7 @@ void SnapLLMServer::setup_middleware() {
     });
     svr_->set_post_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
         audit_request(req, res);
+        recorder_.request(req.method, req.path, res.status);
     });
 
     // Exception handler
@@ -1299,23 +1305,6 @@ void SnapLLMServer::setup_middleware() {
         }
     });
 }
-
-namespace {
-bool is_model_endpoint(const std::string& method, const std::string& path) {
-    static const std::vector<std::string> paths = {
-        "/v1/chat/completions", "/v1/messages", "/api/v1/generate", "/api/v1/generate/batch",
-        "/api/v1/vision/generate", "/api/v1/diffusion/generate"};
-    return method == "POST" && std::find(paths.begin(), paths.end(), path) != paths.end();
-}
-
-bool is_user_readable(const std::string& method, const std::string& path) {
-    static const std::vector<std::string> paths = {
-        "/api", "/v1/models", "/api/v1/models", "/api/v1/models/", "/api/v1/usage"};
-    return (method == "GET" || method == "HEAD") &&
-           (std::find(paths.begin(), paths.end(), path) != paths.end() ||
-            path.rfind("/api/v1/images/", 0) == 0);
-}
-}  // namespace
 
 Caller SnapLLMServer::identify(const httplib::Request& req) const {
     const std::string authorization = req.get_header_value("Authorization");
@@ -1338,7 +1327,8 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
         if (secret.rfind(ApiKeyStore::kPrefix, 0) != 0) continue;
         looks_named = true;
         if (const auto key = api_keys_->find(secret)) {
-            return {Caller::Role::User, key->id, key->limits};
+            // Whoever may change limits has none
+            return {key->limits.role, key->id, key->limits.role == Role::Admin ? ApiKeyLimits{} : key->limits};
         }
     }
     // Without an admin key only local programs can connect, and many of them
@@ -1392,15 +1382,12 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     current_key_id = caller.key_id;
-    if (caller.role == Caller::Role::Admin) return true;
-
-    // Named keys can use models; everything else needs the admin key.
-    const bool runs_model = is_model_endpoint(req.method, req.path);
-    if (!runs_model && !is_user_readable(req.method, req.path)) {
-        send_error(res, "This needs the admin API key", "permission_error", 403);
+    if (!role_allows(caller.role, req.method, req.path)) {
+        send_error(res, std::string("The role of this API key (") + role_name(caller.role) + ") does not allow this",
+                   "permission_error", 403);
         return false;
     }
-    if (runs_model) {
+    if (caller.role != Role::Admin && is_model_endpoint(req.method, req.path)) {
         if (const auto refusal = usage_->admit(caller.key_id, caller.limits)) {
             res.set_header("Retry-After", std::to_string(refusal->retry_after));
             send_error(res, refusal->message, "rate_limit_error", 429);
@@ -1580,10 +1567,17 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/models/load", "model.load"},
     {"POST", "/api/v1/models/switch", "model.switch"},
     {"POST", "/api/v1/models/unload", "model.unload"},
-    {"DELETE", "/api/v1/models/", "model.delete"},
+    {"DELETE", "/api/v1/models/", "model.unload"},
     {"POST", "/api/v1/contexts/ingest", "context.create"},
     {"DELETE", "/api/v1/contexts/", "context.delete"},
 };
+
+/// Who was given which role must be easy to find.
+std::string audit_role(const json& body) {
+    const auto role = body.is_object() && body.contains("role") && body["role"].is_string()
+        ? parse_role(body["role"].get<std::string>()) : std::nullopt;
+    return role ? std::string(", role ") + role_name(*role) : "";
+}
 
 /// Names what a request is about. Values are left out, except for names.
 std::string audit_target(const httplib::Request& req, const std::string& action) {
@@ -1610,7 +1604,8 @@ std::string audit_target(const httplib::Request& req, const std::string& action)
         return parts;
     }
     for (const char* field : {"name", "model_id", "model", "context_id"}) {
-        if (body.contains(field) && body[field].is_string()) return body[field].get<std::string>();
+        if (!body.contains(field) || !body[field].is_string()) continue;
+        return body[field].get<std::string>() + (action == "key.create" ? audit_role(body) : "");
     }
     return {};
 }
@@ -1627,6 +1622,7 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
+            if (req.method == "POST") target += audit_role(json::parse(req.body, nullptr, false));
         }
         audit_log_->add({{}, known.action, target, current_key_id, req.remote_addr,
                          res.get_header_value("X-Request-Id"), res.status});
@@ -1839,6 +1835,14 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/server/metrics", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_server_metrics(req, res);
+    });
+    svr_->Get("/api/v1/metrics", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_prometheus(req, res);
+    });
+    svr_->Get("/api/v1/me", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_me(req, res);
     });
     svr_->Get("/api/v1/keys", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
