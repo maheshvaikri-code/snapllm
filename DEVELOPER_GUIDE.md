@@ -209,6 +209,34 @@ next to the server's config file. Usage is saved within about three seconds, for
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
 
+### Audit Log
+
+The server records who changed what: settings, API keys, routes, loaded models,
+contexts and restarts, also when the change was refused. Wrong API keys are recorded
+too: the first one from an address in each minute, and when there are too many.
+
+```bash
+curl "http://localhost:6930/api/v1/audit?limit=50" \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY"
+```
+
+```json
+{"status": "success", "entries": [{
+  "time": "2026-01-30T09:12:44Z", "action": "key.create", "target": "Website chatbot",
+  "actor": "admin", "actor_name": "Admin", "address": "127.0.0.1",
+  "request_id": "req_5f0c...", "status": 201}]}
+```
+
+- Newest first; `limit` is 1 to 1000, by default 100. Only the admin key can read it.
+- A `status` of 400 or above means that the change was refused.
+- Behind a proxy, `address` is the address of the proxy.
+- The log is kept in `audit.log` next to the config file, one JSON object per line. At
+  5 MB a new file is started, and the four before it are kept. It contains no keys,
+  prompts or replies.
+
+After 20 wrong keys in a minute, an address gets status 429 for further wrong keys. A
+correct key always works, so nobody can lock out users who share an address.
+
 ---
 
 ## Model Routes
@@ -1120,11 +1148,15 @@ See the [Anthropic Streaming section](#streaming-messages-api) above.
 {
   "error": {
     "type": "invalid_request_error",
-    "message": "Model not found: unknown-model",
-    "code": "model_not_found"
+    "message": "Missing 'messages' array in request body",
+    "code": 400
   }
 }
 ```
+
+`code` is the HTTP status. Every response has an `X-Request-Id` header, which the OpenAI
+SDKs show as `_request_id`. For errors with status 500, look for it in the server's output
+to find the cause.
 
 ### Common Error Codes
 

@@ -35,6 +35,9 @@ SnapLLM is local-first and listens on loopback by default.
   `loopback-port-publish`; this value is not valid for a public host mapping.
 - Authenticate protected routes with `Authorization: Bearer <key>` or
   `X-API-Key: <key>`. The `/` and `/health` endpoints are intentionally public.
+- Changes to the server and wrong API keys are recorded in `audit.log` next to the
+  config file, readable by the owner only. Read it with `GET /api/v1/audit`.
+- The web UI cannot be embedded in other sites and loads nothing from outside servers.
 - Browser access uses exact Origin allowlisting. Configure additional trusted
   origins with `--cors-origin` or `SNAPLLM_CORS_ORIGINS`; do not expose an
   untrusted origin.

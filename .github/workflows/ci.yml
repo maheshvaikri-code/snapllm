@@ -137,6 +137,34 @@ jobs:
         run: |
           chmod +x scripts/ci_smoke_test.sh
           bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - name: HTTP tests with a small model
+        run: bash scripts/ci_http_tests.sh build_cpu/bin/snapllm
+
+  memory-checks:
+    # Stops at the first invalid memory access or undefined behaviour.
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Configure
+        run: >-
+          cmake -S . -B build_checks
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_OPENMP=OFF
+          -DSNAPLLM_ENABLE_DIFFUSION=OFF
+          -DSNAPLLM_SANITIZE=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_checks -j 4
+      - name: C++ regression tests
+        run: ctest --test-dir build_checks --output-on-failure -j 2
+      - name: HTTP tests with a small model
+        run: bash scripts/ci_http_tests.sh build_checks/bin/snapllm
 
   build-macos:
     runs-on: macos-latest
@@ -167,6 +195,8 @@ jobs:
         run: |
           chmod +x scripts/ci_smoke_test.sh
           bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - name: HTTP tests with a small model
+        run: bash scripts/ci_http_tests.sh build_cpu/bin/snapllm
 
   desktop-app:
     # Use the WebKitGTK/libsoup3 stack required by Tauri 2.

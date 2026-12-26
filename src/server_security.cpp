@@ -421,6 +421,22 @@ bool write_private_file(const std::filesystem::path& path, std::string_view cont
     return written;
 }
 
+bool append_private_file(const std::filesystem::path& path, std::string_view contents) {
+    std::error_code error;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), error);
+#ifdef _WIN32
+    std::ofstream output(path, std::ios::binary | std::ios::app);
+    output << contents;
+    output.close();
+    return !output.fail();
+#else
+    const int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (file < 0) return false;
+    const ssize_t count = ::write(file, contents.data(), contents.size());
+    return ::close(file) == 0 && count == static_cast<ssize_t>(contents.size());
+#endif
+}
+
 bool is_valid_network_guard(std::string_view guard) noexcept {
     return guard == "reverse-proxy" || guard == "loopback-port-publish";
 }

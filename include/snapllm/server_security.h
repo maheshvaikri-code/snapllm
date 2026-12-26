@@ -26,6 +26,9 @@ std::string generate_api_key();
  */
 bool write_private_file(const std::filesystem::path& path, std::string_view content);
 
+/** Append to a file that only its owner can read. Creates it and its folder. */
+bool append_private_file(const std::filesystem::path& path, std::string_view content);
+
 /**
  * Atomically replace the API key file, readable by the owner only.
  * Returns false when the key could not be stored completely.

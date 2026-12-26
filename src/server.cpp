@@ -692,7 +692,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     // instead of consuming unbounded memory.
     const size_t maximum_queued_requests = std::min<size_t>(http_workers * 8, 256);
     svr_->new_task_queue = [http_workers, maximum_queued_requests] {
-        return new httplib::ThreadPool(http_workers, maximum_queued_requests);
+        return new httplib::ThreadPool(http_workers, http_workers, maximum_queued_requests);
     };
 
     std::vector<std::string> effective_origins{
@@ -718,7 +718,9 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     constexpr time_t kRequestReadTimeoutSeconds = 2;
     svr_->set_read_timeout(kRequestReadTimeoutSeconds, 0);
     svr_->set_write_timeout(config_.timeout_seconds, 0);
-    svr_->set_idle_interval(5, 0);
+    // On macOS the listener notices only after this time that it was closed, so it
+    // is also how long a restart or shutdown waits.
+    svr_->set_idle_interval(0, 200 * 1000);
 
     // Resolve workspace_root if empty
     if (config_.workspace_root.empty()) {
@@ -745,6 +747,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     api_keys_ = std::make_unique<ApiKeyStore>(access_dir / "keys.json");
     usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
     routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
+    audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
 
     // Initialize context manager (vPID L2)
@@ -1113,14 +1116,40 @@ std::shared_ptr<ModelManager> SnapLLMServer::get_model_manager() {
 // Middleware Setup
 // ============================================================================
 
+namespace {
+/// Who sent the request that this thread works on. Set when access is checked: the
+/// request itself can replace the key that it was sent with.
+thread_local std::string current_key_id;
+}  // namespace
+
 void SnapLLMServer::setup_middleware() {
+    svr_->set_default_headers({
+        // The page may not be shown inside another site, and only loads its own files
+        {"Content-Security-Policy",
+         "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; "
+         "img-src 'self' blob: data: http://localhost:* http://127.0.0.1:*; "
+         "style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; "
+         "worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
+         "base-uri 'self'; form-action 'self'"},
+        {"X-Frame-Options", "DENY"},
+        {"X-Content-Type-Options", "nosniff"},
+        {"Referrer-Policy", "no-referrer"}});
+    svr_->set_pre_routing_handler([](const httplib::Request&, httplib::Response& res) {
+        current_key_id.clear();
+        res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
+    svr_->set_post_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+        audit_request(req, res);
+    });
+
     // Exception handler
-    svr_->set_exception_handler([this](const httplib::Request& req, httplib::Response& res, std::exception_ptr ep) {
+    svr_->set_exception_handler([this](const httplib::Request&, httplib::Response& res, std::exception_ptr ep) {
         try {
             std::rethrow_exception(ep);
         } catch (const std::exception& e) {
-            std::cerr << "[SnapLLM Server] Unhandled request exception: "
-                      << e.what() << std::endl;
+            std::cerr << "[SnapLLM Server] " << res.get_header_value("X-Request-Id")
+                      << ": unhandled exception: " << e.what() << std::endl;
             send_error(res, "Internal server error", "server_error", 500);
         } catch (...) {
             send_error(res, "Unknown server error", "server_error", 500);
@@ -1195,16 +1224,31 @@ bool SnapLLMServer::authorize_request(
             return false;
         }
         res.set_header("Access-Control-Allow-Origin", origin);
+        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After");
         res.set_header("Vary", "Origin");
     }
 
     if (!require_authentication) return true;
     const Caller caller = identify(req);
     if (caller.role == Caller::Role::Rejected) {
+        if (req.has_header("Authorization") || req.has_header("X-API-Key")) {
+            const auto wrong = wrong_keys_.add(req.remote_addr);
+            const bool too_many = wrong.retry_after > 0;
+            if (wrong.report) {
+                audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
+                                 req.remote_addr, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
+            }
+            if (too_many) {
+                res.set_header("Retry-After", std::to_string(wrong.retry_after));
+                send_error(res, "Too many wrong API keys", "rate_limit_error", 429);
+                return false;
+            }
+        }
         res.set_header("WWW-Authenticate", "Bearer");
         send_error(res, "Authentication required", "authentication_error", 401);
         return false;
     }
+    current_key_id = caller.key_id;
     if (caller.role == Caller::Role::Admin) return true;
 
     // Named keys can use models; everything else needs the admin key.
@@ -1346,6 +1390,70 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
 
     return false;
+}
+
+namespace {
+struct AuditedRequest {
+    const char* method;
+    const char* path;          ///< Ends in "/" if the target follows
+    const char* action;
+};
+constexpr AuditedRequest kAuditedRequests[] = {
+    {"POST", "/api/v1/config", "config.update"},
+    {"POST", "/api/v1/auth/key", "admin_key.replace"},
+    {"POST", "/api/v1/server/restart", "server.restart"},
+    {"POST", "/api/v1/keys", "key.create"},
+    {"POST", "/api/v1/keys/", "key.update"},
+    {"DELETE", "/api/v1/keys/", "key.delete"},
+    {"POST", "/api/v1/routes", "route.save"},
+    {"DELETE", "/api/v1/routes/", "route.delete"},
+    {"POST", "/api/v1/models/load", "model.load"},
+    {"POST", "/api/v1/models/switch", "model.switch"},
+    {"POST", "/api/v1/models/unload", "model.unload"},
+    {"DELETE", "/api/v1/models/", "model.delete"},
+    {"POST", "/api/v1/contexts/ingest", "context.create"},
+    {"DELETE", "/api/v1/contexts/", "context.delete"},
+};
+
+/// Names what a request is about. Values are left out, except for names.
+std::string audit_target(const httplib::Request& req, const std::string& action) {
+    const json body = json::parse(req.body, nullptr, false);
+    if (!body.is_object()) return {};
+    if (action == "config.update") {
+        std::string fields;
+        for (const auto& [name, value] : body.items()) {
+            if (!value.is_object()) {
+                fields += (fields.empty() ? "" : ", ") + name;
+                continue;
+            }
+            for (const auto& setting : value.items()) fields += (fields.empty() ? "" : ", ") + setting.key();
+        }
+        return fields;
+    }
+    if (action == "admin_key.replace") return {};
+    for (const char* field : {"name", "model_id", "model", "context_id"}) {
+        if (body.contains(field) && body[field].is_string()) return body[field].get<std::string>();
+    }
+    return {};
+}
+}  // namespace
+
+void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Response& res) {
+    if (current_key_id.empty()) return;  // Refused keys are recorded where they are checked
+    for (const auto& known : kAuditedRequests) {
+        const std::string path = known.path;
+        const bool has_target = path.back() == '/';
+        if (req.method != known.method ||
+            (has_target ? req.path.rfind(path, 0) != 0 : req.path != path)) continue;
+        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, known.action);
+        if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
+            const std::string name = api_keys_->name_of(target);
+            if (name != target) target += " " + name;
+        }
+        audit_log_->add({{}, known.action, target, current_key_id, req.remote_addr,
+                         res.get_header_value("X-Request-Id"), res.status});
+        return;
+    }
 }
 
 void SnapLLMServer::setup_routes() {
@@ -1566,6 +1674,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/routes", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_routes_list(req, res);
+    });
+    svr_->Get("/api/v1/audit", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_audit(req, res);
     });
     svr_->Get("/api/v1/usage", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -4709,22 +4821,14 @@ void SnapLLMServer::send_internal_error(
     httplib::Response& res,
     const char* operation,
     const std::exception& error) {
-    std::cerr << "[SnapLLM Server] " << operation << " failed: "
+    std::cerr << "[SnapLLM Server] " << res.get_header_value("X-Request-Id") << ": " << operation << " failed: "
               << error.what() << std::endl;
     send_error(res, "Internal server error", "server_error", 500);
 }
 
 std::string SnapLLMServer::generate_completion_id() {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-    static std::uniform_int_distribution<> dis(0, 15);
-    static const char* hex = "0123456789abcdef";
-
-    std::string id = "chatcmpl-";
-    for (int i = 0; i < 24; ++i) {
-        id += hex[dis(gen)];
-    }
-    return id;
+    // Also names image files, so it must not be possible to guess
+    return "chatcmpl-" + security::generate_api_key().substr(0, 24);
 }
 
 int64_t SnapLLMServer::get_timestamp() {

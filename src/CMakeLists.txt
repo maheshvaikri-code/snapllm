@@ -26,6 +26,7 @@ set(SNAPLLM_SOURCES
     unified_model_manager.cpp
     server_limits.cpp
     access_control.cpp          # Named API keys, limits and token usage
+    audit_log.cpp               # Changes to the server and refused keys
     model_routes.cpp            # Names that stand for a list of models
     reply_parser.cpp            # Tool calls and reasoning in replies
     tool_messages.cpp           # Tools, tool calls and results in requests
@@ -229,7 +230,12 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_tool_messages_test PRIVATE snapllm_server_security)
-    foreach(test model_routes reply_parser tool_messages)
+    add_executable(snapllm_audit_log_test
+        ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
+        audit_log.cpp
+    )
+    target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
+    foreach(test audit_log model_routes reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
