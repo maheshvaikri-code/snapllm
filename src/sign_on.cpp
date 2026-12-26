@@ -1,0 +1,486 @@
+#include "http_library.h"  // First: it sets up the Windows socket headers
+
+#include "snapllm/sign_on.h"
+
+#include "snapllm/remote_address.h"
+#include "snapllm/server_security.h"
+
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+namespace snapllm::sign_on {
+namespace {
+
+using json = nlohmann::json;
+
+constexpr size_t kMaxReplyBytes = 1024 * 1024;
+constexpr int kSecondsForSignIn = 600;
+constexpr int kMaxAtOnce = 8;               // Each one keeps a worker of the server waiting
+constexpr size_t kMaxSessions = 20000;
+constexpr size_t kMaxSessionsPerPerson = 20;
+constexpr auto kProviderAge = std::chrono::hours(1);
+constexpr const char* kStateContext = "sign-on-state";
+
+int64_t unix_time() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+struct Reply {
+    int status = 0;
+    std::string body;
+    std::string problem;                    ///< Why there was no answer
+};
+
+/// Asks the login provider. Only over https, except on this computer.
+Reply ask(const std::string& address, const httplib::Headers& headers, const std::string& form = {}) {
+    Reply reply;
+    const size_t question = std::min(address.find('?'), address.size());
+    const auto url = parse_server_url(address.substr(0, question), reply.problem);
+    if (!url) {
+        reply.problem = "The provider gave an address that is not valid";
+        return reply;
+    }
+    if (!url->https && !security::is_loopback_host(url->host)) {
+        reply.problem = "The provider must use https://";
+        return reply;
+    }
+#ifndef SNAPLLM_HAS_HTTPS
+    if (url->https) {
+        reply.problem = "This build of SnapLLM cannot use https:// addresses";
+        return reply;
+    }
+#endif
+    const auto ip = resolve_allowed(*url, true, reply.problem);
+    if (!ip) return reply;
+
+    httplib::Client client(url->origin());
+    client.set_direct_hostname_addr_map({{url->host, *ip}});
+    client.set_follow_location(false);
+    client.set_connection_timeout(5);
+    client.set_read_timeout(10);
+    client.set_write_timeout(10);
+
+    httplib::Request request;
+    request.method = form.empty() ? "GET" : "POST";
+    // Unlike parse_server_url, keep the path exactly as it is
+    const size_t path = address.find('/', address.find("://") + 3);
+    request.path = path == std::string::npos ? "/" : address.substr(path);
+    request.headers = headers;
+    request.set_header("Accept", "application/json");
+    request.set_header("User-Agent", "SnapLLM");
+    if (!form.empty()) {
+        request.body = form;
+        request.set_header("Content-Type", "application/x-www-form-urlencoded");
+    }
+    request.response_handler = [&](const httplib::Response& response) {
+        reply.status = response.status;
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        if (reply.body.size() + length > kMaxReplyBytes) return false;
+        reply.body.append(data, length);
+        return true;
+    };
+    const auto result = client.send(request);
+    if (!result) {
+        reply.problem = "No connection to " + url->host + ": " + httplib::to_string(result.error());
+        reply.status = 0;
+    }
+    return reply;
+}
+
+std::string text_of(const json& object, const char* field) {
+    if (!object.is_object()) return {};
+    const auto it = object.find(field);
+    return it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/// The provider's own reason, short and without anything that could confuse a terminal.
+std::string reason_of(const Reply& reply) {
+    if (reply.status == 0) return reply.problem;
+    const json body = json::parse(reply.body, nullptr, false);
+    std::string text = text_of(body, "error") + " " + text_of(body, "error_description");
+    for (char& c : text) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    return "status " + std::to_string(reply.status) + " " + text.substr(0, 300);
+}
+
+/// Whether a browser can be sent there safely.
+bool is_web_address(const std::string& address) {
+    std::string ignored;
+    const auto url = parse_server_url(address.substr(0, address.find('?')), ignored);
+    return url && (url->https || security::is_loopback_host(url->host)) &&
+           std::all_of(address.begin(), address.end(), [](char c) { return c > 0x20 && c < 0x7f && c != '#'; });
+}
+
+}  // namespace
+
+SignOn::SignOn(std::filesystem::path path, encryption::SecretBox& secrets)
+    : path_(std::move(path)), secrets_(secrets) {
+    const std::string bytes = encryption::random_bytes(state_key_.bytes.size());
+    std::copy(bytes.begin(), bytes.end(), state_key_.bytes.begin());
+    std::ifstream input(path_, std::ios::binary);
+    if (!input) {
+        std::error_code problem;
+        damaged_ = std::filesystem::exists(path_, problem);
+    } else {
+        const std::string text{std::istreambuf_iterator<char>(input), {}};
+        input.close();
+        try {
+            content_ = read(text, secrets_);
+        } catch (const std::exception&) {
+            damaged_ = true;
+        }
+    }
+    if (damaged_) {
+        std::cerr << "[SnapLLM Server] " << path_.string()
+                  << " could not be read. Single sign-on is off." << std::endl;
+    }
+}
+
+Settings SignOn::settings() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return content_.settings;
+}
+
+bool SignOn::enabled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return content_.settings.enabled;
+}
+
+bool SignOn::store(const Content& content, std::string& error) {
+    if (damaged_) {
+        error = path_.filename().string() + " is damaged. Repair or remove it, then restart SnapLLM.";
+        return false;
+    }
+    const auto text = write(content, secrets_, error);
+    if (!text) return false;
+    if (security::write_private_file(path_, *text)) return true;
+    error = "The settings could not be saved in " + path_.string();
+    return false;
+}
+
+bool SignOn::save(Settings settings, const std::optional<std::string>& secret, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Settings& old = content_.settings;
+    // The caller may have started from the old settings, with a secret for another client
+    settings.client_secret.clear();
+    settings.unreadable_secret.clear();
+    if (secret) {
+        settings.client_secret = *secret;
+    } else if (old.issuer == settings.issuer && old.client_id == settings.client_id) {
+        settings.client_secret = old.client_secret;
+        settings.unreadable_secret = old.unreadable_secret;
+    }
+    error = check(settings);
+    if (!error.empty()) return false;
+    Content content{std::move(settings), content_.people};
+    if (!store(content, error)) return false;
+    content_ = std::move(content);
+    ++revision_;
+    provider_.reset();
+    sessions_.clear();
+    return true;
+}
+
+std::optional<SignOn::Provider> SignOn::provider(const Settings& settings, bool fresh, std::string& error) {
+    std::optional<Provider> known;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (provider_ && provider_->issuer == settings.issuer) known = provider_;
+    }
+    if (known && !fresh && Clock::now() - known->fetched < kProviderAge) return known;
+
+    std::string address = settings.issuer;
+    while (!address.empty() && address.back() == '/') address.pop_back();
+    const Reply reply = ask(address + "/.well-known/openid-configuration", {});
+    const json found = json::parse(reply.body, nullptr, false);
+    if (reply.status != 200 || !found.is_object()) {
+        if (known && !fresh) return known;      // Its addresses rarely change
+        error = reply.status == 0 ? reply.problem
+            : "There is no login provider at this address (" + reason_of(reply) + ")";
+        return std::nullopt;
+    }
+    Provider result;
+    result.issuer = text_of(found, "issuer");
+    if (result.issuer != settings.issuer) {
+        std::string name = result.issuer.substr(0, 300);
+        std::replace_if(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c >= 0x7f; }, '?');
+        error = "The provider calls itself " + (name.empty() ? "nothing" : name) + ". Enter exactly that address.";
+        return std::nullopt;
+    }
+    result.authorize = text_of(found, "authorization_endpoint");
+    result.token = text_of(found, "token_endpoint");
+    result.userinfo = text_of(found, "userinfo_endpoint");
+    if (!is_web_address(result.authorize) || !is_web_address(result.token) ||
+        (!result.userinfo.empty() && !is_web_address(result.userinfo))) {
+        error = "The provider's description of itself is not complete";
+        return std::nullopt;
+    }
+    // Without the field only the header is sure to work
+    const json methods = found.value("token_endpoint_auth_methods_supported", json::array());
+    result.secret_in_body = methods.is_array() &&
+        std::find(methods.begin(), methods.end(), json("client_secret_basic")) == methods.end() &&
+        std::find(methods.begin(), methods.end(), json("client_secret_post")) != methods.end();
+    result.fetched = Clock::now();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (content_.settings.issuer == result.issuer) provider_ = result;
+    return result;
+}
+
+std::string SignOn::check_provider() {
+    std::string error;
+    const Settings current = settings();
+    if (!current.unreadable_secret.empty()) return "The saved client secret cannot be decrypted. Enter it again.";
+    provider(current, true, error);
+    return error;
+}
+
+std::vector<Person> SignOn::people() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return content_.people;
+}
+
+std::optional<Person> SignOn::person(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& person : content_.people) {
+        if (person.id == id) return person;
+    }
+    return std::nullopt;
+}
+
+bool SignOn::set_blocked(const std::string& id, bool blocked, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Content content = content_;
+    const auto found = std::find_if(content.people.begin(), content.people.end(),
+                                    [&](const Person& person) { return person.id == id; });
+    if (found == content.people.end()) {
+        error = "Nobody with this id has signed in";
+        return false;
+    }
+    found->blocked = blocked;
+    if (blocked) end_sessions(id);  // Also if it cannot be saved
+    if (!store(content, error)) return false;
+    content_ = std::move(content);
+    return true;
+}
+
+SignOn::Start SignOn::start() {
+    Start start;
+    Settings current;
+    uint64_t revision = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current = content_.settings;
+        revision = revision_;
+    }
+    if (!current.enabled) {
+        start.error = "Single sign-on is off";
+        return start;
+    }
+    if (busy_.fetch_add(1) >= kMaxAtOnce) {
+        --busy_;
+        start.error = "Too many people are signing in at this moment";
+        return start;
+    }
+    const auto found = provider(current, false, start.error);
+    --busy_;
+    if (!found) return start;
+
+    const std::string state = to_base64url(encryption::random_bytes(32));
+    const std::string nonce = to_base64url(encryption::random_bytes(32));
+    const std::string verifier = to_base64url(encryption::random_bytes(32));
+    const json saved = {{"state", state}, {"nonce", nonce}, {"verifier", verifier}, {"revision", revision},
+                        {"expires", unix_time() + kSecondsForSignIn}};
+    // The browser keeps it, so that unfinished sign-ins use no memory here
+    start.state = to_base64url(encryption::seal(state_key_, saved.dump(), kStateContext));
+    start.location = found->authorize + (found->authorize.find('?') == std::string::npos ? "?" : "&") +
+        "response_type=code&client_id=" + url_encode(current.client_id) +
+        "&redirect_uri=" + url_encode(current.callback_url()) + "&scope=" + url_encode(current.scopes) +
+        "&state=" + state + "&nonce=" + nonce +
+        "&code_challenge=" + to_base64url(sha256(verifier)) + "&code_challenge_method=S256";
+    return start;
+}
+
+SignOn::Result SignOn::finish(const std::string& code, const std::string& state, const std::string& issuer,
+                              const std::string& saved_state) {
+    Result result;
+    Settings current;
+    uint64_t revision = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current = content_.settings;
+        revision = revision_;
+    }
+    if (!current.enabled) {
+        result.error = "Single sign-on is off";
+        return result;
+    }
+
+    std::string sealed = saved_state;
+    std::replace(sealed.begin(), sealed.end(), '-', '+');
+    std::replace(sealed.begin(), sealed.end(), '_', '/');
+    while (sealed.size() % 4 != 0) sealed += '=';
+    const auto bytes = encryption::from_base64(sealed);
+    const auto plain = bytes ? encryption::open(state_key_, *bytes, kStateContext) : std::nullopt;
+    const json saved = plain ? json::parse(*plain, nullptr, false) : json();
+    if (!saved.is_object() || saved["revision"] != json(revision) || saved["expires"].get<int64_t>() < unix_time() ||
+        !security::constant_time_equal(state, saved["state"].get<std::string>())) {
+        result.outcome = Outcome::Expired;
+        result.error = "The browser came back without a matching sign-in";
+        return result;
+    }
+    if (code.empty() || code.size() > 8192) {
+        result.error = "The provider sent no code";
+        return result;
+    }
+    if (!issuer.empty() && issuer != current.issuer) {
+        result.error = "The answer is from another provider";
+        return result;
+    }
+
+    if (busy_.fetch_add(1) >= kMaxAtOnce) {
+        --busy_;
+        result.error = "Too many people are signing in at this moment";
+        return result;
+    }
+    const struct Release {
+        std::atomic<int>& busy;
+        ~Release() { --busy; }
+    } release{busy_};
+
+    const auto found = provider(current, false, result.error);
+    if (!found) return result;
+    std::string form = "grant_type=authorization_code&code=" + url_encode(code) +
+        "&redirect_uri=" + url_encode(current.callback_url()) +
+        "&code_verifier=" + url_encode(saved["verifier"].get<std::string>());
+    httplib::Headers headers;
+    if (current.client_secret.empty() || found->secret_in_body) {
+        form += "&client_id=" + url_encode(current.client_id);
+        if (!current.client_secret.empty()) form += "&client_secret=" + url_encode(current.client_secret);
+    } else {
+        headers.emplace("Authorization", "Basic " + encryption::to_base64(
+            url_encode(current.client_id) + ":" + url_encode(current.client_secret)));
+    }
+    const Reply tokens = ask(found->token, headers, form);
+    encryption::wipe(form);
+    const json received = json::parse(tokens.body, nullptr, false);
+    if (tokens.status != 200 || !received.is_object()) {
+        result.error = "The provider did not accept the sign-in: " + reason_of(tokens);
+        return result;
+    }
+
+    // Some providers put the email address and groups only here
+    std::string userinfo;
+    const std::string access_token = text_of(received, "access_token");
+    if (!found->userinfo.empty() && !access_token.empty() &&
+        std::all_of(access_token.begin(), access_token.end(), [](char c) { return c > 0x20 && c < 0x7f; })) {
+        const Reply reply = ask(found->userinfo, {{"Authorization", "Bearer " + access_token}});
+        // A signed reply is not JSON. The ID token has to be enough then.
+        if (reply.status == 200 && json::accept(reply.body)) {
+            userinfo = reply.body;
+        } else {
+            std::cerr << "[Sign-on] The provider gave no details about the person: " << reason_of(reply) << std::endl;
+        }
+    }
+    const auto identity = read_identity(text_of(received, "id_token"), userinfo, current,
+                                        saved["nonce"].get<std::string>(), unix_time(), result.error);
+    if (!identity) return result;
+
+    Person person;
+    person.id = person_id(current.issuer, identity->subject);
+    person.name = identity->name;
+    person.email = identity->email;
+    const auto role = role_for(current, *identity);
+    result.person = person;
+    if (!role) {
+        result.outcome = Outcome::NotAllowed;
+        result.error = "They match none of the domains, addresses and groups that may sign in";
+        return result;
+    }
+    person.role = *role;
+    person.last_sign_in = unix_time();
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (revision != revision_) {
+        result.outcome = Outcome::Expired;
+        result.error = "The settings were changed in the meantime";
+        return result;
+    }
+    Content content = content_;
+    const auto known = std::find_if(content.people.begin(), content.people.end(),
+                                    [&](const Person& other) { return other.id == person.id; });
+    if (known != content.people.end()) {
+        person.blocked = known->blocked;
+        if (person.blocked) {
+            result.outcome = Outcome::Blocked;
+            result.error = "They are blocked";
+            return result;
+        }
+        *known = person;
+    } else if (content.people.size() >= kMaxPeople) {
+        result.error = "The list of people is full";
+        return result;
+    } else {
+        content.people.push_back(person);
+    }
+    if (!store(content, result.error)) return result;
+    content_ = std::move(content);
+
+    const auto now = Clock::now();
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        it = it->second.expires <= now ? sessions_.erase(it) : std::next(it);
+    }
+    const auto oldest_of = [&](bool everyone) {
+        auto oldest = sessions_.end();
+        for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+            if (!everyone && it->second.person != person.id) continue;
+            if (oldest == sessions_.end() || it->second.created < oldest->second.created) oldest = it;
+        }
+        return oldest;
+    };
+    const auto own = std::count_if(sessions_.begin(), sessions_.end(),
+                                   [&](const auto& item) { return item.second.person == person.id; });
+    if (static_cast<size_t>(own) >= kMaxSessionsPerPerson) sessions_.erase(oldest_of(false));
+    if (sessions_.size() >= kMaxSessions) sessions_.erase(oldest_of(true));
+
+    result.session = to_base64url(encryption::random_bytes(32));
+    sessions_[sha256(result.session)] = {person.id, person.role, now,
+                                         now + std::chrono::hours(current.session_hours)};
+    result.person = person;
+    result.outcome = Outcome::SignedIn;
+    result.error.clear();
+    return result;
+}
+
+std::optional<Caller> SignOn::find(const std::string& session) const {
+    if (session.empty() || session.size() > 200) return std::nullopt;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = sessions_.find(sha256(session));
+    if (found == sessions_.end() || found->second.expires <= Clock::now()) return std::nullopt;
+    Caller caller;
+    caller.role = found->second.role;
+    caller.key_id = found->second.person;
+    if (caller.role != Role::Admin) caller.limits = content_.settings.limits;  // Admins have none
+    caller.limits.role = caller.role;
+    return caller;
+}
+
+void SignOn::sign_out(const std::string& session) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sessions_.erase(sha256(session));
+}
+
+void SignOn::end_sessions(const std::string& person) {
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        it = it->second.person == person ? sessions_.erase(it) : std::next(it);
+    }
+}
+
+}  // namespace snapllm::sign_on

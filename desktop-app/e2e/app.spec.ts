@@ -21,6 +21,7 @@ const routes = [
   ['/batch', 'Batch Processing'],
   ['/metrics', 'Metrics'],
   ['/keys', 'API Keys'],
+  ['/sign-on', 'Single Sign-On'],
   ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
   ['/about', 'About'],
@@ -76,6 +77,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Batch Processing', '/batch'],
     ['Metrics', '/metrics'],
     ['API Keys', '/keys'],
+    ['Single Sign-On', '/sign-on'],
     ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
     ['Server Settings', '/settings'],
@@ -749,4 +751,79 @@ test('a key gets a role, and limits only if they matter', async ({ page }) => {
   await page.getByRole('button', { name: 'Create key' }).click();
   await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
   expect(sent).toMatchObject({ name: 'Prometheus', role: 'viewer', tokens_per_day: 0, allow_cloud: false, allowed_models: [] });
+});
+
+test('people sign in with their account, and see why it did not work', async ({ page }) => {
+  let signedIn = false;
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/api/v1/auth/methods', (route) => route.fulfill({ json: { single_sign_on: { name: 'Google' } } }));
+  await page.route('**/api/v1/me', (route) => (signedIn
+    ? route.fulfill({ json: { id: 'person_1', name: 'ana@example.com', role: 'user', signed_in: true } })
+    : route.fulfill({ status: 401, json: { error: { message: 'Authentication required' } } })));
+  await page.route('**/api/v1/auth/login', (route) => {
+    signedIn = true;
+    return route.fulfill({ status: 302, headers: { Location: '/chat' } });
+  });
+  await page.route('**/api/v1/auth/logout', (route) => { signedIn = false; return route.fulfill({ json: {} }); });
+
+  await page.goto('/?sign_in=not_allowed');
+  await expect(page.getByText('Your account may not use SnapLLM')).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('link', { name: 'Models' })).toHaveCount(0);
+  await page.getByText('Use an API key instead').click();
+  await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await page.getByRole('button', { name: 'Sign out ana@example.com' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible();
+});
+
+test('single sign-on is set up, and a person is blocked', async ({ page }) => {
+  const settings = {
+    enabled: false, name: '', issuer: '', client_id: '', has_client_secret: false, public_url: '', scopes: 'openid email profile',
+    groups_claim: 'groups', allowed: [] as string[], rules: [], role: 'user', session_hours: 8, allowed_models: [],
+    requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0,
+  };
+  let sent: Record<string, unknown> = {};
+  let blocked = false;
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/api/v1/sign-on', (route) => {
+    if (route.request().method() === 'POST') {
+      sent = route.request().postDataJSON();
+      Object.assign(settings, sent, { has_client_secret: true });
+      return route.fulfill({ json: { problem: 'No connection to accounts.google.com' } });
+    }
+    return route.fulfill({ json: { settings, configured: settings.issuer !== '', https_supported: true, key_required: true } });
+  });
+  await page.route('**/api/v1/people', (route) => route.fulfill({ json: { people: [{
+    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, tokens_this_month: 1200, cost_this_month: 0,
+  }] } }));
+  await page.route('**/api/v1/people/person_1', (route) => { blocked = route.request().postDataJSON().blocked; return route.fulfill({ json: {} }); });
+
+  await page.goto('/sign-on');
+  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await page.getByLabel('Provider', { exact: true }).selectOption('Google');
+  await expect(page.getByLabel('Provider address')).toHaveValue('https://accounts.google.com');
+  await page.getByLabel('Address of SnapLLM').fill('https://ai.example.com');
+  await expect(page.getByText('https://ai.example.com/api/v1/auth/callback')).toBeVisible();
+  await page.getByLabel('Client ID').fill('id');
+  await page.getByLabel('Client secret').fill('secret');
+  await page.getByLabel('Email domains or addresses').fill('example.com\nben@example.org');
+  await page.getByRole('button', { name: 'Add role' }).click();
+  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await page.getByLabel('Group or email address 1').fill('boss@example.com');
+  await page.getByLabel('Role 1', { exact: true }).selectOption('admin');
+  await page.getByLabel('Tokens per day').fill('5000');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('No connection to accounts.google.com')).toBeVisible();
+  expect(sent).toMatchObject({
+    enabled: true, name: 'Google', client_secret: 'secret', allowed: ['example.com', 'ben@example.org'], role: 'user',
+    rules: [{ match: 'boss@example.com', role: 'admin' }], tokens_per_day: 5000, session_hours: 8,
+  });
+  await expect(page.getByLabel('Client secret')).toHaveValue('');
+  await expect(page.getByLabel('Client secret')).toHaveAttribute('placeholder', /Saved/);
+
+  await page.getByRole('button', { name: 'Block ana@example.com' }).click();
+  await expect(page.getByRole('button', { name: 'Unblock ana@example.com' })).toBeVisible();
 });

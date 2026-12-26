@@ -57,6 +57,7 @@ with a role, limits and a usage report. Everything can be set up in the web UI.
 flowchart LR
     apps["Apps and SDKs<br/>OpenAI, Anthropic, Claude Code"] --> access
     ui["Web UI"] --> access
+    login["Company accounts<br/>Google, Entra, Okta, Keycloak"] -. "sign in" .-> ui
     prom["Prometheus"] --> access
 
     subgraph snap["SnapLLM"]
@@ -109,6 +110,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
+| **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
@@ -124,13 +126,15 @@ until an admin allows them.
 
 ### Good to Know
 
-- `https://` connections to other servers work in the Docker images. Other builds need
+- `https://` connections to other servers and login providers work in the Docker images. Other builds need
   OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
 - Connected servers answer chats only. Images, batches and saved documents use local models.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
   vLLM, SGLang, Ollama or a paid cloud account.
+- Single sign-on was tested with an OpenID Connect server on the same computer, not yet by
+  signing in with a Google, Microsoft Entra, Okta or Keycloak account. The desktop app does not support it.
 - Costs are calculated from the prices you enter. The provider's bill decides.
 
 ---
@@ -215,6 +219,32 @@ sequenceDiagram
 ```
 
 The header `X-SnapLLM-Local-Only: 1` keeps a single request away from cloud providers.
+
+### Signing in with a company account
+
+```mermaid
+sequenceDiagram
+    participant Ana as Ana's browser
+    participant Snap as SnapLLM
+    participant Login as Company login
+
+    Ana->>Snap: Sign in
+    Snap-->>Ana: Go to the company login
+    Ana->>Login: Email, password, second factor
+    Login-->>Ana: Back to SnapLLM, with a code
+    Ana->>Snap: Code
+    Snap->>Login: Code and client secret
+    Login-->>Snap: Name, email, groups
+    alt Not allowed, or blocked
+        Snap-->>Ana: Refused
+    else Allowed
+        Snap->>Snap: Choose the role, write to the audit log
+        Snap-->>Ana: Session for 8 hours
+    end
+```
+
+SnapLLM never sees the password. Set it up on the **Single Sign-On** page; the
+[Developer Guide](DEVELOPER_GUIDE.md#single-sign-on) explains it for each provider.
 
 ### Who may do what
 
@@ -557,6 +587,9 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
 | GET | `/api/v1/usage` | Requests and tokens per day, key and model (JSON or CSV) |
 | GET | `/api/v1/me` | Name and role of the key that is used |
+| GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
+| GET | `/api/v1/people` | People who have signed in |
+| POST | `/api/v1/people/{id}` | Block or unblock a person |
 | GET | `/api/v1/audit` | Who changed what, and wrong API keys |
 | GET | `/api/v1/metrics` | Counters for Prometheus |
 | POST | `/api/v1/backup`, `/api/v1/backup/check`, `/api/v1/backup/restore` | Make, check or restore an encrypted [backup](DEVELOPER_GUIDE.md#backup-and-restore) |
@@ -779,7 +812,7 @@ the server:
 ```mermaid
 flowchart TB
     http["HTTP server<br/>checks address, origin, key, role and limits"]
-    http --> admin["Administration<br/>settings, keys, routes, servers, backup"]
+    http --> admin["Administration<br/>settings, keys, sign-on, routes, servers, backup"]
     http --> choose["Model choice<br/>routes, load, budgets"]
     choose --> remote["Remote servers<br/>health checks, pauses, retries"]
     choose --> slots["Inference slots<br/>one kind of work at a time by default"]
@@ -790,7 +823,7 @@ flowchart TB
     docs --> llama
     media --> llama
     media --> sd["stable-diffusion.cpp"]
-    admin --> files[("Config folder<br/>keys, routes, servers, usage, audit log")]
+    admin --> files[("Config folder<br/>keys, sign-on, routes, servers, usage, audit log")]
     docs --> work[("Workspace<br/>saved documents")]
 ```
 

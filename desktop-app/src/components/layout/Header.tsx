@@ -24,8 +24,10 @@ import {
   AlertCircle,
   Info,
   X,
+  LogOut,
 } from 'lucide-react';
-import { getConfig } from '../../lib/api';
+import toast from 'react-hot-toast';
+import { getConfig, handleApiError, signOut } from '../../lib/api';
 import { roleTitle, useMe } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { IconButton, Badge } from '../ui';
@@ -47,6 +49,7 @@ const pageTitles: Record<string, { title: string; description: string }> = {
   '/batch': { title: 'Batch Processing', description: 'Process multiple prompts' },
   '/metrics': { title: 'Metrics', description: 'Performance analytics and monitoring' },
   '/keys': { title: 'API Keys', description: 'Keys and limits for people and apps' },
+  '/sign-on': { title: 'Single Sign-On', description: 'Sign in with company accounts' },
   '/usage': { title: 'Usage', description: 'Requests and tokens' },
   '/audit': { title: 'Audit Log', description: 'Who changed what' },
   '/docs/api': { title: 'API Docs', description: 'Local API endpoint reference' },
@@ -118,9 +121,9 @@ export const Header: React.FC = () => {
               )} />
             </div>
 
-            <div className="flex-1 text-left">
+            <div className="flex-1 min-w-0 text-left">
               <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-surface-900 dark:text-surface-100">
+                <span className="truncate text-sm font-medium text-surface-900 dark:text-surface-100">
                   {activeModel?.name || 'Select Model'}
                 </span>
                 {activeModel && (
@@ -129,7 +132,7 @@ export const Header: React.FC = () => {
                   </Badge>
                 )}
               </div>
-              <span className="text-xs text-surface-500">
+              <span className="block truncate text-xs text-surface-500">
                 {loadedModels.length} models loaded • Press{' '}
                 <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-700 rounded text-2xs">⌘K</kbd>
                 {' '}to switch
@@ -150,9 +153,19 @@ export const Header: React.FC = () => {
       {/* Right Section - Actions */}
       <div className="flex items-center gap-2">
         {me && me.id !== 'admin' && (
-          <div className="hidden lg:flex items-center" title={`Connected as ${me.name}`}>
+          <div className="hidden lg:flex items-center" title={`${me.signed_in ? 'Signed in' : 'Connected'} as ${me.name}`}>
             <Badge>{roleTitle(me.role)}</Badge>
           </div>
+        )}
+        {me?.signed_in && (
+          <>
+            <span className="hidden 2xl:block max-w-48 truncate text-sm text-surface-600 dark:text-surface-300">{me.name}</span>
+            <IconButton
+              icon={<LogOut className="w-5 h-5" />}
+              label={`Sign out ${me.name}`}
+              onClick={() => { signOut().catch((error) => toast.error(handleApiError(error))); }}
+            />
+          </>
         )}
         {/* Whether chats can go to the internet */}
         {config && (

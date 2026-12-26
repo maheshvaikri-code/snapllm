@@ -233,6 +233,64 @@ days. Servers that run at the same time each need their own config folder
 - Earlier versions of SnapLLM cannot read `keys.json` once a key has another role than
   `user`. Named keys then do not work there; the admin key does.
 
+### Single Sign-On
+
+People can sign in to the web UI with their company account instead of an API key. It works
+with providers that support OpenID Connect, such as Google, Microsoft Entra, Okta and
+Keycloak. Apps keep using API keys.
+
+**You need** an admin API key for the server, and an `https://` address under which people
+reach SnapLLM, usually from a reverse proxy. `http://` works only on the same computer. To
+reach the provider, SnapLLM needs `https://` support: the Docker images have it, other builds
+need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
+
+1. Open **Single Sign-On** in the web UI and enter the address of SnapLLM. The page shows the
+   redirect address, which ends in `/api/v1/auth/callback`.
+2. Register SnapLLM at the provider as a web application with this redirect address.
+3. Enter the client ID and client secret that the provider shows.
+4. Choose who may sign in, and save. SnapLLM tells you if it cannot reach the provider.
+
+| Provider | Address of the provider | Good to know |
+|----------|-------------------------|--------------|
+| Google | `https://accounts.google.com` | Has no groups: use email addresses for roles. `*` is refused, because it would let in every Google account. A domain lets in only accounts that the company manages. A single address also works for a private Google account with that address, so remove it when the person leaves |
+| Microsoft Entra | `https://login.microsoftonline.com/TENANT_ID/v2.0` | Does not confirm email addresses, so domains and addresses do not work. Use `*`, which here means everyone in your tenant, or groups. Entra sends groups as object IDs, once you add the groups claim to the token |
+| Okta | `https://YOUR_COMPANY.okta.com` | For groups, add a groups claim to the app, and the scope `groups` if it needs one |
+| Keycloak | `https://YOUR_SERVER/realms/YOUR_REALM` | For groups, add a group mapper to the client. With full paths, a group is called `/admins` |
+
+**Who may sign in, and as what**
+
+- `allowed` lists email domains, addresses, or `*`. These people get the default role, which
+  can be `user`, `viewer` or `operator`.
+- `rules` give a [role](#roles) to a group or an email address, and let these people in as
+  well. If several match, the highest role counts. Only here can people become admins.
+- Only email addresses that the provider has confirmed count.
+- The limits for models, requests, tokens, costs and cloud providers apply to each person
+  separately. [Usage](#named-api-keys-and-usage) and the [audit log](#audit-log) show their
+  email address.
+
+**Leaving and signing out**
+
+- The role is checked at each sign-in. Someone who leaves a group or the company keeps
+  access until the session ends, after 8 hours by default. **Block** on the same page ends it
+  at once.
+- Saving the settings or restarting the server signs everyone out.
+- Signing out of SnapLLM does not sign you out at the provider.
+- API keys keep working. If the provider is not reachable, use the admin key.
+- The desktop app cannot sign in this way; it uses an API key.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/auth/methods` | Whether people can sign in, and the name of the provider. No key needed |
+| GET | `/api/v1/auth/login` | Sends the browser to the provider |
+| GET | `/api/v1/auth/callback` | The provider sends the browser back here |
+| POST | `/api/v1/auth/logout` | Signs out |
+| GET, POST | `/api/v1/sign-on` | Read or save the settings (admin) |
+| GET | `/api/v1/people` | People who have signed in (admin) |
+| POST | `/api/v1/people/{id}` | `{"blocked": true}` blocks a person (admin) |
+
+The client secret is never returned. Leave out `client_secret` to keep the saved one. If you
+change the provider or the client ID, enter it again.
+
 ### Monitoring
 
 `GET /api/v1/metrics` returns counters for [Prometheus](https://prometheus.io). Create a
@@ -258,7 +316,8 @@ no key and only tells whether the server runs.
 ### Audit Log
 
 The server records who changed what: settings, API keys, routes, loaded models,
-contexts and restarts, also when the change was refused. Wrong API keys are recorded
+contexts, single sign-on and restarts, also when the change was refused. So is who signs in
+and out. Wrong API keys are recorded
 too: the first one from an address in each minute, and when there are too many.
 
 ```bash
@@ -455,7 +514,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-and usage. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, and usage. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -475,7 +534,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers` and `usage`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on` and `usage`.
 
 - **Not in a backup:** models, contexts, the audit log, the admin API key and the
   encryption key.
@@ -483,6 +542,8 @@ some of `settings`, `keys`, `routes`, `servers` and `usage`.
   works on another one.
 - **Deleted keys:** named API keys that were deleted after the backup work again if you
   restore `keys`.
+- **Blocked people:** `sign_on` also brings back the list of people as it was, so someone who
+  was blocked after the backup may sign in again.
 - **Checked first:** a backup that is damaged or that this version cannot read replaces
   nothing. The restore happens when the server starts, before it reads its files. If it is
   interrupted, the next start continues it.

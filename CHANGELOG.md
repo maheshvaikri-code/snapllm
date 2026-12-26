@@ -39,6 +39,10 @@
 - Add roles for named API keys. Besides users of models, there are viewers, who see usage,
   metrics and the audit log, operators, who also load models and change routes, and
   admins. The web UI shows each role only its pages. Existing keys stay users.
+- Add single sign-on: people sign in to the web UI with their Google, Microsoft Entra, Okta,
+  Keycloak or other OpenID Connect account. Email domains, addresses and groups decide who may
+  sign in and with which role. Each person has their own usage and limits and can be blocked.
+  Needs `https://` support, as in the Docker images.
 - Add `GET /api/v1/metrics` for Prometheus: requests, tokens, response times, waiting
   requests, connected servers and costs. `docs/monitoring` has a configuration and alerts.
 - Add `scripts/benchmark.py`, which measures a running server. The README has new diagrams and

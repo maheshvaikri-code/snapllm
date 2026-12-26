@@ -12,6 +12,10 @@ import { Alert, Badge, Card, EmptyState, Select, Spinner } from '../components/u
 const ACTIONS: Record<string, string> = {
   'config.update': 'Changed settings',
   'admin_key.replace': 'Replaced the admin key',
+  'sign_in': 'Signed in',
+  'sign_out': 'Signed out',
+  'sign_on.save': 'Changed single sign-on',
+  'person.update': 'Changed a person',
   'server.restart': 'Restarted SnapLLM',
   'key.create': 'Created an API key',
   'key.update': 'Changed an API key',

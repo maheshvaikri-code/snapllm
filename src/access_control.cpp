@@ -161,6 +161,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
                (role != Role::User && is_one_of(path, kViewers)) ||
                (role == Role::Operator && path == "/api/v1/config");  // Has no secrets
     }
+    if (method == "POST" && path == "/api/v1/auth/logout") return true;
     if (uses_models && is_model_endpoint(method, path)) return true;
     if (role != Role::Operator) return false;
     // Deleting a model only takes it out of memory

@@ -38,8 +38,11 @@ set(SNAPLLM_SOURCES
     reply_parser.cpp            # Tool calls and reasoning in replies
     tool_messages.cpp           # Tools, tool calls and results in requests
     servers_file.cpp            # Stored settings of other servers
+    sign_on.cpp                 # Signing in with a company account
+    sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
+    server_sign_on.cpp          # Single sign-on endpoints
 )
 
 # Security policy helpers are isolated so their unit tests do not need the
@@ -305,8 +308,10 @@ if(BUILD_TESTING)
         backup.cpp
         load_balancing.cpp
         model_routes.cpp
+        remote_address.cpp
         server_limits.cpp
         servers_file.cpp
+        sign_on_rules.cpp
     )
     target_include_directories(snapllm_backup_test PRIVATE
         ${CMAKE_SOURCE_DIR}/external
@@ -323,6 +328,31 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME backup COMMAND snapllm_backup_test)
+
+    add_executable(snapllm_sign_on_test
+        ${CMAKE_SOURCE_DIR}/tests/sign_on_test.cpp
+        access_control.cpp
+        remote_address.cpp
+        server_limits.cpp
+        sign_on_rules.cpp
+    )
+    target_include_directories(snapllm_sign_on_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_sign_on_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(WIN32)
+        target_link_libraries(snapllm_backup_test PRIVATE ws2_32)
+        target_link_libraries(snapllm_sign_on_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_sign_on_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_sign_on_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME sign_on COMMAND snapllm_sign_on_test)
 
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp

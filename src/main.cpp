@@ -379,7 +379,7 @@ void print_usage() {
     std::cout << "  --daemon                  Start the local API as a user-level background process\n";
     std::cout << "  --daemon-stop             Stop the user-level background process\n";
     std::cout << "  --daemon-status           Show daemon status\n";
-    std::cout << "  --backup FILE             Save settings, API keys, routes, servers and usage, encrypted\n";
+    std::cout << "  --backup FILE             Save settings, keys, sign-on, routes, servers and usage, encrypted\n";
     std::cout << "  --restore FILE            Restore a backup at the next start of the server\n";
     std::cout << "  --host HOST               Server host (default: 127.0.0.1)\n";
     std::cout << "  --port PORT               Server port (default: 6930)\n";

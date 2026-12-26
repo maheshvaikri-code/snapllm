@@ -1640,7 +1640,72 @@ export interface Me {
   id: string;
   name: string;
   role: Role;
+  /** Signed in with a company account, and not connected with a key */
+  signed_in?: boolean;
 }
+
+/** The name of the login provider, or null if single sign-on is off */
+export const getSignOnName = async (): Promise<string | null> =>
+  (await api.get('/auth/methods')).data.single_sign_on?.name ?? null;
+
+/** Signing in needs a page that SnapLLM itself serves: the session belongs to its address */
+export const canSignIn = (): boolean =>
+  typeof window !== 'undefined' && (API_TRANSPORT_BASE_URL === '' || API_TRANSPORT_BASE_URL === window.location.origin);
+
+export const signIn = (): void => window.location.assign(`${API_V1}/auth/login`);
+
+export const signOut = async (): Promise<void> => {
+  await api.post('/auth/logout', {});
+  // Pictures and answers that the next person at this browser should not see
+  localStorage.removeItem('snapllm_vision_history');
+  window.location.assign('/');
+};
+
+export interface SignOnSettings extends KeyLimits {
+  enabled: boolean;
+  name: string;
+  issuer: string;
+  client_id: string;
+  has_client_secret: boolean;
+  public_url: string;
+  scopes: string;
+  groups_claim: string;
+  allowed: string[];
+  rules: Array<{ match: string; role: Role }>;
+  role: Role;
+  session_hours: number;
+}
+
+export interface SignOnReply {
+  settings: SignOnSettings;
+  configured: boolean;
+  https_supported: boolean;
+  key_required: boolean;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  last_sign_in: number;
+  blocked: boolean;
+  tokens_this_month: number;
+  cost_this_month: number;
+}
+
+export const getSignOn = async (): Promise<SignOnReply> => (await api.get('/sign-on')).data;
+
+/** Returns what is wrong with the provider, or null. The settings are saved in any case. */
+export const saveSignOn = async (
+  settings: Omit<SignOnSettings, 'has_client_secret'> & { client_secret?: string },
+): Promise<string | null> => (await api.post('/sign-on', settings)).data.problem;
+
+export const listPeople = async (): Promise<Person[]> => (await api.get('/people')).data.people;
+
+export const setPersonBlocked = async (id: string, blocked: boolean): Promise<void> => {
+  await api.post(`/people/${encodeURIComponent(id)}`, { blocked });
+};
 
 export const getMe = async (): Promise<Me> => (await api.get('/me')).data;
 
@@ -1658,9 +1723,8 @@ export interface AuditEntry {
 export const getAudit = async (limit: number): Promise<AuditEntry[]> =>
   (await api.get('/audit', { params: { limit } })).data.entries;
 
-export interface ApiKeySettings {
-  name: string;
-  role: Role;
+/** What a key or a person may use. 0 and an empty list mean no limit */
+export interface KeyLimits {
   allowed_models: string[];
   requests_per_minute: number;
   tokens_per_day: number;
@@ -1669,6 +1733,11 @@ export interface ApiKeySettings {
   allow_cloud: boolean;
   /** US dollars */
   cost_per_month: number;
+}
+
+export interface ApiKeySettings extends KeyLimits {
+  name: string;
+  role: Role;
 }
 
 export interface NamedApiKey extends ApiKeySettings {
@@ -1831,7 +1900,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'routes' | 'servers' | 'usage';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage';
 
 export interface BackupContent {
   created_at: number;

@@ -59,6 +59,7 @@
 #include "model_routes.h"
 #include "remote_servers.h"
 #include "request_router.h"
+#include "sign_on.h"
 #include "context_manager.h"
 #include "cache_precision.h"
 #include <string>
@@ -206,8 +207,9 @@ private:
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
-    std::unique_ptr<encryption::SecretBox> secrets_;  // Used by remote_
+    std::unique_ptr<encryption::SecretBox> secrets_;  // Used by remote_ and sign_on_
     std::unique_ptr<RemoteServers> remote_;
+    std::unique_ptr<sign_on::SignOn> sign_on_;
     std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
@@ -298,6 +300,10 @@ private:
     bool dispatch_post(const httplib::Request& req, httplib::Response& res);
     /// Who sent the request, judged by its key.
     Caller identify(const httplib::Request& req) const;
+    /// The person that the session cookie belongs to.
+    std::optional<Caller> signed_in(const httplib::Request& req) const;
+    /// Of an API key or a person.
+    std::string caller_name(const std::string& id) const;
     std::string current_api_key() const;
     void handle_api_key_update(const httplib::Request& req, httplib::Response& res);
     void handle_restart(const httplib::Request& req, httplib::Response& res);
@@ -313,6 +319,16 @@ private:
     void handle_audit(const httplib::Request& req, httplib::Response& res);
     /// Records a finished request in the audit log if it was meant to change something.
     void audit_request(const httplib::Request& req, const httplib::Response& res);
+
+    // Single sign-on (server_sign_on.cpp)
+    void handle_auth_methods(const httplib::Request& req, httplib::Response& res);
+    void handle_sign_in(const httplib::Request& req, httplib::Response& res);
+    void handle_sign_in_callback(const httplib::Request& req, httplib::Response& res);
+    void handle_sign_out(const httplib::Request& req, httplib::Response& res);
+    void handle_sign_on_get(const httplib::Request& req, httplib::Response& res);
+    void handle_sign_on_save(const httplib::Request& req, httplib::Response& res);
+    void handle_people_list(const httplib::Request& req, httplib::Response& res);
+    void handle_person_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
 
     // Routes (server_access.cpp)
     void handle_routes_list(const httplib::Request& req, httplib::Response& res);

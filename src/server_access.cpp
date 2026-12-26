@@ -9,6 +9,8 @@
 #include "snapllm/server.h"
 #include "snapllm/backup.h"
 
+#include "limits_json.h"
+
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -56,7 +58,8 @@ bool read_amount(const json& body, const char* field, double maximum, double& va
     return true;
 }
 
-/// Changes only the settings that the request has.
+}  // namespace
+
 bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKeyLimits& limits,
                        std::string& error) {
     if (!body.is_object()) {
@@ -129,6 +132,8 @@ json limits_json(const ApiKeyLimits& limits) {
             {"allow_cloud", limits.allow_cloud},
             {"cost_per_month", limits.cost_per_month}};
 }
+
+namespace {
 
 json amount_json(const UsageAmount& amount) {
     return {{"requests", amount.requests},
@@ -297,7 +302,8 @@ void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& re
     const Caller caller = identify(req);
     send_json(res, dump({{"status", "success"},
                          {"id", caller.key_id},
-                         {"name", api_keys_->name_of(caller.key_id)},
+                         {"name", caller_name(caller.key_id)},
+                         {"signed_in", sign_on_->person(caller.key_id).has_value()},
                          {"role", role_name(caller.role)}}));
 }
 
@@ -390,7 +396,7 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
     for (const auto& entry : audit_log_->latest(limit)) {
         entries.push_back({{"time", entry.time}, {"action", entry.action}, {"target", entry.target},
                            {"actor", entry.actor},
-                           {"actor_name", entry.actor.empty() ? "" : api_keys_->name_of(entry.actor)},
+                           {"actor_name", entry.actor.empty() ? "" : caller_name(entry.actor)},
                            {"address", entry.address}, {"request_id", entry.request_id},
                            {"status", entry.status}});
     }
@@ -433,7 +439,7 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
     }
 
     const auto name_of = [this](const std::string& id) {
-        return id == Caller::kAdminId ? std::string("Admin") : api_keys_->name_of(id);
+        return id == Caller::kAdminId ? std::string("Admin") : caller_name(id);
     };
     const auto rows = usage_->rows(from, to, key_id);
     if (format == "csv") {

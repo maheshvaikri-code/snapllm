@@ -28,9 +28,10 @@ import {
   Coins,
   Network,
   ScrollText,
+  Users,
   Waypoints,
 } from 'lucide-react';
-import { canOpen, useMe } from '../../lib/roles';
+import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { Badge, Tooltip, Avatar } from '../ui';
 
@@ -86,6 +87,7 @@ const navigationGroups = [
     label: 'Access & Usage',
     items: [
       { path: '/keys', icon: KeyRound, label: 'API Keys', description: 'Keys and limits for people and apps' },
+      { path: '/sign-on', icon: Users, label: 'Single Sign-On', description: 'Sign in with company accounts' },
       { path: '/usage', icon: Coins, label: 'Usage', description: 'Requests and tokens per day' },
       { path: '/audit', icon: ScrollText, label: 'Audit Log', description: 'Who changed what' },
     ],
@@ -104,7 +106,8 @@ export const Sidebar: React.FC = () => {
   const { models, activeModelId } = useModelStore();
   const { systemMetrics, isConnected } = useMetricsStore();
   const role = useMe()?.role;
-  const groups = navigationGroups
+  const signedOut = useSignInNeeded() !== undefined;
+  const groups = (signedOut ? [] : navigationGroups)
     .map((group) => ({ ...group, items: group.items.filter((item) => canOpen(role, item.path)) }))
     .filter((group) => group.items.length > 0);
 
