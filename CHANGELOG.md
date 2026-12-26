@@ -32,6 +32,11 @@
 - Servers that keep failing or say they are busy are left alone for a while, and chats
   that failed for a passing reason are tried once more.
 - More than 8 chats with other servers can run at the same time.
+- Answer several chats with the same model at the same time, 4 by default. They are
+  computed together, which is much faster than one after the other, and share the memory
+  that one chat used before. See Chats at the Same Time and Chat Memory in Settings.
+- Keep several conversations per model in memory instead of only the latest one. A
+  conversation is reused only by the API key that started it.
 - `/v1/messages` supports `stop_sequences`; it was ignored before.
 - `/v1/chat/completions` supports tool calling as in the OpenAI API: `tools`,
   `tool_choice`, `parallel_tool_calls`, and messages with tool calls and results.

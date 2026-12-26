@@ -482,6 +482,8 @@ int main(int argc, char** argv) {
     bool enable_gpu = true;
     CachePrecision cache_precision = CachePrecision::FP8;
     int chat_context_size = 8192;
+    int parallel_chats = 4;
+    int chat_memory = 1;
     bool context_compaction = true;
     int compaction_percent = 75;
     std::vector<std::string> launch_managed_fields;
@@ -580,6 +582,15 @@ int main(int argc, char** argv) {
             config_context >= 2048 && config_context <= 32768) {
             chat_context_size = config_context;
         }
+        int config_parallel = parallel_chats;
+        if (try_get_int(persisted_config, "runtime", "parallel_chats", config_parallel) &&
+            config_parallel >= 1 && config_parallel <= 16) {
+            parallel_chats = config_parallel;
+        }
+        // Before there was this setting, each inference slot had memory of its own
+        int config_memory = max_active_inferences;
+        try_get_int(persisted_config, "runtime", "chat_memory", config_memory);
+        chat_memory = std::clamp(config_memory, 1, 16);
         try_get_bool(persisted_config, "runtime", "context_compaction", context_compaction);
         int config_percent = compaction_percent;
         if (try_get_int(persisted_config, "runtime", "compaction_percent", config_percent) &&
@@ -966,6 +977,8 @@ int main(int argc, char** argv) {
         config.allowed_origins = allowed_origins;
         config.cache_precision = cache_precision;
         config.chat_context_size = chat_context_size;
+        config.parallel_chats = parallel_chats;
+        config.chat_memory = chat_memory;
         config.context_compaction = context_compaction;
         config.compaction_percent = compaction_percent;
         config.api_key_path = api_key_path.string();

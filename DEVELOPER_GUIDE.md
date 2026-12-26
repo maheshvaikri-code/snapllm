@@ -28,6 +28,7 @@ Complete API reference and integration guide for developers.
 - [Authentication](#authentication)
 - [Model Routes](#model-routes)
 - [Other Servers](#other-servers)
+- [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
@@ -340,6 +341,31 @@ the same computer is at `http://host.docker.internal:<port>`, not `localhost`.
 
 The servers and their keys are stored in `servers.json` next to the config file. Only
 its owner can read it; the keys are not encrypted.
+
+## Several Chats at the Same Time
+
+Chats with the same loaded model are computed together, which is much faster than one
+after the other. Two values in Settings, or in `runtime` of `POST /api/v1/config`, control
+this:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `parallel_chats` | 4 | Chats with a model that are answered at the same time, 1 to 16 |
+| `chat_memory` | 1 | Conversations of full size (`chat_context_size`) that fit into memory, 1 to 16 |
+
+All conversations with a model share this memory. A chat needs room for its prompt and
+`max_tokens`, and waits until there is enough. If chats wait too long, lower `max_tokens`
+or raise `chat_memory`, which uses more GPU memory. If the config file has no
+`chat_memory`, it is the number of inference slots (`max_active_inferences`).
+
+Finished conversations stay in memory until the room is needed, so a follow-up only reads
+the new message. A conversation is reused only by the API key that started it. Without
+API keys, or with the admin key, all chats count as the same person's.
+
+Images, ingested contexts, `/api/v1/generate`, batches and vision run one at a time, or as
+many as `max_active_inferences` allows. All chats with a model together count as one.
+
+---
 
 ## OpenAI-Compatible API
 
@@ -1066,7 +1092,7 @@ GET /api/v1/contexts/stats
 ```
 
 `stats` covers ingested documents only. `chat_sessions` lists the chats that are kept in
-memory; while `in_use` is true, `token_count` is the size before the current message.
+memory, often several per model. While `in_use` is true, a reply is being written.
 
 ---
 
