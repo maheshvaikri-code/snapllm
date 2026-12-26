@@ -121,6 +121,11 @@ int main() {
               "other text is unchanged");
         check(filtered("<think>\n", size) == "<think>\n", "an unfinished block is not lost");
     }
+    check(chat::closed_reasoning("{%- if enable_thinking is false %}{{- '<think>\\n\\n</think>\\n\\n' }}") ==
+              "<think>\n\n</think>\n\n",
+          "a template that defines replies without reasoning is recognised");
+    check(chat::closed_reasoning("{{ '<think>\\n' }}").empty(),
+          "other reasoning templates are left alone");
     check(chat::visible_reply("<think>\n\n</think>\n\nYes. \n") == "Yes.",
           "visible reply drops the empty block and outer whitespace");
 

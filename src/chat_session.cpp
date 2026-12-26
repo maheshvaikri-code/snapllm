@@ -40,6 +40,13 @@ std::string visible_reply(const std::string& raw) {
     return trim(text);
 }
 
+std::string closed_reasoning(const std::string& chat_template) {
+    // The template contains the line breaks as escape sequences
+    return chat_template.find("enable_thinking") != std::string::npos &&
+           chat_template.find("<think>\\n\\n</think>\\n\\n") != std::string::npos
+        ? "<think>\n\n</think>\n\n" : "";
+}
+
 uint64_t fingerprint(const std::string& model,
                      const std::vector<ChatMessageData>& messages, size_t count) {
     uint64_t hash = 14695981039346656037ULL;  // FNV-1a
@@ -295,6 +302,12 @@ bool understands_no_think(const llama_model* model) {
     return !chat_template || std::string(chat_template).find("think") != std::string::npos;
 }
 
+/// What to put before a reply that should not contain reasoning; often empty.
+std::string reply_prefix(const llama_model* model, bool no_think) {
+    const char* chat_template = no_think ? llama_model_chat_template(model, nullptr) : nullptr;
+    return chat_template ? chat::closed_reasoning(chat_template) : std::string();
+}
+
 /// The conversation as the model sees it, from message `start` on.
 std::vector<int32_t> build_prompt(
     const llama_model* model, const std::vector<ChatMessageData>& messages, size_t start,
@@ -302,7 +315,8 @@ std::vector<int32_t> build_prompt(
     bool add_reply_start) {
     std::string system;
     std::vector<ChatMessageData> view(1);
-    const bool mark_no_think = no_think && understands_no_think(model);
+    const std::string prefix = reply_prefix(model, no_think);
+    const bool mark_no_think = no_think && prefix.empty() && understands_no_think(model);
 
     for (size_t i = 0; i < messages.size(); ++i) {
         ChatMessageData message = messages[i];
@@ -330,7 +344,7 @@ std::vector<int32_t> build_prompt(
     if (system.empty()) system = kDefaultSystemPrompt;
     if (!summary.empty()) system += kSummaryHeading + summary;
     view[0] = {"system", system};
-    return tokenize(model, render(model, view, add_reply_start));
+    return tokenize(model, render(model, view, add_reply_start) + (add_reply_start ? prefix : ""));
 }
 
 bool is_system(const ChatMessageData& message) {
@@ -505,7 +519,7 @@ void VPIDBridge::generate_chat(
               << " generated in " << stats.generation_ms << " ms" << std::endl;
     if (!usable || !options.reuse_session) return;
 
-    session->replies.push_back(stats.raw_reply);
+    session->replies.push_back(reply_prefix(model, options.no_think) + stats.raw_reply);
     if (session->replies.size() > 64) session->replies.erase(session->replies.begin());
     return_chat_session(model_name, std::move(session));
 }
@@ -707,8 +721,10 @@ DocumentError VPIDBridge::query_document(
     const auto frame = document_frame(model);
     auto question = tokenize(model, frame.between, false);
     append(question, tokenize(model, query, false, false));
-    const bool no_think = options.no_think && understands_no_think(model);
-    append(question, tokenize(model, (no_think ? "\n/no_think" : "") + frame.after, false));
+    const std::string prefix = reply_prefix(model, options.no_think);
+    const bool mark_no_think = options.no_think && prefix.empty() && understands_no_think(model);
+    append(question, tokenize(
+        model, (mark_no_think ? "\n/no_think" : "") + frame.after + prefix, false));
 
     // A saved document stays usable after the size in Settings was lowered
     const size_t used = document.token_count + question.size();

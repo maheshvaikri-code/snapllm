@@ -609,15 +609,13 @@ ContextQueryResult ContextManager::query(
     return run_query(handle, query, config, [](const std::string&, int, bool) { return true; });
 }
 
-size_t ContextManager::query_streaming(
+ContextQueryResult ContextManager::query_streaming(
     const ContextHandle& handle,
     const std::string& query,
     TokenCallback callback,
     const ContextQueryConfig& config
 ) {
-    const auto result = run_query(handle, query, config, callback);
-    if (!result.ok()) callback(result.text, -1, true);
-    return result.usage.generated_tokens;
+    return run_query(handle, query, config, callback);
 }
 
 ContextQueryResult ContextManager::query_multi(

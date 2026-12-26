@@ -91,6 +91,10 @@ size_t common_prefix(const std::vector<int32_t>& a, const std::vector<int32_t>& 
 /// Removes an empty <think></think> block at the start, and outer whitespace.
 std::string visible_reply(const std::string& raw);
 
+/// How a reply without reasoning starts, if the model's chat template defines it
+/// the way Qwen3 does; otherwise empty. Such a model may not close the block itself.
+std::string closed_reasoning(const std::string& chat_template);
+
 /// Identifies the first `count` messages of a conversation with a model.
 uint64_t fingerprint(const std::string& model,
                      const std::vector<ChatMessageData>& messages, size_t count);

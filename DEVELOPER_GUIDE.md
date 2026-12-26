@@ -300,6 +300,11 @@ POST /v1/messages
 }
 ```
 
+`stop_reason` is `max_tokens` if the reply reached a limit. `system` and tool results
+can be a string or an array of text blocks. Reasoning models answer directly unless the
+request enables `thinking`. With `"stream": true`, tool calls and thinking are sent as
+plain text; use a non-streaming request to get them as separate blocks.
+
 ### Tool Calling (Function Calling)
 
 SnapLLM supports Anthropic-style tool calling for building agentic applications.
@@ -750,6 +755,19 @@ For an incomplete answer, `finish_reason` is `length` and `cut_off_by` is
 `max_tokens` or `context_size`. Status 409 means the context's model is not
 loaded (or a different file is loaded under its ID). Send
 `"chat_template_kwargs": {"enable_thinking": false}` to skip reasoning.
+
+With `"stream": true` the answer arrives as server-sent events. The last one before
+`[DONE]` is the same object as above, with the whole answer:
+
+```
+data: {"content": "According to"}
+data: {"content": " the handbook"}
+data: {"status": "success", "response": "According to the handbook...", "finish_reason": "stop", ...}
+data: [DONE]
+```
+
+An error after streaming has started is sent as
+`data: {"error": {"message": "...", "type": "context_query_error", "code": 400}}`.
 
 ### List Contexts
 
