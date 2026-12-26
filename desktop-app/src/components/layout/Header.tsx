@@ -41,6 +41,8 @@ const pageTitles: Record<string, { title: string; description: string }> = {
   '/playground': { title: 'API Playground', description: 'Interactive API testing' },
   '/batch': { title: 'Batch Processing', description: 'Process multiple prompts' },
   '/metrics': { title: 'Metrics', description: 'Performance analytics and monitoring' },
+  '/keys': { title: 'API Keys', description: 'Keys and limits for people and apps' },
+  '/usage': { title: 'Usage', description: 'Requests and tokens' },
   '/docs/api': { title: 'API Docs', description: 'Local API endpoint reference' },
   '/settings': { title: 'Server Settings', description: 'Runtime defaults and feature flags' },
   '/about': { title: 'About', description: 'Legacy server snapshot and build highlights' },

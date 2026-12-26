@@ -13,6 +13,8 @@ description "Local multi-model LLM inference with resident model selection"
 # Protected routes accept:
 #   Authorization: Bearer <SNAPLLM_API_KEY>
 #   X-API-Key: <SNAPLLM_API_KEY>
+# Named keys (snapllm_...) can use models within their limits: 403 when not
+# allowed, 429 with Retry-After when a limit is reached.
 # Root and /health remain public. Host is validated on every request.
 # Browser origins must exactly match the configured allowlist.
 
@@ -31,6 +33,18 @@ version "1.18.0"
 timestamp "2026-01-19T12:00:00Z"
 models_loaded 3
 current_model medicine
+
+# ============================================================================
+# NAMED API KEYS & USAGE
+# ============================================================================
+
+table.endpoints.access
+path method description
+/api/v1/keys GET "List named API keys (admin key)"
+/api/v1/keys POST "Create a named API key; the reply shows it once (admin key)"
+/api/v1/keys/{id} POST "Change a named API key (admin key)"
+/api/v1/keys/{id} DELETE "Delete a named API key (admin key)"
+/api/v1/usage GET "Usage per day, key and model; ?days= or ?from=&to=, ?key_id=, ?format=csv"
 
 # ============================================================================
 # OPENAI-COMPATIBLE ENDPOINTS

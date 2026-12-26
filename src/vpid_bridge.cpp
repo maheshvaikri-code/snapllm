@@ -700,7 +700,8 @@ std::string VPIDBridge::generate_text(
     float temperature,
     float top_p,
     int top_k,
-    float repeat_penalty)
+    float repeat_penalty,
+    size_t* prompt_tokens)
 {
     // Acquire inference slot (blocks if max concurrent reached)
     InferenceSlotGuard inference_slot(*this);
@@ -773,6 +774,8 @@ std::string VPIDBridge::generate_text(
         true,  // add_special (add BOS token)
         true   // parse_special
     );
+
+    if (prompt_tokens) *prompt_tokens = static_cast<size_t>(std::max(n_tokens, 0));
 
     // Tokenize the prompt
     std::vector<llama_token> tokens(n_tokens);
@@ -1409,6 +1412,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             int idx = offset + s;
             if (all_results[idx].success) {
                 all_results[idx].generated_text = seqs[s].output;
+                all_results[idx].prompt_tokens = static_cast<size_t>(seqs[s].n_prompt_tokens);
                 all_results[idx].tokens_generated = seqs[s].n_decoded;
                 all_results[idx].latency_ms = chunk_time_ms;
             }

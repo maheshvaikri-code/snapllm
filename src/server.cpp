@@ -778,6 +778,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
                   << e.what() << std::endl;
     }
     saved_config_ = config_;
+    // Next to the config file: the API key file may be a read-only secret
+    const fs::path access_dir = fs::path(config_.config_path).parent_path();
+    api_keys_ = std::make_unique<ApiKeyStore>(access_dir / "keys.json");
+    usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
     instance_id_ = security::generate_api_key().substr(0, 16);
 
     // Initialize context manager (vPID L2)
@@ -866,20 +870,26 @@ public:
 };
 } // anonymous namespace
 
-void SnapLLMServer::record_model_metrics(const std::string& model_id,
-                                         uint64_t tokens_generated,
-                                         double latency_ms,
-                                         uint64_t request_count) {
+void SnapLLMServer::record_usage(const Caller& caller, const std::string& model_id,
+                                 const UsageAmount& amount) {
     if (model_id.empty()) return;
+    usage_->record(caller.key_id, model_id, amount);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     auto& metrics = model_metrics_[model_id];
-    metrics.requests += request_count;
-    metrics.tokens_generated += tokens_generated;
-    metrics.total_latency_ms += latency_ms;
+    metrics.requests += amount.requests;
+    metrics.tokens_generated += amount.output_tokens;
+    metrics.total_latency_ms += amount.latency_ms;
 }
 
-void SnapLLMServer::record_chat_metrics(const std::string& model_id, const ChatStats& stats) {
-    record_model_metrics(model_id, stats.generated_tokens, stats.prefill_ms + stats.generation_ms);
+void SnapLLMServer::record_chat_metrics(const Caller& caller, const std::string& model_id,
+                                        const ChatStats& stats) {
+    UsageAmount amount;
+    amount.requests = 1;
+    amount.input_tokens = stats.prompt_tokens;
+    amount.cached_tokens = stats.reused_tokens;
+    amount.output_tokens = stats.generated_tokens;
+    amount.latency_ms = stats.prefill_ms + stats.generation_ms;
+    record_usage(caller, model_id, amount);
     if (model_id.empty() || stats.generation_ms <= 0.0) return;
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     model_metrics_[model_id].last_tokens_per_second =
@@ -910,8 +920,18 @@ void SnapLLMServer::model_request_finished(const std::string& model_id) {
     }
 }
 
-RouteDecision SnapLLMServer::choose_scheduled_model(const RouteRequest& request) {
-    const auto loaded = manager_->get_loaded_models();
+RouteDecision SnapLLMServer::choose_scheduled_model(const RouteRequest& request,
+                                                    const Caller& caller) {
+    auto loaded = manager_->get_loaded_models();
+    const bool any_loaded = !loaded.empty();
+    loaded.erase(std::remove_if(loaded.begin(), loaded.end(), [&](const std::string& name) {
+        return !caller.may_use(name);
+    }), loaded.end());
+    if (any_loaded && loaded.empty() && request.requested_model.empty()) {
+        RouteDecision none;
+        none.error = "None of the models that this API key may use is loaded";
+        return none;
+    }
     std::vector<ModelType> types;
     std::vector<ModelLoad> loads;
     types.reserve(loaded.size());
@@ -930,6 +950,18 @@ RouteDecision SnapLLMServer::choose_scheduled_model(const RouteRequest& request)
     }
     return RequestRouter::choose(request, loaded, types, manager_->get_current_model(),
                                  loads, routing_cursor_.fetch_add(1, std::memory_order_relaxed));
+}
+
+std::string SnapLLMServer::default_model_for(const Caller& caller) const {
+    const std::string current = manager_->get_current_model();
+    return caller.may_use(current) ? current : std::string();
+}
+
+bool SnapLLMServer::check_model_allowed(const Caller& caller, const std::string& model,
+                                        httplib::Response& res) {
+    if (model.empty() || caller.may_use(model)) return true;
+    send_error(res, "This API key may not use the model '" + model + "'", "permission_error", 403);
+    return false;
 }
 
 // ============================================================================
@@ -962,6 +994,8 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /api/v1/models/cache/stats   - Cache statistics\n";
     std::cout << "    GET  /ws/stream                   - Unsupported; use SSE streaming\n";
     std::cout << "    POST /api/v1/models/cache/clear   - Unsupported in this runtime\n";
+    std::cout << "    GET  /api/v1/keys                 - Named API keys\n";
+    std::cout << "    GET  /api/v1/usage                - Token usage per day, key and model\n";
     std::cout << "    POST /api/v1/generate             - Text generation\n";
     std::cout << "    POST /api/v1/generate/batch       - Batch generation\n";
 #ifdef SNAPLLM_HAS_DIFFUSION
@@ -1057,6 +1091,52 @@ void SnapLLMServer::setup_middleware() {
     });
 }
 
+namespace {
+bool is_model_endpoint(const std::string& method, const std::string& path) {
+    static const std::vector<std::string> paths = {
+        "/v1/chat/completions", "/v1/messages", "/api/v1/generate", "/api/v1/generate/batch",
+        "/api/v1/vision/generate", "/api/v1/diffusion/generate"};
+    return method == "POST" && std::find(paths.begin(), paths.end(), path) != paths.end();
+}
+
+bool is_user_readable(const std::string& method, const std::string& path) {
+    static const std::vector<std::string> paths = {
+        "/api", "/v1/models", "/api/v1/models", "/api/v1/models/", "/api/v1/usage"};
+    return (method == "GET" || method == "HEAD") &&
+           (std::find(paths.begin(), paths.end(), path) != paths.end() ||
+            path.rfind("/api/v1/images/", 0) == 0);
+}
+}  // namespace
+
+Caller SnapLLMServer::identify(const httplib::Request& req) const {
+    const std::string authorization = req.get_header_value("Authorization");
+    const std::string x_api_key = req.get_header_value("X-API-Key");
+    const std::string admin_key = current_api_key();
+    Caller admin;
+    admin.role = Caller::Role::Admin;
+    admin.key_id = Caller::kAdminId;
+    if (!admin_key.empty() &&
+        (security::bearer_api_key_matches(authorization, admin_key) ||
+         security::x_api_key_matches(x_api_key, admin_key))) {
+        return admin;
+    }
+
+    const size_t space = authorization.find(' ');
+    const std::string bearer =
+        space == std::string::npos ? std::string() : authorization.substr(space + 1);
+    bool looks_named = false;
+    for (const auto& secret : {bearer, x_api_key}) {
+        if (secret.rfind(ApiKeyStore::kPrefix, 0) != 0) continue;
+        looks_named = true;
+        if (const auto key = api_keys_->find(secret)) {
+            return {Caller::Role::User, key->id, key->limits};
+        }
+    }
+    // Without an admin key only local programs can connect, and many of them
+    // send a made-up key. A named key that no longer works is still refused.
+    return admin_key.empty() && !looks_named ? admin : Caller{};
+}
+
 bool SnapLLMServer::authorize_request(
     const httplib::Request& req,
     httplib::Response& res,
@@ -1081,16 +1161,25 @@ bool SnapLLMServer::authorize_request(
         res.set_header("Vary", "Origin");
     }
 
-    const std::string api_key = require_authentication ? current_api_key() : std::string();
-    if (!api_key.empty()) {
-        const bool authorized =
-            security::bearer_api_key_matches(
-                req.get_header_value("Authorization"), api_key) ||
-            security::x_api_key_matches(
-                req.get_header_value("X-API-Key"), api_key);
-        if (!authorized) {
-            res.set_header("WWW-Authenticate", "Bearer");
-            send_error(res, "Authentication required", "authentication_error", 401);
+    if (!require_authentication) return true;
+    const Caller caller = identify(req);
+    if (caller.role == Caller::Role::Rejected) {
+        res.set_header("WWW-Authenticate", "Bearer");
+        send_error(res, "Authentication required", "authentication_error", 401);
+        return false;
+    }
+    if (caller.role == Caller::Role::Admin) return true;
+
+    // Named keys can use models; everything else needs the admin key.
+    const bool runs_model = is_model_endpoint(req.method, req.path);
+    if (!runs_model && !is_user_readable(req.method, req.path)) {
+        send_error(res, "This needs the admin API key", "permission_error", 403);
+        return false;
+    }
+    if (runs_model) {
+        if (const auto refusal = usage_->admit(caller.key_id, caller.limits)) {
+            res.set_header("Retry-After", std::to_string(refusal->retry_after));
+            send_error(res, refusal->message, "rate_limit_error", 429);
             return false;
         }
     }
@@ -1113,6 +1202,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/api/v1/auth/key") {
         handle_api_key_update(req, res);
+        return true;
+    }
+    if (path == "/api/v1/keys") {
+        handle_key_create(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/keys/", 0) == 0) {
+        handle_key_update(req, res, path.substr(std::string("/api/v1/keys/").size()));
         return true;
     }
     if (path == "/api/v1/server/restart") {
@@ -1421,6 +1518,14 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_server_metrics(req, res);
     });
+    svr_->Get("/api/v1/keys", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_keys_list(req, res);
+    });
+    svr_->Get("/api/v1/usage", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_usage(req, res);
+    });
     svr_->Get("/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_models_openai(req, res);
@@ -1593,6 +1698,11 @@ void SnapLLMServer::setup_routes() {
         handle_context_delete(req, res, context_id);
     });
 
+    svr_->Delete(R"(/api/v1/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_key_delete(req, res, req.matches[1]);
+    });
+
     // SPA fallback is a normal final GET route. Keeping it out of the global
     // error handler prevents authentication and Origin failures from being
     // rewritten or accidentally dispatched a second time.
@@ -1644,13 +1754,15 @@ void SnapLLMServer::handle_health(const httplib::Request&, httplib::Response& re
 // Models Endpoints
 // ============================================================================
 
-void SnapLLMServer::handle_models_openai(const httplib::Request&, httplib::Response& res) {
+void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     auto models = manager_->get_loaded_models();
     std::string current = manager_->get_current_model();
     int64_t timestamp = get_timestamp();
 
     json data = json::array();
     for (const auto& model : models) {
+        if (!caller.may_use(model)) continue;
         data.push_back({
             {"id", model},
             {"object", "model"},
@@ -1668,6 +1780,7 @@ void SnapLLMServer::handle_models_openai(const httplib::Request&, httplib::Respo
 }
 
 void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     // Get type filter from query params (?type=llm, ?type=diffusion, ?type=vision, etc.)
     std::string type_filter = "";
     if (req.has_param("type")) {
@@ -1675,12 +1788,13 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     }
 
     auto models = manager_->get_loaded_models();
-    std::string current = manager_->get_current_model();
+    const std::string current = default_model_for(caller);
 
     json models_array = json::array();
 
     // Add LLM models (from ModelManager)
     for (const auto& model : models) {
+        if (!caller.may_use(model)) continue;
         std::string model_type = "llm";  // Default type for models in ModelManager
         // `memory_bytes` is the bridge's tracked GPU residency for the model.
         // CPU-only loads intentionally report zero here, so do not label them
@@ -1722,6 +1836,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     const std::string diffusion_device =
         llama_supports_gpu_offload() ? "gpu" : "cpu";
     for (const auto& model : diffusion_models) {
+        if (!caller.may_use(model)) continue;
         // Check if this model should be included based on filter
         if (!type_filter.empty() && type_filter != "diffusion" && type_filter != "sd" && type_filter != "image") {
             continue;  // Skip diffusion models if filtering for other types
@@ -1743,7 +1858,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     // Add vision models (from shared MultimodalBridge)
     auto* multimodal_bridge_ptr = get_multimodal_bridge();
     const std::string vision_model_name = multimodal_bridge_ptr->get_model_name();
-    if (!vision_model_name.empty()) {
+    if (!vision_model_name.empty() && caller.may_use(vision_model_name)) {
         // Check if this model should be included based on filter
         if (type_filter.empty() || type_filter == "vision" || type_filter == "vl" || type_filter == "multimodal") {
             models_array.push_back({
@@ -1775,6 +1890,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
 // ============================================================================
 
 void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE: Acquire slot before ANY model/GPU operations ===
@@ -1813,32 +1929,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 return;
             }
         }
-        auto loaded_for_route = manager_->get_loaded_models();
-        std::vector<ModelType> types_for_route;
-        types_for_route.reserve(loaded_for_route.size());
-        for (const auto& loaded_name : loaded_for_route) {
-            types_for_route.push_back(manager_->get_model_type(loaded_name));
-        }
-        std::vector<ModelLoad> loads_for_route;
-        loads_for_route.reserve(loaded_for_route.size());
-        {
-            std::lock_guard<std::mutex> metrics_lock(model_metrics_mutex_);
-            for (const auto& loaded_name : loaded_for_route) {
-                ModelLoad load;
-                const auto it = model_metrics_.find(loaded_name);
-                if (it != model_metrics_.end()) {
-                    load.in_flight = it->second.in_flight;
-                    load.average_latency_ms = it->second.requests > 0
-                        ? it->second.total_latency_ms / static_cast<double>(it->second.requests)
-                        : 0.0;
-                }
-                loads_for_route.push_back(load);
-            }
-        }
-        const auto route = RequestRouter::choose(route_request, loaded_for_route,
-                                                 types_for_route, manager_->get_current_model(),
-                                                 loads_for_route,
-                                                 routing_cursor_.fetch_add(1, std::memory_order_relaxed));
+        if (!check_model_allowed(caller, model, res)) return;
+        const auto route = choose_scheduled_model(route_request, caller);
         if (!route.accepted) {
             send_error(res, route.error, "route_rejected", 422);
             return;
@@ -1962,7 +2054,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             res.set_header("Connection", "keep-alive");
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, chat_messages, options, completion_id, created, current_model, usage_json](
+                [this, caller, chat_messages, options, completion_id, created, current_model, usage_json](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     ChatStats stats;
                     const auto send_chunk = [&](json delta, json finish_reason, bool last) {
@@ -2019,7 +2111,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     sink.done();
 
                     total_tokens_ += stats.generated_tokens;
-                    record_chat_metrics(current_model, stats);
+                    record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (stats.error.empty() && !stats.raw_reply.empty()) {
                         manager_->get_bridge()->compact_chat(
@@ -2050,7 +2142,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             }
 
             total_tokens_ += stats.generated_tokens;
-            record_chat_metrics(current_model, stats);
+            record_chat_metrics(caller, current_model, stats);
 
             const bool cache_hit = stats.reused_tokens > 0;
             json response = {
@@ -2089,6 +2181,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
 // ============================================================================
 
 void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE: Acquire slot before ANY model/GPU operations ===
@@ -2118,15 +2211,16 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         std::string validation_error;
         std::string model;
         if (!read_bounded_string(
-                body, "model", manager_->get_current_model(),
+                body, "model", default_model_for(caller),
                 limits::kMaximumStringBytes, true, model, validation_error)) {
             send_error(res, validation_error);
             return;
         }
+        if (!check_model_allowed(caller, model, res)) return;
         RouteRequest scheduled_request;
         scheduled_request.requested_model = model;
         scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request);
+        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
         if (!scheduled_route.accepted) {
             send_error(res, scheduled_route.error, "route_rejected", 422);
             return;
@@ -2387,7 +2481,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, chat_messages, options, message_id, current_model](
+                [this, caller, chat_messages, options, message_id, current_model](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     const auto send_event = [&sink](const char* event, const json& data) {
                         const std::string text = std::string("event: ") + event +
@@ -2474,7 +2568,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     sink.done();
 
                     total_tokens_ += stats.generated_tokens;
-                    record_chat_metrics(current_model, stats);
+                    record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (!stats.raw_reply.empty()) {
                         manager_->get_bridge()->compact_chat(
@@ -2509,7 +2603,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             result = chat::visible_reply(result);
 
             total_tokens_ += stats.generated_tokens;
-            record_chat_metrics(current_model, stats);
+            record_chat_metrics(caller, current_model, stats);
 
             // Check if the response contains a tool call or thinking
             json content_array = json::array();
@@ -3818,6 +3912,7 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
 // ============================================================================
 
 void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE ===
@@ -3847,15 +3942,16 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
 
         std::string model;
         if (!read_bounded_string(
-                body, "model", manager_->get_current_model(),
+                body, "model", default_model_for(caller),
                 limits::kMaximumStringBytes, true, model, validation_error)) {
             send_error(res, validation_error);
             return;
         }
+        if (!check_model_allowed(caller, model, res)) return;
         RouteRequest scheduled_request;
         scheduled_request.requested_model = model;
         scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request);
+        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
         if (!scheduled_route.accepted) {
             send_error(res, scheduled_route.error, "route_rejected", 422);
             return;
@@ -3899,9 +3995,10 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
         auto start_time = std::chrono::high_resolution_clock::now();
 
         size_t actual_tokens = 0;
+        size_t prompt_tokens = 0;
         std::string result = manager_->generate_for_model(
             current_model, prompt, static_cast<size_t>(max_tokens), &actual_tokens,
-            temperature, top_p, top_k, repeat_penalty
+            temperature, top_p, top_k, repeat_penalty, &prompt_tokens
         );
 
         auto end_time = std::chrono::high_resolution_clock::now();
@@ -3911,7 +4008,12 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
         double tokens_per_second = (generation_time > 0) ? (tokens / generation_time) : 0;
 
         total_tokens_ += tokens;
-        record_model_metrics(current_model, static_cast<uint64_t>(tokens), generation_time * 1000.0);
+        UsageAmount used;
+        used.requests = 1;
+        used.input_tokens = prompt_tokens;
+        used.output_tokens = static_cast<uint64_t>(tokens);
+        used.latency_ms = generation_time * 1000.0;
+        record_usage(caller, current_model, used);
 
         json response = {
             {"status", "success"},
@@ -3933,6 +4035,7 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
 }
 
 void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE ===
@@ -3955,15 +4058,16 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         std::string validation_error;
         std::string model;
         if (!read_bounded_string(
-                body, "model", manager_->get_current_model(),
+                body, "model", default_model_for(caller),
                 limits::kMaximumStringBytes, true, model, validation_error)) {
             send_error(res, validation_error);
             return;
         }
+        if (!check_model_allowed(caller, model, res)) return;
         RouteRequest scheduled_request;
         scheduled_request.requested_model = model;
         scheduled_request.modality = "text";
-        const auto scheduled_route = choose_scheduled_model(scheduled_request);
+        const auto scheduled_route = choose_scheduled_model(scheduled_request, caller);
         if (!scheduled_route.accepted) {
             send_error(res, scheduled_route.error, "route_rejected", 422);
             return;
@@ -4126,6 +4230,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         json results_array = json::array();
         int successful = 0;
         int total_generated_tokens = 0;
+        size_t total_prompt_tokens = 0;
         for (size_t i = 0; i < results.size(); ++i) {
             json result_obj = {
                 {"index", static_cast<int>(i)},
@@ -4150,6 +4255,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             if (results[i].success) {
                 successful++;
                 total_generated_tokens += static_cast<int>(results[i].tokens_generated);
+                total_prompt_tokens += results[i].prompt_tokens;
             }
         }
 
@@ -4158,8 +4264,12 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         // Update aggregate metrics
         total_requests_.fetch_add(static_cast<uint64_t>(items.size()));
         total_tokens_ += total_generated_tokens;
-        record_model_metrics(current_model, static_cast<uint64_t>(total_generated_tokens),
-                             total_time * 1000.0, static_cast<uint64_t>(items.size()));
+        UsageAmount used;
+        used.requests = items.size();
+        used.input_tokens = total_prompt_tokens;
+        used.output_tokens = static_cast<uint64_t>(total_generated_tokens);
+        used.latency_ms = total_time * 1000.0;
+        record_usage(caller, current_model, used);
 
         json response = {
             {"status", "success"},
@@ -4187,6 +4297,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
 
 void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httplib::Response& res) {
 #ifdef SNAPLLM_HAS_DIFFUSION
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE ===
@@ -4255,13 +4366,17 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
         auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
 
         // Check if model is loaded
+        if (!check_model_allowed(caller, model, res)) return;
         if (model.empty()) {
-            auto loaded = diffusion_bridge->get_loaded_models();
-            if (loaded.empty()) {
-                send_error(res, "No diffusion model loaded", "no_model", 400);
+            const auto loaded = diffusion_bridge->get_loaded_models();
+            const auto usable = std::find_if(loaded.begin(), loaded.end(),
+                [&](const std::string& name) { return caller.may_use(name); });
+            if (usable == loaded.end()) {
+                send_error(res, loaded.empty() ? "No diffusion model loaded"
+                    : "None of the image models that this API key may use is loaded", "no_model", 400);
                 return;
             }
-            model = loaded[0];
+            model = *usable;
         }
 
         if (!diffusion_bridge->is_model_loaded(model)) {
@@ -4332,7 +4447,10 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
             {"height", height}
         };
 
-        record_model_metrics(model, 0, generation_time * 1000.0);
+        UsageAmount used;  // Image models do not count tokens
+        used.requests = 1;
+        used.latency_ms = generation_time * 1000.0;
+        record_usage(caller, model, used);
         send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
@@ -4356,6 +4474,7 @@ void SnapLLMServer::handle_diffusion_video(const httplib::Request& req, httplib:
 
 void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib::Response& res) {
 #ifdef SNAPLLM_HAS_MULTIMODAL
+    const Caller caller = identify(req);
     total_requests_++;
 
     // === INFERENCE GATE ===
@@ -4448,6 +4567,8 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             send_error(res, "No multimodal model loaded. Load a vision model first via POST /api/v1/models/load with model_type='vision' and mmproj_path", "no_model", 400);
             return;
         }
+        const std::string vision_model = multimodal_bridge->get_model_name();
+        if (!check_model_allowed(caller, vision_model, res)) return;
 
         // Decode all images and prepare inputs
         std::vector<ImageInput> images;
@@ -4515,15 +4636,18 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
         json response = {
             {"status", "success"},
             {"response", result.response},
-            {"model", multimodal_bridge->get_model_name()},
+            {"model", vision_model},
             {"generation_time_s", generation_time},
             {"tokens_per_second", result.tokens_per_second}
         };
 
         total_tokens_ += result.tokens_generated;
-        record_model_metrics(multimodal_bridge->get_model_name(),
-                             static_cast<uint64_t>(result.tokens_generated),
-                             generation_time * 1000.0);
+        UsageAmount used;
+        used.requests = 1;
+        used.input_tokens = static_cast<uint64_t>(result.prompt_tokens);
+        used.output_tokens = static_cast<uint64_t>(result.tokens_generated);
+        used.latency_ms = generation_time * 1000.0;
+        record_usage(caller, vision_model, used);
         send_json(res, dump_response(response));
 
     } catch (const json::exception&) {
@@ -4617,6 +4741,7 @@ void SnapLLMServer::handle_websocket_upgrade(const httplib::Request& req, httpli
 // ============================================================================
 
 void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
     // === INFERENCE GATE: Context ingestion runs inference to build KV cache ===
     if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
         total_errors_++;
@@ -4727,6 +4852,12 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
 
         // Get metadata for response
         auto metadata = context_manager_->get_metadata(handle);
+        UsageAmount used;
+        used.requests = 1;
+        used.input_tokens = metadata ? metadata->token_count : 0;
+        used.cached_tokens = outcome.reused ? used.input_tokens : 0;
+        used.latency_ms = ingest_time_ms;
+        record_usage(caller, model_id, used);
 
         json response = {
             {"status", "success"},
@@ -4856,6 +4987,7 @@ void SnapLLMServer::handle_context_get(const httplib::Request& req, httplib::Res
 }
 
 void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::Response& res, const std::string& context_id) {
+    const Caller caller = identify(req);
     // === INFERENCE GATE: Context query runs inference ===
     if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
         total_errors_++;
@@ -4957,6 +5089,17 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
                 std::chrono::steady_clock::now() - start).count();
         };
 
+        const auto record = [this, caller, model = metadata->model_id](
+                                const ContextQueryResult& result, double total_time_ms) {
+            UsageAmount used;
+            used.requests = 1;
+            used.input_tokens = result.usage.context_tokens + result.usage.query_tokens;
+            used.cached_tokens = result.usage.context_tokens;
+            used.output_tokens = result.usage.generated_tokens;
+            used.latency_ms = total_time_ms;
+            record_usage(caller, model, used);
+        };
+
         if (stream) {
             // Known before streaming starts, so it can still set the HTTP status
             if (!manager_->is_loaded(metadata->model_id)) {
@@ -4968,7 +5111,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             res.set_header("Connection", "keep-alive");
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
-                [this, handle, query, config, error_status, to_json, milliseconds_since](
+                [this, handle, query, config, error_status, to_json, milliseconds_since, record](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     const auto send = [&sink](const std::string& data) {
                         const std::string event = "data: " + data + "\n\n";
@@ -4990,6 +5133,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
                         },
                         config);
                     if (result.ok()) {
+                        record(result, milliseconds_since(start));
                         send(dump_response(to_json(result, milliseconds_since(start))));
                     } else {
                         total_errors_++;
@@ -5018,6 +5162,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             return;
         }
         const double total_time_ms = milliseconds_since(start);
+        record(result, total_time_ms);
         send_json(res, dump_response(to_json(result, total_time_ms)));
 
         std::cout << "[Server] Query completed in " << total_time_ms << "ms"

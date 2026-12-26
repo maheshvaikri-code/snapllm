@@ -27,6 +27,8 @@ import {
   ArrowRight,
   Command,
   Cpu,
+  KeyRound,
+  Coins,
 } from 'lucide-react';
 import { useAppStore, useModelStore, useChatStore } from '../store';
 import { useActivateModel } from '../hooks/useActivateModel';
@@ -72,6 +74,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     { id: 'nav-switch', title: 'Go to Quick Switch', icon: Zap, category: 'Navigation', action: () => { navigate('/switch'); onClose(); } },
     { id: 'nav-playground', title: 'Go to API Playground', icon: Code2, category: 'Navigation', action: () => { navigate('/playground'); onClose(); } },
     { id: 'nav-metrics', title: 'Go to Metrics', icon: BarChart3, category: 'Navigation', action: () => { navigate('/metrics'); onClose(); } },
+    { id: 'nav-keys', title: 'Go to API Keys', icon: KeyRound, category: 'Navigation', action: () => { navigate('/keys'); onClose(); } },
+    { id: 'nav-usage', title: 'Go to Usage', icon: Coins, category: 'Navigation', keywords: ['tokens', 'cost', 'csv'], action: () => { navigate('/usage'); onClose(); } },
     { id: 'nav-settings', title: 'Go to Server Settings', icon: Settings, category: 'Navigation', shortcut: '⌘,', action: () => { navigate('/settings'); onClose(); } },
     { id: 'nav-about', title: 'Go to About', icon: Info, category: 'Navigation', action: () => { navigate('/about'); onClose(); } },
     { id: 'nav-help', title: 'Go to Help & Docs', icon: HelpCircle, category: 'Navigation', action: () => { navigate('/help'); onClose(); } },

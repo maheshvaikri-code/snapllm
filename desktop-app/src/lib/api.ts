@@ -1602,3 +1602,83 @@ export const getApiTransportBaseUrl = (): string => API_TRANSPORT_BASE_URL;
 export const getApiVersion = (): string => 'v1';
 
 export default api;
+
+// ============================================================================
+// Named API Keys & Usage
+// ============================================================================
+
+export interface UsageAmount {
+  requests: number;
+  input_tokens: number;
+  /** Part of the input that was still loaded */
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  latency_ms: number;
+}
+
+/** 0 and an empty list mean "no limit". */
+export interface ApiKeySettings {
+  name: string;
+  allowed_models: string[];
+  requests_per_minute: number;
+  tokens_per_day: number;
+  tokens_per_month: number;
+}
+
+export interface NamedApiKey extends ApiKeySettings {
+  id: string;
+  hint: string;
+  created_at: number;
+  enabled: boolean;
+  last_used_at: number | null;
+  today: UsageAmount;
+  this_month: UsageAmount;
+}
+
+export interface ApiKeyListResponse {
+  keys: NamedApiKey[];
+  /** False when programs on this computer can leave out their key */
+  key_required: boolean;
+  server_date: string;
+}
+
+export interface UsageRow extends UsageAmount {
+  date: string;
+  key_id: string;
+  key_name: string;
+  model: string;
+}
+
+export interface UsageResponse {
+  from: string;
+  to: string;
+  server_date: string;
+  total: UsageAmount;
+  rows: UsageRow[];
+}
+
+export const listApiKeys = async (): Promise<ApiKeyListResponse> => (await api.get('/keys')).data;
+
+/** The secret is only in this reply; the server does not store it. */
+export const createApiKey = async (
+  settings: ApiKeySettings,
+): Promise<{ api_key: string; key: NamedApiKey }> => (await api.post('/keys', settings)).data;
+
+export const updateApiKey = async (
+  id: string,
+  changes: Partial<ApiKeySettings & { enabled: boolean }>,
+): Promise<{ key: NamedApiKey }> => (await api.post(`/keys/${encodeURIComponent(id)}`, changes)).data;
+
+export const deleteApiKey = async (id: string): Promise<void> => {
+  await api.delete(`/keys/${encodeURIComponent(id)}`);
+};
+
+export const getUsage = async (days: number): Promise<UsageResponse> =>
+  (await api.get('/usage', { params: { days } })).data;
+
+export const getUsageCsv = async (days: number, keyId?: string): Promise<Blob> =>
+  (await api.get('/usage', {
+    params: { days, format: 'csv', ...(keyId ? { key_id: keyId } : {}) },
+    responseType: 'blob',
+  })).data;

@@ -15,6 +15,11 @@
  *   POST /api/v1/config               - Save settings, applying what can be applied live
  *   POST /api/v1/auth/key             - Set or generate the API key
  *   POST /api/v1/server/restart       - Restart the server process
+ *   GET  /api/v1/keys                 - List named API keys
+ *   POST /api/v1/keys                 - Create a named API key
+ *   POST /api/v1/keys/:id             - Change a named API key
+ *   DELETE /api/v1/keys/:id           - Delete a named API key
+ *   GET  /api/v1/usage                - Requests and tokens per day, key and model
  *   GET  /api/v1/models               - List models (extended format)
  *   POST /api/v1/models/load          - Load a model
  *   POST /api/v1/models/switch        - Switch active model
@@ -44,6 +49,7 @@
 
 #pragma once
 
+#include "access_control.h"
 #include "model_manager.h"
 #include "request_router.h"
 #include "context_manager.h"
@@ -186,6 +192,8 @@ private:
     std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
     std::unique_ptr<ContextManager> context_manager_;
+    std::unique_ptr<ApiKeyStore> api_keys_;
+    std::unique_ptr<UsageStore> usage_;
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -224,14 +232,22 @@ private:
     std::mutex model_metrics_mutex_;
     std::atomic<uint64_t> routing_cursor_{0};
 
-    void record_chat_metrics(const std::string& model_id, const ChatStats& stats);
+    void record_chat_metrics(const Caller& caller, const std::string& model_id,
+                             const ChatStats& stats);
     /// Chat options as set in Settings.
     ChatOptions default_chat_options() const;
-    void record_model_metrics(const std::string& model_id, uint64_t tokens_generated,
-                              double latency_ms, uint64_t request_count = 1);
+    /// Adds to the live metrics of the model and to the saved usage of the caller.
+    void record_usage(const Caller& caller, const std::string& model_id,
+                      const UsageAmount& amount);
     void model_request_started(const std::string& model_id);
     void model_request_finished(const std::string& model_id);
-    RouteDecision choose_scheduled_model(const RouteRequest& request);
+    /// Chooses among the loaded models that the caller may use.
+    RouteDecision choose_scheduled_model(const RouteRequest& request, const Caller& caller);
+    /// The selected model, or empty if the caller may not use it.
+    std::string default_model_for(const Caller& caller) const;
+    /// Sends an error and returns false if the caller may not use this model.
+    bool check_model_allowed(const Caller& caller, const std::string& model,
+                             httplib::Response& res);
 
     // Route setup
     void setup_routes();
@@ -239,11 +255,20 @@ private:
     bool authorize_request(const httplib::Request& req, httplib::Response& res,
                            bool require_authentication);
     bool dispatch_post(const httplib::Request& req, httplib::Response& res);
+    /// Who sent the request, judged by its key.
+    Caller identify(const httplib::Request& req) const;
     std::string current_api_key() const;
     void handle_api_key_update(const httplib::Request& req, httplib::Response& res);
     void handle_restart(const httplib::Request& req, httplib::Response& res);
 
     // === Endpoint Handlers ===
+
+    // Named API keys and token usage (server_access.cpp)
+    void handle_keys_list(const httplib::Request& req, httplib::Response& res);
+    void handle_key_create(const httplib::Request& req, httplib::Response& res);
+    void handle_key_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_usage(const httplib::Request& req, httplib::Response& res);
 
     // Health & Info
     void handle_health(const httplib::Request& req, httplib::Response& res);

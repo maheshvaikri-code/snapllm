@@ -1,0 +1,492 @@
+#include "snapllm/access_control.h"
+
+#include "snapllm/server_security.h"
+
+#include "nlohmann/json.hpp"
+
+extern "C" {
+#include "sha256.h"
+}
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+
+namespace snapllm {
+namespace {
+
+using json = nlohmann::json;
+
+constexpr int kFileVersion = 1;
+constexpr size_t kMaxNameBytes = 100;
+constexpr size_t kHintLength = 4;
+constexpr auto kWriteDelay = std::chrono::seconds(3);
+
+std::string hash_of(std::string_view secret) {
+    unsigned char digest[SHA256_DIGEST_SIZE]{};
+    sha256_hash(digest, reinterpret_cast<const unsigned char*>(secret.data()), secret.size());
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string text;
+    for (const unsigned char byte : digest) {
+        text += kHex[byte >> 4];
+        text += kHex[byte & 15];
+    }
+    return text;
+}
+
+std::tm local_time(std::time_t time) {
+    std::tm parts{};
+#ifdef _WIN32
+    localtime_s(&parts, &time);
+#else
+    localtime_r(&time, &parts);
+#endif
+    return parts;
+}
+
+std::string format_date(const std::tm& parts) {
+    char text[16];
+    std::strftime(text, sizeof(text), "%Y-%m-%d", &parts);
+    return text;
+}
+
+/// Midnight `days` days from now, or on the first of a later month.
+std::time_t local_midnight(std::time_t now, int days, int months = 0) {
+    std::tm parts = local_time(now);
+    parts.tm_hour = parts.tm_min = parts.tm_sec = 0;
+    parts.tm_isdst = -1;
+    if (months != 0) {
+        parts.tm_mon += months;
+        parts.tm_mday = 1;
+    } else {
+        parts.tm_mday += days;
+    }
+    return std::mktime(&parts);
+}
+
+json to_json(const ApiKey& key) {
+    return {
+        {"id", key.id}, {"name", key.name}, {"hint", key.hint}, {"hash", key.hash},
+        {"created_at", key.created_at}, {"enabled", key.enabled}, {"deleted", key.deleted},
+        {"allowed_models", key.limits.allowed_models},
+        {"requests_per_minute", key.limits.requests_per_minute},
+        {"tokens_per_day", key.limits.tokens_per_day},
+        {"tokens_per_month", key.limits.tokens_per_month}
+    };
+}
+
+ApiKey key_from_json(const json& item) {
+    ApiKey key;
+    key.id = item.at("id").get<std::string>();
+    key.name = item.at("name").get<std::string>();
+    key.hint = item.at("hint").get<std::string>();
+    key.hash = item.at("hash").get<std::string>();
+    key.created_at = item.at("created_at").get<int64_t>();
+    key.enabled = item.at("enabled").get<bool>();
+    key.deleted = item.at("deleted").get<bool>();
+    key.limits.allowed_models = item.at("allowed_models").get<std::vector<std::string>>();
+    key.limits.requests_per_minute = item.at("requests_per_minute").get<uint64_t>();
+    key.limits.tokens_per_day = item.at("tokens_per_day").get<uint64_t>();
+    key.limits.tokens_per_month = item.at("tokens_per_month").get<uint64_t>();
+    return key;
+}
+
+std::string csv_field(std::string text) {
+    if (!text.empty() && std::string("=+-@\t\r").find(text.front()) != std::string::npos) {
+        text.insert(text.begin(), '\'');
+    }
+    if (text.find_first_of(",\"\r\n") == std::string::npos) return text;
+    std::string quoted = "\"";
+    for (const char character : text) {
+        if (character == '"') quoted += '"';
+        quoted += character;
+    }
+    return quoted + '"';
+}
+
+}  // namespace
+
+bool Caller::may_use(const std::string& model) const {
+    if (role == Role::Admin) return true;
+    if (role != Role::User) return false;
+    const auto& allowed = limits.allowed_models;
+    return allowed.empty() || std::find(allowed.begin(), allowed.end(), model) != allowed.end();
+}
+
+// =============================================================================
+// Keys
+// =============================================================================
+
+ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
+    std::error_code error;
+    if (!std::filesystem::exists(path_, error) && !error) return;
+    try {
+        std::ifstream input(path_, std::ios::binary);
+        const json content = json::parse(input);
+        if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+        for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
+    } catch (const std::exception& e) {
+        keys_.clear();
+        damaged_ = true;
+        std::cerr << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
+                  << e.what() << std::endl;
+    }
+}
+
+bool ApiKeyStore::save(const std::vector<ApiKey>& keys, std::string& error) {
+    if (damaged_) {
+        error = "The key file is damaged. Repair or remove it, then restart the server.";
+        return false;
+    }
+    json items = json::array();
+    for (const auto& key : keys) items.push_back(to_json(key));
+    const json content = {{"version", kFileVersion}, {"keys", std::move(items)}};
+    if (!security::write_private_file(path_, content.dump(2) + "\n")) {
+        error = "The key file could not be written";
+        return false;
+    }
+    return true;
+}
+
+static bool same_name(const std::string& a, const std::string& b) {
+    const auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [&](unsigned char x, unsigned char y) {
+        return lower(x) == lower(y);
+    });
+}
+
+std::string ApiKeyStore::check_name(const std::string& name, const std::string& own_id) const {
+    if (name.empty() || name.size() > kMaxNameBytes ||
+        std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+        return "The name must have 1 to 100 characters";
+    }
+    for (const auto& key : keys_) {
+        if (!key.deleted && key.id != own_id && same_name(key.name, name)) {
+            return "Another key already has this name";
+        }
+    }
+    return {};
+}
+
+std::pair<ApiKey, std::string> ApiKeyStore::create(
+    const std::string& name, const ApiKeyLimits& limits, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    error = check_name(name, {});
+    if (error.empty() && static_cast<size_t>(std::count_if(keys_.begin(), keys_.end(),
+            [](const ApiKey& key) { return !key.deleted; })) >= kMaxKeys) {
+        error = "There are too many keys. Delete some first.";
+    }
+    if (!error.empty()) return {};
+
+    const std::string secret = std::string(kPrefix) + security::generate_api_key();
+    ApiKey key;
+    key.id = "key_" + security::generate_api_key().substr(0, 16);
+    key.name = name;
+    key.hint = secret.substr(secret.size() - kHintLength);
+    key.hash = hash_of(secret);
+    key.created_at = static_cast<int64_t>(std::time(nullptr));
+    key.limits = limits;
+
+    auto keys = keys_;
+    keys.push_back(key);
+    if (!save(keys, error)) return {};
+    keys_ = std::move(keys);
+    return {key, secret};
+}
+
+bool ApiKeyStore::update(const std::string& id, const std::string& name, bool enabled,
+                         const ApiKeyLimits& limits, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto keys = keys_;
+    const auto key = std::find_if(keys.begin(), keys.end(), [&](const ApiKey& item) {
+        return !item.deleted && item.id == id;
+    });
+    if (key == keys.end()) {
+        error = "Key not found";
+        return false;
+    }
+    error = check_name(name, id);
+    if (!error.empty()) return false;
+    key->name = name;
+    key->enabled = enabled;
+    key->limits = limits;
+    if (!save(keys, error)) return false;
+    keys_ = std::move(keys);
+    return true;
+}
+
+bool ApiKeyStore::remove(const std::string& id, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto keys = keys_;
+    const auto key = std::find_if(keys.begin(), keys.end(), [&](const ApiKey& item) {
+        return !item.deleted && item.id == id;
+    });
+    if (key == keys.end()) {
+        error = "Key not found";
+        return false;
+    }
+    key->deleted = true;
+    key->enabled = false;
+    key->hash.clear();
+    if (!save(keys, error)) return false;
+    keys_ = std::move(keys);
+    return true;
+}
+
+std::optional<ApiKey> ApiKeyStore::get(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& key : keys_) {
+        if (!key.deleted && key.id == id) return key;
+    }
+    return std::nullopt;
+}
+
+std::optional<ApiKey> ApiKeyStore::find(std::string_view secret) const {
+    if (secret.substr(0, kPrefix.size()) != kPrefix ||
+        secret.size() > security::kMaximumApiKeyBytes) {
+        return std::nullopt;
+    }
+    const std::string hash = hash_of(secret);
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& key : keys_) {
+        if (key.enabled && !key.deleted && security::constant_time_equal(key.hash, hash)) return key;
+    }
+    return std::nullopt;
+}
+
+std::vector<ApiKey> ApiKeyStore::list() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ApiKey> keys;
+    std::copy_if(keys_.begin(), keys_.end(), std::back_inserter(keys),
+                 [](const ApiKey& key) { return !key.deleted; });
+    return keys;
+}
+
+std::string ApiKeyStore::name_of(const std::string& id) const {
+    if (id == Caller::kAdminId) return "Admin";
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& key : keys_) {
+        if (key.id == id) return key.deleted ? key.name + " (deleted)" : key.name;
+    }
+    return id;
+}
+
+// =============================================================================
+// Usage
+// =============================================================================
+
+UsageAmount& UsageAmount::operator+=(const UsageAmount& other) {
+    requests += other.requests;
+    input_tokens += other.input_tokens;
+    cached_tokens += other.cached_tokens;
+    output_tokens += other.output_tokens;
+    latency_ms += other.latency_ms;
+    return *this;
+}
+
+UsageStore::UsageStore(std::filesystem::path path, Clock clock)
+    : path_(std::move(path)),
+      clock_(clock ? std::move(clock) : Clock([] { return std::time(nullptr); })) {
+    load();
+    writer_ = std::thread([this] { write_loop(); });
+}
+
+UsageStore::~UsageStore() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    wake_.notify_all();
+    writer_.join();
+    flush();
+}
+
+void UsageStore::load() {
+    std::error_code error;
+    if (!std::filesystem::exists(path_, error) && !error) return;
+    try {
+        std::ifstream input(path_, std::ios::binary);
+        const json content = json::parse(input);
+        if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+        for (const auto& item : content.at("rows")) {
+            UsageAmount amount;
+            amount.requests = item.at("requests").get<uint64_t>();
+            amount.input_tokens = item.at("input_tokens").get<uint64_t>();
+            amount.cached_tokens = item.at("cached_tokens").get<uint64_t>();
+            amount.output_tokens = item.at("output_tokens").get<uint64_t>();
+            amount.latency_ms = item.at("latency_ms").get<double>();
+            days_[item.at("date").get<std::string>()]
+                 [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>()}] += amount;
+        }
+        last_used_ = content.at("last_used").get<std::unordered_map<std::string, int64_t>>();
+    } catch (const std::exception& e) {
+        days_.clear();
+        last_used_.clear();
+        auto aside = path_;
+        aside += ".damaged-" + std::to_string(clock_());
+        std::filesystem::rename(path_, aside, error);
+        std::cerr << "[Usage] " << path_ << " could not be read and was moved to " << aside
+                  << "; counting starts again: " << e.what() << std::endl;
+    }
+}
+
+void UsageStore::record(const std::string& key_id, const std::string& model,
+                        const UsageAmount& amount) {
+    {
+        const std::string today = date();
+        std::lock_guard<std::mutex> lock(mutex_);
+        days_[today][{key_id, model}] += amount;
+        last_used_[key_id] = static_cast<int64_t>(clock_());
+        changed_ = true;
+    }
+    wake_.notify_all();
+}
+
+std::optional<UsageStore::Refusal> UsageStore::admit(
+    const std::string& key_id, const ApiKeyLimits& limits) {
+    const std::time_t now = clock_();
+    const std::string today = date();
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto reached = [&](uint64_t limit, const std::string& from, const char* period,
+                             std::time_t until) -> std::optional<Refusal> {
+        if (limit == 0 || total_locked(from, key_id).tokens() < limit) return std::nullopt;
+        return Refusal{"This API key has used its " + std::to_string(limit) + " tokens for " + period,
+                       std::max<int64_t>(1, static_cast<int64_t>(until - now))};
+    };
+    if (auto refusal = reached(limits.tokens_per_month, today.substr(0, 8) + "01", "this month",
+                               local_midnight(now, 0, 1))) {
+        return refusal;
+    }
+    if (auto refusal = reached(limits.tokens_per_day, today, "today", local_midnight(now, 1))) {
+        return refusal;
+    }
+    if (limits.requests_per_minute > 0) {
+        auto& times = recent_[key_id];
+        while (!times.empty() && times.front() <= now - 60) times.pop_front();
+        if (times.size() >= limits.requests_per_minute) {
+            return Refusal{"This API key may send " + std::to_string(limits.requests_per_minute) +
+                               " requests per minute",
+                           std::max<int64_t>(1, static_cast<int64_t>(times.front() + 60 - now))};
+        }
+        times.push_back(now);
+    }
+    return std::nullopt;
+}
+
+std::vector<UsageRow> UsageStore::rows(const std::string& from, const std::string& to,
+                                       const std::string& key_id) const {
+    std::vector<UsageRow> result;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto day = days_.lower_bound(from); day != days_.end() && day->first <= to; ++day) {
+        for (const auto& [who, amount] : day->second) {
+            if (key_id.empty() || key_id == who.first) {
+                result.push_back({day->first, who.first, who.second, amount});
+            }
+        }
+    }
+    return result;
+}
+
+UsageAmount UsageStore::total_locked(const std::string& from, const std::string& key_id) const {
+    UsageAmount total;
+    for (auto day = days_.lower_bound(from); day != days_.end(); ++day) {
+        for (auto row = day->second.lower_bound({key_id, ""});
+             row != day->second.end() && row->first.first == key_id; ++row) {
+            total += row->second;
+        }
+    }
+    return total;
+}
+
+UsageAmount UsageStore::today(const std::string& key_id) const {
+    const std::string from = date();
+    std::lock_guard<std::mutex> lock(mutex_);
+    return total_locked(from, key_id);
+}
+
+UsageAmount UsageStore::this_month(const std::string& key_id) const {
+    const std::string from = date().substr(0, 8) + "01";
+    std::lock_guard<std::mutex> lock(mutex_);
+    return total_locked(from, key_id);
+}
+
+int64_t UsageStore::last_used(const std::string& key_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = last_used_.find(key_id);
+    return found == last_used_.end() ? 0 : found->second;
+}
+
+std::string UsageStore::date(int days) const {
+    return format_date(local_time(days == 0 ? clock_() : local_midnight(clock_(), days)));
+}
+
+bool UsageStore::is_date(const std::string& text) {
+    int year = 0, month = 0, day = 0;
+    char end = 0;
+    return text.size() == 10 && text[4] == '-' && text[7] == '-' &&
+           std::all_of(text.begin(), text.end(), [](char c) { return c == '-' || (c >= '0' && c <= '9'); }) &&
+           std::sscanf(text.c_str(), "%4d-%2d-%2d%c", &year, &month, &day, &end) == 3 &&
+           month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+bool UsageStore::flush() {
+    std::lock_guard<std::mutex> file_lock(file_mutex_);  // One writer; newest last
+    const std::string oldest = date(-kKeepDays);
+    json content;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!changed_) return true;
+        days_.erase(days_.begin(), days_.lower_bound(oldest));
+        json rows = json::array();
+        for (const auto& [day, amounts] : days_) {
+            for (const auto& [who, amount] : amounts) {
+                rows.push_back({
+                    {"date", day}, {"key_id", who.first}, {"model", who.second},
+                    {"requests", amount.requests}, {"input_tokens", amount.input_tokens},
+                    {"cached_tokens", amount.cached_tokens}, {"output_tokens", amount.output_tokens},
+                    {"latency_ms", amount.latency_ms}
+                });
+            }
+        }
+        content = {{"version", kFileVersion}, {"rows", std::move(rows)}, {"last_used", last_used_}};
+        changed_ = false;
+    }
+    if (security::write_private_file(
+            path_, content.dump(-1, ' ', false, json::error_handler_t::replace) + "\n")) {
+        return true;
+    }
+    std::cerr << "[Usage] " << path_ << " could not be written; trying again later" << std::endl;
+    std::lock_guard<std::mutex> lock(mutex_);
+    changed_ = true;
+    return false;
+}
+
+void UsageStore::write_loop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stopping_) {
+        wake_.wait(lock, [this] { return stopping_ || changed_; });
+        // Collect what follows shortly, and wait before retrying a failed write
+        if (wake_.wait_for(lock, kWriteDelay, [this] { return stopping_; })) return;
+        lock.unlock();
+        flush();
+        lock.lock();
+    }
+}
+
+std::string usage_csv(const std::vector<UsageRow>& rows,
+                      const std::function<std::string(const std::string&)>& key_name) {
+    std::string text = "date,key,key_id,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens\r\n";
+    for (const auto& row : rows) {
+        text += row.date + "," + csv_field(key_name(row.key_id)) + "," + csv_field(row.key_id) + "," +
+                csv_field(row.model) + "," + std::to_string(row.amount.requests) + "," +
+                std::to_string(row.amount.input_tokens) + "," +
+                std::to_string(row.amount.cached_tokens) + "," +
+                std::to_string(row.amount.output_tokens) + "," +
+                std::to_string(row.amount.tokens()) + "\r\n";
+    }
+    return text;
+}
+
+}  // namespace snapllm

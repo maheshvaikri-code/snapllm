@@ -157,7 +157,8 @@ std::string ModelManager::generate(const std::string& prompt, size_t max_tokens,
 std::string ModelManager::generate_for_model(const std::string& model_name,
                                              const std::string& prompt, size_t max_tokens,
                                              size_t* actual_tokens, float temperature,
-                                             float top_p, int top_k, float repeat_penalty) {
+                                             float top_p, int top_k, float repeat_penalty,
+                                             size_t* prompt_tokens) {
     const std::string selected_model = model_name;
     if (selected_model.empty()) {
         return "Error: No model selected. Call load_model() first.";
@@ -169,7 +170,7 @@ std::string ModelManager::generate_for_model(const std::string& model_name,
     }
 
     return bridge_->generate_text(selected_model, prompt, static_cast<int>(max_tokens), actual_tokens,
-                                  temperature, top_p, top_k, repeat_penalty);
+                                  temperature, top_p, top_k, repeat_penalty, prompt_tokens);
 }
 
 std::vector<std::string> ModelManager::generate_batch(const std::vector<std::string>& prompts, size_t max_tokens) {

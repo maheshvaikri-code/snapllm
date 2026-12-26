@@ -287,6 +287,12 @@
   }
 
   /* Modals */
+  /* Spacing utilities of a parent must not move the overlay */
+  .modal-backdrop,
+  .modal-container {
+    margin: 0 !important;
+  }
+
   .modal-backdrop {
     @apply fixed inset-0 z-50;
     @apply bg-black/50 backdrop-blur-sm;
@@ -692,6 +698,17 @@
 
 .cm-focused {
   @apply outline-none ring-2 ring-brand-500/50;
+}
+
+/* Chart colors, checked for color-blind readers on the card backgrounds */
+.usage-chart {
+  --series-input: #257de0;
+  --series-output: #f47230;
+}
+
+.dark .usage-chart {
+  --series-input: #338ced;
+  --series-output: #e76624;
 }
 
 /* Recharts */

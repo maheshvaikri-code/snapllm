@@ -147,6 +147,62 @@ origins with repeatable `--cors-origin` options or the comma-separated
 `SNAPLLM_CORS_ORIGINS` environment variable. Model and workspace paths are
 canonicalized and confined to their configured roots.
 
+### Named API Keys and Usage
+
+The key described above is the admin key. Named keys are for people and apps.
+Create them on the **API Keys** page, or with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/keys \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Website chatbot", "allowed_models": ["qwen3-8b"], "tokens_per_day": 100000}'
+```
+
+The reply contains `api_key`, which starts with `snapllm_`. It is shown only
+once, because the server stores only a hash of it.
+
+| Setting | Meaning |
+|---------|---------|
+| `name` | 1 to 100 characters, different from the other keys |
+| `allowed_models` | Model names; an empty list allows all models |
+| `requests_per_minute` | 0 means no limit |
+| `tokens_per_day`, `tokens_per_month` | Input plus output tokens; 0 means no limit |
+| `enabled` | `false` pauses the key (only when changing a key) |
+
+`POST /api/v1/keys/{id}` changes only the settings it is given, and
+`DELETE /api/v1/keys/{id}` deletes the key.
+
+A named key can call the chat, messages, generate, batch, vision and image
+endpoints, list the models it may use, and read its own usage. Other endpoints,
+and models it may not use, answer with status 403. When a limit is reached, the
+answer is 429 with a `Retry-After` header.
+
+- Days and months follow the clock and time zone of the server.
+- A reply that is being written when a token limit is reached is still finished,
+  so usage can end above the limit.
+- `requests_per_minute` counts a whole batch as one request. The usage report
+  counts each of its prompts.
+- Without an admin key (possible only on loopback), a program on the same computer
+  can leave out its key and has full access. Limits then apply only to programs
+  that send their key.
+
+`GET /api/v1/usage` returns requests and tokens per day, key and model. Choose the
+period with `days` (default 30, including today) or `from` and `to`
+(`YYYY-MM-DD`), one key with `key_id`, and `format=csv` for a spreadsheet:
+
+```bash
+curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -o usage.csv
+```
+
+`cached_tokens` is the part of `input_tokens` that was still loaded from an earlier
+message. Images count as requests without tokens. Summaries made by context
+compaction are not counted. Keys and usage are kept in `keys.json` and `usage.json`
+next to the server's config file. Usage is saved within about three seconds, for 400
+days. Servers that run at the same time each need their own config folder
+(`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
+
 ---
 
 ## OpenAI-Compatible API

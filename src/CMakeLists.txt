@@ -25,7 +25,9 @@ set(SNAPLLM_SOURCES
     workspace_metadata.cpp
     unified_model_manager.cpp
     server_limits.cpp
+    access_control.cpp          # Named API keys, limits and token usage
     server.cpp
+    server_access.cpp           # Named API key and usage endpoints
 )
 
 # Security policy helpers are isolated so their unit tests do not need the
@@ -188,6 +190,25 @@ if(BUILD_TESTING)
     )
     add_test(NAME server_security COMMAND snapllm_server_security_test)
 
+    add_executable(snapllm_access_control_test
+        ${CMAKE_SOURCE_DIR}/tests/access_control_test.cpp
+        access_control.cpp
+    )
+    target_include_directories(snapllm_access_control_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_access_control_test PRIVATE
+        snapllm_server_security vendor::hash)
+    if(NOT WIN32)
+        target_link_libraries(snapllm_access_control_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_access_control_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME access_control COMMAND snapllm_access_control_test)
+
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp
     )
@@ -270,6 +291,14 @@ if(BUILD_TESTING)
     target_link_libraries(snapllm_request_router_test PRIVATE snapllm)
     target_include_directories(snapllm_request_router_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_test(NAME request_router COMMAND snapllm_request_router_test)
+
+    # Named keys, limits and usage through a real server; needs no model
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
+        set_tests_properties(access_http PROPERTIES TIMEOUT 180)
+    endif()
 
     add_executable(snapllm_prefetch_engine_test
         ${CMAKE_SOURCE_DIR}/tests/prefetch_engine_test.cpp

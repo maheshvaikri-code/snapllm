@@ -218,6 +218,44 @@ data: [DONE]`,
     "temperature": 0.7
   }'`,
     },
+    {
+      method: 'POST',
+      path: '/api/v1/keys',
+      description: 'Create a named API key (admin key needed). The key is shown only in this reply. Limits are optional; 0 means no limit.',
+      requestBody: JSON.stringify({
+        name: 'Website chatbot',
+        allowed_models: ['my-model'],
+        requests_per_minute: 30,
+        tokens_per_day: 100000,
+        tokens_per_month: 0,
+      }, null, 2),
+      responseBody: JSON.stringify({
+        status: 'success',
+        api_key: 'snapllm_...',
+        key: { id: 'key_1a2b3c4d5e6f7a8b', name: 'Website chatbot', enabled: true },
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/keys \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "Website chatbot", "tokens_per_day": 100000}'`,
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/usage',
+      description: 'Requests and tokens per day, key and model. Choose the period with days, or from and to; add format=csv for a spreadsheet. A named key sees only its own usage.',
+      responseBody: JSON.stringify({
+        status: 'success',
+        from: '2026-01-01',
+        to: '2026-01-30',
+        total: { requests: 12, input_tokens: 5400, cached_tokens: 3100, output_tokens: 1900, total_tokens: 7300 },
+        rows: [{
+          date: '2026-01-30', key_id: 'admin', key_name: 'Admin', model: 'my-model',
+          requests: 12, input_tokens: 5400, cached_tokens: 3100, output_tokens: 1900,
+        }],
+      }, null, 2),
+      curlExample: `curl "${serverUrl}/api/v1/usage?days=30" \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY"`,
+    },
   ];
 
   const CopyButton = ({ text, id }: { text: string; id: string }) => (
