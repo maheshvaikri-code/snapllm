@@ -23,7 +23,7 @@ import {
   updateServerApiKey,
   waitForServerRestart,
 } from './api';
-import { loadedTextModels, resolveLoadedModelId } from './modelRouting';
+import { loadedTextModels, localTextModels, resolveLoadedModelId } from './modelRouting';
 import { DAEMON_HEALTH_POLL_INTERVAL_MS, getServerConnectionState } from '../hooks/useApi';
 
 const originalAdapter = api.defaults.adapter;
@@ -83,6 +83,9 @@ describe('desktop API contracts', () => {
     ];
     expect(loadedTextModels(models).map((model) => model.id)).toEqual(['chat', 'legacy']);
     expect(loadedTextModels(undefined)).toEqual([]);
+    const remote = { id: 'gpu/chat', status: 'loaded', type: 'llm', server: 'gpu' };
+    expect(loadedTextModels([...models, remote])).toHaveLength(3);
+    expect(localTextModels([...models, remote]).map((model) => model.id)).toEqual(['chat', 'legacy']);
   });
 
   it('classifies models by file name and ignores parent folders', () => {

@@ -15,6 +15,7 @@ const routes = [
   ['/compare', 'A/B Compare'],
   ['/switch', 'Quick Switch'],
   ['/routes', 'Routes'],
+  ['/servers', 'Servers'],
   ['/contexts', 'vPID L2 Contexts'],
   ['/playground', 'API Playground'],
   ['/batch', 'Batch Processing'],
@@ -66,6 +67,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['A/B Compare', '/compare'],
     ['Quick Switch', '/switch'],
     ['Routes', '/routes'],
+    ['Servers', '/servers'],
     ['vPID L2 Contexts', '/contexts'],
     ['API Playground', '/playground'],
     ['Batch Processing', '/batch'],
@@ -501,4 +503,59 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   await page.getByRole('button', { name: 'Download CSV' }).click();
   expect((await download).suggestedFilename()).toBe('snapllm-usage-2026-01-01-to-2026-01-30.csv');
   expect(csvUrl).toContain('key_id=key_1');
+});
+
+test('servers page connects, edits and deletes a server', async ({ page }) => {
+  const reply = (route: Route, body: unknown, status = 200) =>
+    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  let servers: Array<Record<string, unknown>> = [];
+  let sent: Record<string, unknown> = {};
+  await page.route('**/api/v1/servers', (route) => {
+    if (route.request().method() === 'GET') return reply(route, { status: 'success', servers, https_supported: false });
+    sent = route.request().postDataJSON();
+    const online = sent.enabled && sent.url === 'http://localhost:8000';
+    servers = [{
+      name: sent.name, url: sent.url, enabled: sent.enabled, has_api_key: sent.api_key !== '',
+      state: !sent.enabled ? 'off' : online ? 'online' : 'offline', latency_ms: 3,
+      error: online ? null : 'No connection. Is it running, and is the address right?',
+      models: online ? ['org/big-model'] : [],
+    }];
+    return reply(route, { status: 'success', server: servers[0] });
+  });
+  await page.route('**/api/v1/servers/*', (route) => {
+    servers = [];
+    return reply(route, { status: 'success' });
+  });
+
+  await page.goto('/servers');
+  await expect(page.getByText('No servers yet')).toBeVisible();
+  await page.getByRole('button', { name: /^vLLM/ }).click();
+  const address = page.getByLabel('Address');
+  await expect(address).toHaveValue('http://localhost:8000');
+  await expect(page.getByText('Its models are called vllm/model-name')).toBeVisible();
+  await address.fill('https://example.com');
+  await expect(page.getByText('This build of SnapLLM cannot use https:// addresses')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeDisabled();
+  await address.fill('http://localhost:8000');
+  await page.getByLabel('API key').fill('secret');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const card = page.getByTestId('server-vllm');
+  await expect(card.getByText('Online', { exact: true })).toBeVisible();
+  await expect(card.getByText('org/big-model')).toBeVisible();
+  expect(sent).toEqual({ name: 'vllm', url: 'http://localhost:8000', enabled: true, api_key: 'secret' });
+
+  await page.getByRole('button', { name: 'Edit vllm' }).click();
+  await expect(page.getByPlaceholder('Leave empty to keep the saved key')).toHaveValue('');
+  await page.getByLabel('Name', { exact: true }).fill('gpu box');
+  await expect(page.getByText('Use only letters, digits, dots, dashes and underscores')).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill('gpu');
+  await address.fill('http://localhost:9');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByTestId('server-gpu').getByText(/No connection/)).toBeVisible();
+  expect(sent).toEqual({ name: 'gpu', url: 'http://localhost:9', enabled: true, previous_name: 'vllm' });
+
+  await page.getByRole('button', { name: 'Delete gpu' }).click();
+  await page.getByRole('button', { name: 'Delete server' }).click();
+  await expect(page.getByText('No servers yet')).toBeVisible();
 });

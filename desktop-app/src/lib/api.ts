@@ -244,6 +244,8 @@ export interface ModelInfo {
   engine?: string;
   strategy?: string;
   device?: string;
+  /** Set if the model runs on another server */
+  server?: string;
   status?: string;
   ram_usage_mb?: number;
   load_time_ms?: number;
@@ -1712,4 +1714,43 @@ export const saveRoute = async (settings: ModelRouteSettings, previousName?: str
 
 export const deleteRoute = async (name: string): Promise<void> => {
   await api.delete(`/routes/${encodeURIComponent(name)}`);
+};
+
+// ============================================================================
+// Other Servers
+// ============================================================================
+
+export interface RemoteServerSettings {
+  name: string;
+  url: string;
+  enabled: boolean;
+  /** Left out to keep the saved key; empty to remove it */
+  api_key?: string;
+}
+
+export interface RemoteServer {
+  name: string;
+  url: string;
+  enabled: boolean;
+  has_api_key: boolean;
+  state: 'online' | 'offline' | 'checking' | 'off';
+  /** Why it is offline */
+  error: string | null;
+  /** As the server names them; here they are called "<server>/<model>" */
+  models: string[];
+  latency_ms: number;
+}
+
+export const listServers = async (): Promise<{ servers: RemoteServer[]; https_supported: boolean }> =>
+  (await api.get('/servers')).data;
+
+/** Connects a server, or changes the one called `previousName`. */
+export const saveServer = async (settings: RemoteServerSettings, previousName?: string): Promise<RemoteServer> =>
+  (await api.post('/servers', { ...settings, ...(previousName ? { previous_name: previousName } : {}) })).data.server;
+
+export const checkServer = async (name: string): Promise<RemoteServer> =>
+  (await api.post(`/servers/${encodeURIComponent(name)}/check`)).data.server;
+
+export const deleteServer = async (name: string): Promise<void> => {
+  await api.delete(`/servers/${encodeURIComponent(name)}`);
 };

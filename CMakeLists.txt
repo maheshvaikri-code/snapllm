@@ -43,6 +43,7 @@ option(SNAPLLM_OPENMP "Enable OpenMP for parallel processing" ON)
 option(SNAPLLM_ENABLE_DIFFUSION "Enable image generation support" ON)
 option(SNAPLLM_ENABLE_MULTIMODAL "Enable multimodal (vision/audio) support" ON)
 option(SNAPLLM_ENABLE_PYTHON_BINDINGS "Enable Python bindings (pybind11)" OFF)
+option(SNAPLLM_HTTPS "Allow connections to https:// servers; needs OpenSSL 3" OFF)
 option(SNAPLLM_SANITIZE "Check for memory errors and undefined behaviour while running (slow; GCC or Clang)" OFF)
 
 if(SNAPLLM_SANITIZE)

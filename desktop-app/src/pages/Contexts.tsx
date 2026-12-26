@@ -61,7 +61,7 @@ import {
   Context,
   ModelInfo,
 } from '../lib/api';
-import { loadedTextModels } from '../lib/modelRouting';
+import { localTextModels } from '../lib/modelRouting';
 import { Button, IconButton, Badge, Card, Toggle, Modal } from '../components/ui';
 
 // ============================================================================
@@ -148,7 +148,7 @@ export default function Contexts() {
     refetchInterval: 5000,
   });
 
-  const loadedModels = loadedTextModels(modelsData?.models);
+  const loadedModels = localTextModels(modelsData?.models);
   const chatSessions = contextStats?.chat_sessions ?? [];
 
   // Mutations

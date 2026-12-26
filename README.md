@@ -374,6 +374,18 @@ see [Model Routes](DEVELOPER_GUIDE.md#model-routes).
 | GET, POST | `/api/v1/routes` | List routes, or create or change one |
 | DELETE | `/api/v1/routes/{name}` | Delete a route |
 
+#### Other Servers
+
+Connect vLLM, SGLang, Ollama or another SnapLLM on the **Servers** page. Their models
+can be used in chats and routes as `server/model`, with the same API keys, limits and
+usage counts; see [Other Servers](DEVELOPER_GUIDE.md#other-servers).
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/servers` | List servers, or connect or change one |
+| POST | `/api/v1/servers/{name}/check` | Ask a server for its models now |
+| DELETE | `/api/v1/servers/{name}` | Delete a server |
+
 #### API Keys & Usage
 
 | Method | Endpoint | Description |

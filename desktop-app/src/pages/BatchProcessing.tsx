@@ -34,7 +34,7 @@ import {
   List,
   Grid,
 } from 'lucide-react';
-import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
+import { localTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { listModels, generateBatch, BatchGenerateRequest, BatchGenerateResponse, BatchResultItem } from '../lib/api';
 import { Button, IconButton, Badge, Card, Toggle } from '../components/ui';
 import { MarkdownRenderer } from '../components/ui/MarkdownRenderer';
@@ -107,7 +107,7 @@ export default function BatchProcessing() {
     refetchInterval: 5000,
   });
 
-  const loadedModels = loadedTextModels(modelsResponse?.models);
+  const loadedModels = localTextModels(modelsResponse?.models);
   const selectedModel = resolveLoadedModelId(chosenModel, loadedModels);
 
   // Batch mutation

@@ -14,6 +14,11 @@ export function loadedTextModels<T extends ModelStateRef>(models: T[] | undefine
   );
 }
 
+/** Loaded text models that run here. Only chats can use those on other servers. */
+export function localTextModels<T extends ModelStateRef & { server?: string }>(models: T[] | undefined): T[] {
+  return loadedTextModels(models).filter((model) => !model.server);
+}
+
 /** Resolve a request route from the latest server-authoritative loaded set. */
 export function resolveLoadedModelId(
   selectedModelId: string,

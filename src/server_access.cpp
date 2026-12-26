@@ -1,6 +1,6 @@
 /**
  * @file server_access.cpp
- * @brief Endpoints for named API keys, token usage and routes
+ * @brief Endpoints for named API keys, token usage, routes and other servers
  */
 
 #include "http_library.h"
@@ -117,6 +117,23 @@ json key_json(const ApiKey& key, const UsageStore& usage) {
                    {"this_month", amount_json(usage.this_month(key.id))}};
     result.update(limits_json(key.limits));
     return result;
+}
+
+/// Everything except the API key.
+json server_json(const RemoteServers::Entry& entry) {
+    using State = RemoteServerStatus::State;
+    const auto& [server, status] = entry;
+    const char* state = !server.enabled ? "off" : status.state == State::Online ? "online"
+        : status.state == State::Offline ? "offline" : "checking";
+    return {{"name", server.name},
+            {"url", server.url},
+            {"enabled", server.enabled},
+            {"has_api_key", !server.api_key.empty()},
+            {"state", state},
+            {"error", status.error.empty() ? json(nullptr) : json(status.error)},
+            {"models", status.models},
+            {"latency_ms", status.latency_ms},
+            {"checked_at", status.checked_at > 0 ? json(status.checked_at) : json(nullptr)}};
 }
 
 }  // namespace
@@ -282,7 +299,7 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
 
 void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
-    const auto loaded = manager_->get_loaded_models();
+    const auto loaded = text_models();
     json routes = json::array();
     for (const auto& route : routes_->list()) {
         json models = json::array();
@@ -337,6 +354,68 @@ void SnapLLMServer::handle_route_delete(const httplib::Request&, httplib::Respon
     std::string error;
     if (!routes_->remove(name, error)) {
         if (error.empty()) send_error(res, "Route not found", "not_found", 404);
+        else send_error(res, error, "server_error", 500);
+        return;
+    }
+    send_json(res, dump({{"status", "success"}, {"name", name}}));
+}
+
+void SnapLLMServer::handle_servers_list(const httplib::Request&, httplib::Response& res) {
+    json servers = json::array();
+    for (const auto& entry : remote_->list()) servers.push_back(server_json(entry));
+    send_json(res, dump({{"status", "success"},
+                         {"servers", servers},
+                         {"https_supported", RemoteServers::https_supported()}}));
+}
+
+void SnapLLMServer::handle_server_save(const httplib::Request& req, httplib::Response& res) {
+    const json body = json::parse(req.body, nullptr, false);
+    const auto has = [&](const char* field) { return body.contains(field) && !body[field].is_null(); };
+    if (!body.is_object()) {
+        send_error(res, "Request body must be a JSON object");
+        return;
+    }
+    for (const char* field : {"name", "url", "api_key", "previous_name"}) {
+        const bool needed = field == std::string("name") || field == std::string("url");
+        if (needed ? !has(field) || !body[field].is_string() : has(field) && !body[field].is_string()) {
+            send_error(res, "'" + std::string(field) + "' must be a string");
+            return;
+        }
+    }
+    if (has("enabled") && !body["enabled"].is_boolean()) {
+        send_error(res, "'enabled' must be a boolean");
+        return;
+    }
+    const RemoteServer server{body["name"].get<std::string>(), body["url"].get<std::string>(), {},
+                              has("enabled") ? body["enabled"].get<bool>() : true};
+    std::optional<std::string> api_key;
+    if (has("api_key")) api_key = body["api_key"].get<std::string>();
+    std::string error;
+    if (!remote_->save(server, api_key, has("previous_name") ? body["previous_name"].get<std::string>() : "",
+                       error)) {
+        send_error(res, error);
+        return;
+    }
+    handle_server_check(req, res, server.name);
+}
+
+void SnapLLMServer::handle_server_check(const httplib::Request&, httplib::Response& res,
+                                        const std::string& name) {
+    if (remote_->check(name)) {
+        for (const auto& entry : remote_->list()) {
+            if (entry.server.name != name) continue;
+            send_json(res, dump({{"status", "success"}, {"server", server_json(entry)}}));
+            return;
+        }
+    }
+    send_error(res, "Server not found", "not_found", 404);
+}
+
+void SnapLLMServer::handle_server_delete(const httplib::Request&, httplib::Response& res,
+                                         const std::string& name) {
+    std::string error;
+    if (!remote_->remove(name, error)) {
+        if (error.empty()) send_error(res, "Server not found", "not_found", 404);
         else send_error(res, error, "server_error", 500);
         return;
     }

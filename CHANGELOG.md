@@ -21,6 +21,12 @@
   first model of a route is not loaded or fails, the next one answers; busy models can
   be skipped. A name can end in `*`, so a route called `claude-*` answers every model
   that Claude Code asks for. Set them up on the new Routes page or with `/api/v1/routes`.
+- Connect other servers: vLLM, SGLang, Ollama or another SnapLLM. Their models can be
+  used in chats, `/v1/messages`, routes and API keys as `server/model`, with the same
+  limits and usage counts. Set them up on the new Servers page or with
+  `/api/v1/servers`. `https://` addresses work in the Docker images, or in builds with
+  `-DSNAPLLM_HTTPS=ON`.
+- `/v1/messages` supports `stop_sequences`; it was ignored before.
 - `/v1/chat/completions` supports tool calling as in the OpenAI API: `tools`,
   `tool_choice`, `parallel_tool_calls`, and messages with tool calls and results.
   Before, `tools` was ignored and tool messages were rejected.

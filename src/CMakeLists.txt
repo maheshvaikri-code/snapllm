@@ -28,6 +28,8 @@ set(SNAPLLM_SOURCES
     access_control.cpp          # Named API keys, limits and token usage
     audit_log.cpp               # Changes to the server and refused keys
     model_routes.cpp            # Names that stand for a list of models
+    remote_address.cpp          # Which addresses may be connected to
+    remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
     reply_parser.cpp            # Tool calls and reasoning in replies
     tool_messages.cpp           # Tools, tool calls and results in requests
     server.cpp
@@ -83,6 +85,17 @@ endif()
 if(SNAPLLM_HAS_MULTIMODAL)
     target_link_libraries(snapllm PUBLIC mtmd)
     target_compile_definitions(snapllm PUBLIC SNAPLLM_HAS_MULTIMODAL=1)
+endif()
+
+# Connections to https:// servers. Off by default: a program that needs OpenSSL does
+# not start on computers without it, unless it is linked statically.
+if(SNAPLLM_HTTPS)
+    find_package(OpenSSL 3.0 REQUIRED)
+    target_link_libraries(snapllm PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(snapllm PRIVATE SNAPLLM_HAS_HTTPS=1)
+    if(APPLE)
+        target_link_libraries(snapllm PRIVATE "-framework CoreFoundation" "-framework Security")
+    endif()
 endif()
 
 # OpenMP support
@@ -218,6 +231,14 @@ if(BUILD_TESTING)
         model_routes.cpp
     )
     target_link_libraries(snapllm_model_routes_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_remote_address_test
+        ${CMAKE_SOURCE_DIR}/tests/remote_address_test.cpp
+        remote_address.cpp
+    )
+    target_link_libraries(snapllm_remote_address_test PRIVATE snapllm_server_security)
+    if(WIN32)
+        target_link_libraries(snapllm_remote_address_test PRIVATE ws2_32)
+    endif()
     add_executable(snapllm_reply_parser_test
         ${CMAKE_SOURCE_DIR}/tests/reply_parser_test.cpp
         reply_parser.cpp
@@ -235,7 +256,7 @@ if(BUILD_TESTING)
         audit_log.cpp
     )
     target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
-    foreach(test audit_log model_routes reply_parser tool_messages)
+    foreach(test audit_log model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

@@ -251,6 +251,23 @@ data: [DONE]`,
   -d '{"name": "fast", "models": ["small-model", "big-model"]}'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/servers',
+      description: 'Connect or change a server that runs models, such as vLLM, SGLang, Ollama or another SnapLLM (admin key needed). Its models can then be used as server/model in chats and routes. GET lists the servers; POST /api/v1/servers/{name}/check asks one for its models now; DELETE /api/v1/servers/{name} removes one. API keys are never returned.',
+      requestBody: JSON.stringify({ name: 'gpu-box', url: 'http://192.168.1.20:8000', api_key: 'key-of-that-server' }, null, 2),
+      responseBody: JSON.stringify({
+        status: 'success',
+        server: {
+          name: 'gpu-box', url: 'http://192.168.1.20:8000', enabled: true, has_api_key: true,
+          state: 'online', error: null, models: ['my-model'], latency_ms: 4.2, checked_at: 1767225600,
+        },
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/servers \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "gpu-box", "url": "http://192.168.1.20:8000"}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/usage',
       description: 'Requests and tokens per day, key and model. Choose the period with days, or from and to; add format=csv for a spreadsheet. A named key sees only its own usage.',

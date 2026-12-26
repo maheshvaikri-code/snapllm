@@ -1405,8 +1405,9 @@ export default function Models() {
                 transition={{ delay: i * 0.1 }}
               >
                 <Card
-                    className="p-6 cursor-pointer hover:border-brand-300 dark:hover:border-brand-700 transition-all"
-                    onClick={() => setSelectedModel(model)}
+                    className={clsx('p-6 transition-all', !model.server && 'cursor-pointer hover:border-brand-300 dark:hover:border-brand-700')}
+                    // Details are worked out from the model file, which is not here
+                    onClick={model.server ? undefined : () => setSelectedModel(model)}
                   >
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex items-center gap-4">
@@ -1451,25 +1452,31 @@ export default function Models() {
                     </div>
 
                     <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                      <Button variant="secondary" size="sm" onClick={() => setSelectedModel(model)}>
-                        <Eye className="w-4 h-4" />
-                        Details
-                      </Button>
+                      {!model.server && (
+                        <Button variant="secondary" size="sm" onClick={() => setSelectedModel(model)}>
+                          <Eye className="w-4 h-4" />
+                          Details
+                        </Button>
+                      )}
                       <IconButton
                         icon={<RefreshCw className="w-4 h-4" />}
                         label="Reload"
                         onClick={() => queryClient.invalidateQueries({ queryKey: ['models'] })}
                       />
-                      <IconButton
-                        icon={<Settings2 className="w-4 h-4" />}
-                        label="Configure"
-                        onClick={() => { setSelectedModel(model); setShowRuntimeConfig(true); }}
-                      />
-                      <IconButton
-                        icon={<Trash2 className="w-4 h-4 text-error-500" />}
-                        label="Unload"
-                        onClick={() => unloadMutation.mutate(model.id)}
-                      />
+                      {!model.server && (
+                        <>
+                          <IconButton
+                            icon={<Settings2 className="w-4 h-4" />}
+                            label="Configure"
+                            onClick={() => { setSelectedModel(model); setShowRuntimeConfig(true); }}
+                          />
+                          <IconButton
+                            icon={<Trash2 className="w-4 h-4 text-error-500" />}
+                            label="Unload"
+                            onClick={() => unloadMutation.mutate(model.id)}
+                          />
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -1502,7 +1509,7 @@ export default function Models() {
                   </div>
 
                   {/* Model Architecture */}
-                  <ModelArchitectureGraph model={model} />
+                  {!model.server && <ModelArchitectureGraph model={model} />}
                 </Card>
               </motion.div>
               );

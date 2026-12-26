@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -35,6 +36,10 @@ struct ChatOptions {
     int context_size = 8192;       ///< Tokens a conversation may use, model limit permitting
     bool compaction = true;        ///< Summarise older messages; otherwise they are dropped
     int compaction_percent = 75;   ///< How full the context gets before compaction
+
+    // Only for models on other servers
+    std::map<std::string, double> sampling;  ///< The settings that the client itself sent
+    std::string via;               ///< SnapLLM servers that already passed this request on
 };
 
 struct ChatStats {
@@ -46,6 +51,7 @@ struct ChatStats {
     bool hit_length_limit = false;
     std::string raw_reply;         ///< Reply including any reasoning markup
     std::string error;             ///< Empty on success
+    int error_status = 400;        ///< HTTP status for the error
 };
 
 /// A conversation that is kept loaded for the next message.

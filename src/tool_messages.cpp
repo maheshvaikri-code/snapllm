@@ -179,10 +179,11 @@ bool read_openai_tools(const json& body, ToolRequest& request, std::string& erro
     return true;
 }
 
-bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std::string& error) {
+bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std::string& error,
+                         const char* field) {
     stops.clear();
-    if (!has(body, "stop")) return true;
-    const json list = body["stop"].is_array() ? body["stop"] : json::array({body["stop"]});
+    if (!has(body, field)) return true;
+    const json list = body[field].is_array() ? body[field] : json::array({body[field]});
     bool valid = list.size() <= limits::kMaximumBatchItems;
     for (const auto& stop : list) {
         if (!valid || !stop.is_string() ||
@@ -193,7 +194,7 @@ bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std:
         if (!stop.get_ref<const std::string&>().empty()) stops.push_back(stop.get<std::string>());
     }
     if (!valid) {
-        error = "'stop' must be a string or an array of at most " +
+        error = "'" + std::string(field) + "' must be a string or an array of at most " +
                 std::to_string(limits::kMaximumBatchItems) + " strings";
     }
     return valid;

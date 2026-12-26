@@ -27,6 +27,7 @@ Complete API reference and integration guide for developers.
 - [API Compatibility](#api-compatibility)
 - [Authentication](#authentication)
 - [Model Routes](#model-routes)
+- [Other Servers](#other-servers)
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
@@ -274,6 +275,50 @@ now, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.
 next to the server's config file.
 
 ---
+
+## Other Servers
+
+SnapLLM can pass chats on to other programs that run models: vLLM, SGLang, Ollama, a
+second SnapLLM, or anything else with the OpenAI endpoints `/v1/models` and
+`/v1/chat/completions`. Connect them on the **Servers** page, or:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/servers \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "gpu-box", "url": "http://192.168.1.20:8000", "api_key": "key-of-that-server"}'
+```
+
+A model of this server is then called `gpu-box/its-name`. Use that name in
+`/v1/chat/completions`, `/v1/messages`, [routes](#model-routes) and the allowed models
+of an API key. A route with `gpu-box/big-model` first and a loaded model second keeps
+working when the other computer is off.
+
+- **Limits and usage** count as for loaded models. If a server does not report tokens,
+  they are estimated.
+- **Privacy:** a chat leaves this computer only if the request names a model of another
+  server or a route with one. API keys without a list of allowed models can use them.
+- **Tools:** SnapLLM describes them to the model and reads the calls from the reply, as
+  for loaded models. The other server gets them as text and needs no tool settings.
+- **Settings** such as `temperature` are passed on only if the request has them.
+  Otherwise the server's own defaults apply.
+- **Not supported yet:** images, `/api/v1/generate`, batches and contexts on other
+  servers.
+
+Every 30 seconds SnapLLM asks each server for its models. A server that cannot be
+reached is skipped until it answers again. `POST /api/v1/servers/{name}/check` asks at
+once, `GET /api/v1/servers` lists the servers, and `DELETE /api/v1/servers/{name}`
+removes one. To change a server, send it again without `api_key` to keep the saved
+key; a new address needs the key again. Use `previous_name` to rename it.
+
+**Addresses:** `http://` works for this computer and private networks, including VPNs
+such as Tailscale. Chats and keys are not encrypted on `http://`, so use it only in a
+network you trust. Servers on the internet need `https://`. The Docker images support
+it; other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`. In Docker, a server on
+the same computer is at `http://host.docker.internal:<port>`, not `localhost`.
+
+The servers and their keys are stored in `servers.json` next to the config file. Only
+its owner can read it; the keys are not encrypted.
 
 ## OpenAI-Compatible API
 

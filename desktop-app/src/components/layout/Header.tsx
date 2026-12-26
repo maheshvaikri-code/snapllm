@@ -39,6 +39,7 @@ const pageTitles: Record<string, { title: string; description: string }> = {
   '/compare': { title: 'A/B Compare', description: 'Compare model outputs side by side' },
   '/switch': { title: 'Quick Switch', description: 'Ultra-fast model switching' },
   '/routes': { title: 'Routes', description: 'Names that stand for models' },
+  '/servers': { title: 'Servers', description: 'Models on other servers' },
   '/playground': { title: 'API Playground', description: 'Interactive API testing' },
   '/batch': { title: 'Batch Processing', description: 'Process multiple prompts' },
   '/metrics': { title: 'Metrics', description: 'Performance analytics and monitoring' },

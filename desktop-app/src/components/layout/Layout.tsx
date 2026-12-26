@@ -32,7 +32,9 @@ export const Layout: React.FC = () => {
   useEffect(() => {
     if (modelsResponse?.models) {
       // Transform API ModelInfo to store Model type
-      const transformedModels: Model[] = modelsResponse.models.map((apiModel) => {
+      // Models on other servers are not loaded here, so they cannot be made current
+      const local = modelsResponse.models.filter((model) => !model.server);
+      const transformedModels: Model[] = local.map((apiModel) => {
         const apiType = (apiModel.type || 'llm').toLowerCase();
         const mappedType: ModelType =
           apiType === 'diffusion' ? 'diffusion' :
