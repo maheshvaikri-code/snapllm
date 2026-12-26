@@ -76,7 +76,7 @@ endpoint.chat.request
 model medicine
 max_tokens 2000
 temperature 0.8
-# Streaming defaults to true; set false for one buffered JSON response.
+# Streaming defaults to true, or to false with tools; set false for one buffered JSON response.
 stream true
 messages [
   {role system content "You are a medical assistant."}
@@ -85,6 +85,11 @@ messages [
 # Optional deterministic routing. A requested model must support the modality;
 # otherwise the API returns 422 route_rejected. task matches a loaded model name.
 routing {task "code" modality "text"}
+
+# Tool calling, as in the OpenAI API: tools, tool_choice, parallel_tool_calls, messages with
+# tool_calls, and role "tool". Replies then have tool_calls and finish_reason tool_calls.
+tools [{type function function {name get_weather description "Current weather" parameters {type object}}}]
+tool_choice auto
 
 endpoint.chat.response
 id "chatcmpl-abc123def456"

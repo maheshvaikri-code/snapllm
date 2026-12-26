@@ -103,7 +103,8 @@ client = OpenAI(
 
 response = client.chat.completions.create(
     model="your-model-name",
-    messages=[{"role": "user", "content": "Hello!"}]
+    messages=[{"role": "user", "content": "Hello!"}],
+    stream=False  # SnapLLM streams chats unless told otherwise
 )
 ```
 
@@ -267,8 +268,7 @@ POST /v1/chat/completions
   "max_tokens": 512,
   "temperature": 0.7,
   "top_p": 0.9,
-  "stream": false,
-  "stop": ["\n\n"]
+  "stream": false
 }
 ```
 
@@ -278,11 +278,16 @@ POST /v1/chat/completions
 |-----------|------|----------|---------|-------------|
 | `model` | string | Yes | - | Model ID to use |
 | `messages` | array | Yes | - | Array of message objects |
-| `max_tokens` | integer | No | 256 | Maximum tokens to generate |
-| `temperature` | float | No | 0.7 | Sampling temperature (0-2) |
-| `top_p` | float | No | 0.9 | Nucleus sampling threshold |
-| `stream` | boolean | No | false | Enable streaming response |
-| `stop` | array | No | [] | Stop sequences |
+| `max_tokens` | integer | No | 2000 | Maximum tokens to generate |
+| `temperature` | float | No | 0.8 | Sampling temperature (0-2) |
+| `top_p` | float | No | 0.95 | Nucleus sampling threshold |
+| `stream` | boolean | No | true, or false with `tools` | Stream the reply |
+| `tools` | array | No | - | Functions the model may call, at most 64 |
+| `tool_choice` | string or object | No | `auto` | `auto`, `none`, `required`, or one function |
+| `parallel_tool_calls` | boolean | No | true | Allow several calls in one reply |
+
+Message `content` can be a string or an array of text parts. Images are not supported
+here; use the [Vision API](#vision-api-multimodal).
 
 #### Response
 
@@ -310,6 +315,44 @@ POST /v1/chat/completions
   }
 }
 ```
+
+### Tool Calling with the OpenAI API
+
+Works with the OpenAI SDKs and apps built on them:
+
+```python
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Current weather of a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+        }
+    }
+}]
+messages = [{"role": "user", "content": "What is the weather in Oslo?"}]
+reply = client.chat.completions.create(model="qwen3-8b", messages=messages, tools=tools)
+
+message = reply.choices[0].message
+if message.tool_calls:                      # finish_reason is "tool_calls"
+    messages.append(message)
+    for call in message.tool_calls:
+        arguments = json.loads(call.function.arguments)
+        messages.append({"role": "tool", "tool_call_id": call.id,
+                         "content": get_weather(**arguments)})
+    reply = client.chat.completions.create(model="qwen3-8b", messages=messages, tools=tools)
+```
+
+- Whether a tool is called is up to the model. `required`, or naming a function, tells
+  it to call one but cannot force it, so check `tool_calls`. Small models often fail.
+- Arguments are always a JSON object, but are not checked against `parameters`.
+- With `"stream": true`, each call arrives complete in one chunk.
+- With `tools`, reasoning is returned as `reasoning_content`, apart from `content`. To
+  turn it off, send `"chat_template_kwargs": {"enable_thinking": false}`.
+- The old `functions` and `function_call` fields are not supported.
 
 ### List Models
 
@@ -1114,7 +1157,8 @@ response = client.chat.completions.create(
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello!"}
     ],
-    max_tokens=256
+    max_tokens=256,
+    stream=False
 )
 print(response.choices[0].message.content)
 
@@ -1188,7 +1232,8 @@ const client = new OpenAI({
 // Non-streaming
 const response = await client.chat.completions.create({
   model: 'llama3',
-  messages: [{ role: 'user', content: 'Hello!' }]
+  messages: [{ role: 'user', content: 'Hello!' }],
+  stream: false
 });
 console.log(response.choices[0].message.content);
 

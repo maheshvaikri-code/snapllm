@@ -106,13 +106,13 @@ export default function ApiDocs() {
     {
       method: 'POST',
       path: '/v1/chat/completions',
-      description: 'Generate chat completion (OpenAI-compatible)',
+      description: 'Generate chat completion (OpenAI-compatible). Supports tool calling with tools, tool_choice and parallel_tool_calls.',
       requestBody: JSON.stringify({
         model: 'gpt-oss-20b',
         messages: [
           { role: 'user', content: 'What is the capital of France?' },
         ],
-        max_tokens: 512,  // Default: 100 (increase for longer responses)
+        max_tokens: 512,
         stream: false,
       }, null, 2),
       responseBody: JSON.stringify({

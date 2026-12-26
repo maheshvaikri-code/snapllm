@@ -461,7 +461,8 @@ Request:
 ```
 
 Chat completions stream by default. Set `"stream": false` when a buffered
-JSON response is required.
+JSON response is required; it is the default for requests with `tools`. See
+[Tool Calling with the OpenAI API](DEVELOPER_GUIDE.md#tool-calling-with-the-openai-api).
 
 Response:
 ```json

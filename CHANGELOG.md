@@ -13,6 +13,12 @@
   first model of a route is not loaded or fails, the next one answers; busy models can
   be skipped. A name can end in `*`, so a route called `claude-*` answers every model
   that Claude Code asks for. Set them up on the new Routes page or with `/api/v1/routes`.
+- `/v1/chat/completions` supports tool calling as in the OpenAI API: `tools`,
+  `tool_choice`, `parallel_tool_calls`, and messages with tool calls and results.
+  Before, `tools` was ignored and tool messages were rejected. Requests with `tools`
+  get one JSON reply unless they ask for `"stream": true`.
+- `/v1/chat/completions` accepts message content as an array of text parts, and the
+  `developer` role.
 - Streamed `/v1/messages` replies send tool calls and thinking as separate blocks.
   Before, they were sent as plain text, so Claude Code could not run its tools.
 - Fix tool calls in `/v1/messages` that were missed when their input contained code
