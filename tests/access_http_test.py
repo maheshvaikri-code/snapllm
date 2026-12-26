@@ -139,6 +139,68 @@ def check_access(server):
     return secret
 
 
+def check_hardening(server):
+    call = server.call
+    for path, key in (("/health", None), ("/api/v1/config", ADMIN), ("/nothing", ADMIN), ("/api/v1/config", None)):
+        status, _, headers = call("GET", path, key=key)
+        check(headers["X-Frame-Options"] == "DENY" and headers["X-Content-Type-Options"] == "nosniff" and
+              "frame-ancestors 'none'" in headers["Content-Security-Policy"], "browser headers", (path, status))
+        check(headers["X-Request-Id"].startswith("req_"), "request id", (path, headers["X-Request-Id"]))
+    ids = {call("GET", "/health")[2]["X-Request-Id"] for _ in range(20)}
+    check(len(ids) == 20, "request ids differ", ids)
+
+    def raw(text):
+        with socket.create_connection(("127.0.0.1", server.port), timeout=10) as connection:
+            connection.sendall(text.encode())
+            connection.shutdown(socket.SHUT_WR)
+            reply = b""
+            while part := connection.recv(4096):
+                reply += part
+        return reply.decode(errors="replace")
+
+    for host in ("evil.example", "127.0.0.1%2eevil.example", "%31%32%37.0.0.1"):
+        check(raw(f"GET /health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").startswith("HTTP/1.1 400"),
+              "foreign host", host)
+    head = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
+            f"Authorization: Bearer {ADMIN}\r\nConnection: close\r\n")
+    reply = raw(head + "Transfer-Encoding: chunked\r\n\r\n-2\r\nabc\r\n0\r\n\r\n")
+    check(reply.startswith("HTTP/1.1 4"), "negative chunk size", reply[:200])
+    part = f"--x\r\nContent-Disposition: form-data; name=\"a\"; filename*=UTF-8''{'a' * 60000}\r\n\r\nb\r\n--x--\r\n"
+    raw(head + f"Content-Type: multipart/form-data; boundary=x\r\nContent-Length: {len(part)}\r\n\r\n" + part)
+    check(call("GET", "/health")[0] == 200, "alive after a long file name")
+
+    # Changes are recorded, with who made them, but never the keys themselves
+    _, made, headers = call("POST", "/api/v1/keys", {"name": "Audited"}, ADMIN)
+    key, key_id = made["api_key"], made["key"]["id"]
+    created = headers["X-Request-Id"]
+    call("POST", "/api/v1/keys", {"name": "Audited"}, ADMIN)
+    call("POST", "/api/v1/routes", {"name": "x", "models": ["m"]}, key)
+    call("POST", "/api/v1/config", {"runtime": {"compaction_percent": 70}}, ADMIN)
+    call("DELETE", "/api/v1/keys/" + key_id, key=ADMIN)
+    status, reply, _ = call("GET", "/api/v1/audit?limit=5", key=ADMIN)
+    got = [(e["action"], e["target"], e["actor"], e["status"]) for e in reply["entries"]]
+    check(got == [("key.delete", key_id + " Audited (deleted)", "admin", 200),
+                  ("config.update", "compaction_percent", "admin", 200),
+                  ("route.save", "x", key_id, 403),
+                  ("key.create", "Audited", "admin", 400),
+                  ("key.create", "Audited", "admin", 201)], "audit log", got)
+    check(reply["entries"][4]["request_id"] == created and reply["entries"][4]["address"] == "127.0.0.1",
+          "audit details", reply["entries"][4])
+    check(call("GET", "/api/v1/audit")[0] == 401, "audit log needs a key")
+    check(call("GET", "/api/v1/audit?limit=0", key=ADMIN)[0] == 400, "audit limit")
+
+    # Wrong keys are slowed down, but nobody can lock out the right one
+    for _ in range(30):
+        check(call("GET", "/api/v1/config")[0] == 401, "no key is not a wrong key")
+    statuses = [call("GET", "/api/v1/config", key="b" * 40)[0] for _ in range(25)]
+    check(statuses[0] == 401 and statuses[-1] == 429 and sorted(statuses) == statuses, "many wrong keys", statuses)
+    check(int(call("GET", "/api/v1/config", key="b" * 40)[2]["Retry-After"]) in range(1, 61), "retry after")
+    check(call("GET", "/api/v1/config", key=ADMIN)[0] == 200, "the right key still works")
+    actions = [e["action"] for e in call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"]]
+    check(actions[0] == "access.many_wrong_keys" and actions.count("access.many_wrong_keys") == 1 and
+          "access.wrong_key" in actions, "wrong keys are recorded once", actions)
+
+
 def check_routes(server):
     call = server.call
     _, made, _ = call("POST", "/api/v1/keys", {"name": "Router"}, ADMIN)
@@ -360,16 +422,17 @@ def main():
         try:
             check_access(server)
             check_routes(server)
+            check_hardening(server)
             if model:
                 local = workspace / "models" / "small.gguf"
                 shutil.copyfile(model, local)
                 rows, working_key = check_accounting(server, local)
         finally:
             server.stop()
-        stored = b"".join(p.read_bytes() for p in home.rglob("*.json"))
+        stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json"):
+            for name in ("keys.json", "usage.json", "audit.log"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:
@@ -395,6 +458,18 @@ def main():
             check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")
             server.call("DELETE", "/api/v1/keys/" + made["key"]["id"])
             check(server.call("GET", "/v1/models", key=made["api_key"])[0] == 401, "deleted key locally")
+            before = server.call("GET", "/api/v1/config")[1]
+            if before["restart_supported"]:
+                started = time.time()
+                check(server.call("POST", "/api/v1/server/restart")[0] == 202, "restart")
+                after = before
+                while after["instance_id"] == before["instance_id"] and time.time() - started < 30:
+                    time.sleep(0.2)
+                    try:
+                        after = server.call("GET", "/api/v1/config")[1]
+                    except OSError:
+                        pass  # Between the two servers
+                check(after["instance_id"] != before["instance_id"], "back after a restart")
         finally:
             server.stop()
     finally:

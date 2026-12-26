@@ -267,6 +267,20 @@ data: [DONE]`,
       curlExample: `curl "${serverUrl}/api/v1/usage?days=30" \\
   -H "Authorization: Bearer $SNAPLLM_API_KEY"`,
     },
+    {
+      method: 'GET',
+      path: '/api/v1/audit',
+      description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the admin key.',
+      responseBody: JSON.stringify({
+        status: 'success',
+        entries: [{
+          time: '2026-01-30T09:12:44Z', action: 'key.create', target: 'Website chatbot', actor: 'admin',
+          actor_name: 'Admin', address: '127.0.0.1', request_id: 'req_5f0c…', status: 201,
+        }],
+      }, null, 2),
+      curlExample: `curl "${serverUrl}/api/v1/audit?limit=50" \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY"`,
+    },
   ];
 
   const CopyButton = ({ text, id }: { text: string; id: string }) => (

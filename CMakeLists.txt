@@ -43,6 +43,12 @@ option(SNAPLLM_OPENMP "Enable OpenMP for parallel processing" ON)
 option(SNAPLLM_ENABLE_DIFFUSION "Enable image generation support" ON)
 option(SNAPLLM_ENABLE_MULTIMODAL "Enable multimodal (vision/audio) support" ON)
 option(SNAPLLM_ENABLE_PYTHON_BINDINGS "Enable Python bindings (pybind11)" OFF)
+option(SNAPLLM_SANITIZE "Check for memory errors and undefined behaviour while running (slow; GCC or Clang)" OFF)
+
+if(SNAPLLM_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g1)
+    add_link_options(-fsanitize=address,undefined)
+endif()
 
 # Python bindings produce a shared library (.so) that links static libs,
 # so every translation unit must be compiled with -fPIC.

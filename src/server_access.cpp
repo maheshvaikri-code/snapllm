@@ -186,6 +186,29 @@ void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response
     send_json(res, dump({{"status", "success"}, {"id", id}}));
 }
 
+void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response& res) {
+    size_t limit = 100;
+    if (req.has_param("limit")) {
+        const std::string text = req.get_param_value("limit");
+        const bool digits = !text.empty() && text.size() <= 4 &&
+            std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+        limit = digits ? std::stoul(text) : 0;
+        if (limit < 1 || limit > 1000) {
+            send_error(res, "'limit' must be a whole number from 1 to 1000");
+            return;
+        }
+    }
+    json entries = json::array();
+    for (const auto& entry : audit_log_->latest(limit)) {
+        entries.push_back({{"time", entry.time}, {"action", entry.action}, {"target", entry.target},
+                           {"actor", entry.actor},
+                           {"actor_name", entry.actor.empty() ? "" : api_keys_->name_of(entry.actor)},
+                           {"address", entry.address}, {"request_id", entry.request_id},
+                           {"status", entry.status}});
+    }
+    send_json(res, dump({{"status", "success"}, {"entries", entries}}));
+}
+
 void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     std::string key_id = req.get_param_value("key_id");

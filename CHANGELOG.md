@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Security:** update the bundled web server library, cpp-httplib, from 0.26.0 to
+  0.72.0. It fixes several published vulnerabilities in how requests are read.
+- Add an audit log of changes to settings, keys, routes, models and contexts, and of
+  wrong API keys. Read it with `GET /api/v1/audit` and the admin key.
+- Limit wrong API keys to 20 per minute and address. A correct key always works.
+- Add an `X-Request-Id` header to responses, and to error messages in the server output.
+- The web UI can no longer be embedded in other sites, and it no longer loads its fonts
+  from Google: they are included.
 - Add named API keys, so each person or app can have its own key. A key can be
   limited to some models, to requests per minute, and to tokens per day and month.
   Named keys can use models but cannot change settings, load models or read

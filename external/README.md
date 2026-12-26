@@ -4,7 +4,7 @@
 |---|---|---|
 | `llama.cpp` | ggml-org/llama.cpp `cc69a1f76` (b13666 + 5 commits) | None. Only the parts SnapLLM builds are included. |
 | `stable-diffusion.cpp` | leejet/stable-diffusion.cpp | Search for `SnapLLM:`. `ggml_extend.hpp` is adapted to the ggml in `llama.cpp`; its own `ggml` folder is not used. |
-| `cpp-httplib` | yhirose/cpp-httplib 0.26.0 | Header values are not percent-decoded, so `Host` and `Origin` checks cannot be bypassed. |
+| `cpp-httplib` | yhirose/cpp-httplib 0.72.0 | None. Since 0.44.0 it no longer percent-decodes header values, which the `Host` and `Origin` checks rely on. |
 | `stb` | nothings/stb | None |
 
 To update llama.cpp, replace the folder with these paths from upstream:

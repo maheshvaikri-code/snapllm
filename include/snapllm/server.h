@@ -53,6 +53,7 @@
 #pragma once
 
 #include "access_control.h"
+#include "audit_log.h"
 #include "model_manager.h"
 #include "model_routes.h"
 #include "request_router.h"
@@ -199,6 +200,8 @@ private:
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
+    std::unique_ptr<AuditLog> audit_log_;
+    WrongKeyCounter wrong_keys_;
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -286,6 +289,9 @@ private:
     void handle_key_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);
+    void handle_audit(const httplib::Request& req, httplib::Response& res);
+    /// Records a finished request in the audit log if it was meant to change something.
+    void audit_request(const httplib::Request& req, const httplib::Response& res);
 
     // Routes (server_access.cpp)
     void handle_routes_list(const httplib::Request& req, httplib::Response& res);
