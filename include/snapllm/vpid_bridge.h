@@ -14,6 +14,7 @@
 #include "cache_precision.h"
 #include "chat_message.h"
 #include "chat_session.h"
+#include "inference_gate.h"
 #include "dequant_cache.h"
 #include "vpid_hot_cache.h"
 #include "validation.h"
@@ -255,6 +256,10 @@ public:
      */
     void set_max_concurrent_inferences(int max_concurrent);
 
+    /** How many chats with a model are computed together, and how many conversations
+     *  of full size fit into the memory that they share. */
+    void set_chat_limits(int parallel, int full_conversations);
+
     /** Set the KV cache precision used by contexts created from now on. */
     void set_cache_precision(CachePrecision precision) noexcept {
         cache_precision_.store(precision, std::memory_order_relaxed);
@@ -449,36 +454,28 @@ public:
 private:
     static constexpr size_t kMaxChatSessions = 2;
     struct ChatSlot;
-    std::shared_ptr<ChatSession> take_chat_session(
-        const std::string& model_name, const ChatOptions& options);
-    void return_chat_session(const std::string& model_name, std::shared_ptr<ChatSession> session);
+    /// The engine for chats with a model. Without `create`, only one that exists.
+    std::shared_ptr<ChatSession> chat_session(
+        const std::string& model_name, const ChatOptions& options, bool create);
 
     // Sessions lease their model, so they must be released before waiting for a
-    // model to become unused. A request in progress owns its session, and the
-    // epoch tells it to free that session instead of returning it.
+    // model to become unused. Requests in progress keep theirs until they end.
+    std::mutex chat_session_creation_mutex_;
     std::mutex chat_sessions_mutex_;
     std::unordered_map<std::string, std::shared_ptr<ChatSession>> chat_sessions_;
-    // Kept sessions that a request has taken, to list them meanwhile
-    struct ChatSessionInUse {
-        std::weak_ptr<ChatSession> session;
-        ChatSessionInfo info;
-    };
-    std::unordered_map<std::string, ChatSessionInUse> chat_sessions_in_use_;
-    uint64_t chat_session_epoch_ = 0;
+    uint64_t chat_session_clock_ = 0;
+    std::atomic<size_t> chat_parallel_{1};
+    std::atomic<size_t> chat_full_conversations_{1};
+    chat::ReplyStore replies_;
     chat::CompactionStore compactions_;
 
-    // Raw llama.cpp pointers are internal-only. The lease keeps model storage
-    // alive for every chat session.
-    std::pair<llama_context*, std::shared_ptr<void>> create_leased_inference_context(
-        const std::string& model_name,
-        int n_ctx = 2048,
-        int n_batch = 512,
-        std::optional<CachePrecision> precision = std::nullopt);
+    // Raw llama.cpp pointers are internal-only.
     llama_context* create_inference_context(
         const std::string& model_name,
         int n_ctx = 2048,
         int n_batch = 512,
-        std::optional<CachePrecision> precision = std::nullopt);
+        std::optional<CachePrecision> precision = std::nullopt,
+        int max_conversations = 1);
     llama_model* find_model(const std::string& model_name, std::string& file_hash) const;
     const float* get_tensor_data(
         const std::string& model_name,
@@ -526,17 +523,12 @@ private:
     };
     std::unordered_map<std::string, RAMCacheEntry> ram_cache_;  // model_name -> cache entry
 
-    // Inference concurrency control - prevents GPU OOM from concurrent contexts
-    // Only max_concurrent_inferences_ requests can run inference simultaneously;
-    // additional requests block until a slot opens.
-    mutable std::mutex inference_mutex_;
-    std::condition_variable inference_cv_;
-    int active_inferences_ = 0;
-    int max_concurrent_inferences_ = 1;  // Default: serialize GPU inference
+    // Prevents GPU OOM from concurrent contexts
+    InferenceGate inference_gate_;
 
     class InferenceSlotGuard;
-    void acquire_inference_slot();
-    void release_inference_slot();
+    void acquire_inference_slot(const std::string& group = {});
+    void release_inference_slot(const std::string& group = {});
 
     // Static flag for llama.cpp backend - only init once across all instances
     static bool backend_initialized_;

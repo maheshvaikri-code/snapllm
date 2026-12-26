@@ -1528,6 +1528,8 @@ export interface ConfigValues {
   enable_gpu?: boolean;
   cache_precision?: CachePrecision;
   chat_context_size?: number;
+  parallel_chats?: number;
+  chat_memory?: number;
   context_compaction?: boolean;
   compaction_percent?: number;
 }
@@ -1573,6 +1575,8 @@ export interface ConfigUpdateRequest {
     enable_gpu?: boolean;
     cache_precision?: CachePrecision;
     chat_context_size?: number;
+    parallel_chats?: number;
+    chat_memory?: number;
     context_compaction?: boolean;
     compaction_percent?: number;
   };

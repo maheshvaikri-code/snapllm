@@ -67,6 +67,8 @@ export type SettingsFormState = {
   enable_gpu: boolean;
   cache_precision: CachePrecision;
   chat_context_size: string;
+  parallel_chats: string;
+  chat_memory: string;
   context_compaction: boolean;
   compaction_percent: string;
 };
@@ -122,6 +124,8 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     enable_gpu: config.enable_gpu ?? true,
     cache_precision: config.cache_precision ?? 'fp8',
     chat_context_size: String(config.chat_context_size ?? 8192),
+    parallel_chats: String(config.parallel_chats ?? 4),
+    chat_memory: String(config.chat_memory ?? 1),
     context_compaction: config.context_compaction ?? true,
     compaction_percent: String(config.compaction_percent ?? 75),
   };
@@ -198,6 +202,16 @@ const validateForm = (values: SettingsFormState): SettingsErrors => {
     errors.chat_context_size = 'Conversation size must be between 2048 and 32768 tokens.';
   }
 
+  const parallelChats = parseInteger(values.parallel_chats);
+  if (parallelChats === null || parallelChats < 1 || parallelChats > 16) {
+    errors.parallel_chats = 'Chats at the same time must be between 1 and 16.';
+  }
+
+  const chatMemory = parseInteger(values.chat_memory);
+  if (chatMemory === null || chatMemory < 1 || chatMemory > 16) {
+    errors.chat_memory = 'Chat memory must be between 1 and 16 conversations.';
+  }
+
   const compactionPercent = parseInteger(values.compaction_percent);
   if (compactionPercent === null || compactionPercent < 50 || compactionPercent > 90) {
     errors.compaction_percent = 'Compaction must start between 50 and 90 percent.';
@@ -238,6 +252,8 @@ export const buildConfigUpdatePayload = (
       enable_gpu: formState.enable_gpu,
       cache_precision: formState.cache_precision,
       chat_context_size: Number(formState.chat_context_size),
+      parallel_chats: Number(formState.parallel_chats),
+      chat_memory: Number(formState.chat_memory),
       context_compaction: formState.context_compaction,
       compaction_percent: Number(formState.compaction_percent),
     },
@@ -699,7 +715,7 @@ export default function SettingsPage() {
                 value={formState?.max_active_inferences || ''}
                 onChange={(event) => updateField('max_active_inferences', event.target.value)}
                 error={errors.max_active_inferences}
-                hint="Live-tunable GPU/CPU inference slots; start at 1"
+                hint="For images, contexts and different models. Chats with one model share a slot."
                 leftIcon={<Cpu className="w-4 h-4" />}
                 min={1}
                 max={parseInteger(formState?.max_concurrent_requests || '128') || 128}
@@ -886,6 +902,26 @@ export default function SettingsPage() {
                   error={errors.compaction_percent}
                   disabled={!(formState?.context_compaction ?? true)}
                   hint="Lower values compact sooner."
+                />
+                <Input
+                  label="Chats at the Same Time"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={formState?.parallel_chats || ''}
+                  onChange={(event) => updateField('parallel_chats', event.target.value)}
+                  error={errors.parallel_chats}
+                  hint="Per model. More chats are answered together; each one is a little slower."
+                />
+                <Input
+                  label="Chat Memory (full conversations)"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={formState?.chat_memory || ''}
+                  onChange={(event) => updateField('chat_memory', event.target.value)}
+                  error={errors.chat_memory}
+                  hint="Shared by all chats with a model. Raise it if long chats have to wait; it uses more GPU memory."
                 />
               </div>
             </div>

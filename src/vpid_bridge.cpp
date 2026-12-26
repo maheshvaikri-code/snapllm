@@ -573,7 +573,8 @@ llama_context* VPIDBridge::create_inference_context(
     const std::string& model_name,
     int n_ctx,
     int n_batch,
-    std::optional<CachePrecision> precision)
+    std::optional<CachePrecision> precision,
+    int max_conversations)
 {
     std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -601,6 +602,8 @@ llama_context* VPIDBridge::create_inference_context(
     ctx_params.n_threads_batch = inference_threads(8);
     ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;  // Auto Flash Attention
     ctx_params.no_perf = false;    // Enable performance logging
+    ctx_params.n_seq_max = static_cast<uint32_t>(max_conversations);
+    ctx_params.kv_unified = max_conversations > 1;  // They share all of the memory
 
     // Create context from the vPID-backed model
     llama_context* ctx = init_context_with_precision(
@@ -613,20 +616,6 @@ llama_context* VPIDBridge::create_inference_context(
     
 
     return ctx;
-}
-
-std::pair<llama_context*, std::shared_ptr<void>>
-VPIDBridge::create_leased_inference_context(
-    const std::string& model_name,
-    int n_ctx,
-    int n_batch,
-    std::optional<CachePrecision> precision) {
-    std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
-    auto* context = create_inference_context(model_name, n_ctx, n_batch, precision);
-    if (!context) {
-        return {nullptr, {}};
-    }
-    return {context, context_lifetimes_.acquire(model_name)};
 }
 
 const float* VPIDBridge::get_tensor_data(
@@ -1623,29 +1612,16 @@ void VPIDBridge::enable_validation(bool enabled) {
 // =============================================================================
 
 void VPIDBridge::set_max_concurrent_inferences(int max_concurrent) {
-    std::lock_guard<std::mutex> lock(inference_mutex_);
-    max_concurrent_inferences_ = std::max(1, max_concurrent);
-    std::cout << "[SnapLLM] Max concurrent inferences set to " << max_concurrent_inferences_ << std::endl;
-    inference_cv_.notify_all();
+    inference_gate_.set_limit(static_cast<size_t>(std::max(1, max_concurrent)));
 }
 
-void VPIDBridge::acquire_inference_slot() {
+void VPIDBridge::acquire_inference_slot(const std::string& group) {
     lifecycle_mutex_.lock_shared();
-    std::unique_lock<std::mutex> lock(inference_mutex_);
-    inference_cv_.wait(lock, [this] {
-        return active_inferences_ < max_concurrent_inferences_;
-    });
-    active_inferences_++;
+    inference_gate_.acquire(group);
 }
 
-void VPIDBridge::release_inference_slot() {
-    {
-        std::lock_guard<std::mutex> lock(inference_mutex_);
-        if (active_inferences_ > 0) {
-            active_inferences_--;
-        }
-    }
-    inference_cv_.notify_one();
+void VPIDBridge::release_inference_slot(const std::string& group) {
+    inference_gate_.release(group);
     lifecycle_mutex_.unlock_shared();
 }
 

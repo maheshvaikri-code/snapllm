@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ADMIN = "a" * 40
 failures = 0
@@ -311,7 +312,10 @@ class OtherServer:
                     self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
                 self.wfile.write(b"data: [DONE]\n\n")
 
-        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Listener(http.server.ThreadingHTTPServer):
+            request_queue_size = 128  # The default of 5 refuses some of many chats at once
+
+        self.http = Listener(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
@@ -702,6 +706,63 @@ def check_stop(server):
         check(got == text, "nothing lost without a match, stream %s" % stream, (text, got))
 
 
+def check_parallel_chats(server):
+    """Several chats with one loaded model at the same time."""
+    config = server.call("GET", "/api/v1/config", key=ADMIN)[1]
+    check(config["parallel_chats"] == 4 and config["chat_memory"] == 1, "chat defaults", config)
+    for wrong in ({"parallel_chats": 0}, {"parallel_chats": 17}, {"chat_memory": 0}, {"chat_memory": "2"}):
+        check(server.call("POST", "/api/v1/config", {"runtime": wrong}, ADMIN)[0] == 400, "wrong chat limits", wrong)
+
+    def chat(key, messages, tokens=60, **extra):
+        return server.call("POST", "/v1/chat/completions", {
+            "model": "small", "messages": messages, "max_tokens": tokens, "temperature": 0, **extra}, key)
+
+    def question(number):
+        return [{"role": "user", "content": f"Tell me story number {number} about a small dog."}]
+
+    def together(key, chats, **extra):
+        with ThreadPoolExecutor(len(chats)) as pool:
+            return list(pool.map(lambda messages: chat(key, messages, **extra), chats))
+
+    most = 0
+    done = threading.Event()
+
+    def watch():
+        nonlocal most
+        while not done.is_set():
+            scheduler = server.call("GET", "/api/v1/server/metrics", key=ADMIN)[1]["scheduler"]
+            most = max(most, scheduler["active_chats"])
+            check(scheduler["active_inferences"] <= 1, "chats share one slot", scheduler)
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    replies = together(ADMIN, [question(i) for i in range(12)], tokens=100)
+    done.set()
+    watcher.join()
+    check(all(status == 200 and reply["choices"][0]["message"]["content"] for status, reply, _ in replies),
+          "12 chats at the same time", [reply for status, reply, _ in replies if status != 200])
+    check(2 <= most <= 4, "up to 4 at the same time", most)
+
+    # Conversations stay loaded next to each other
+    chats = [question(100 + i) for i in range(2)]  # The test model has room for 512 tokens
+    for messages, (_, reply, _) in zip(chats, together(ADMIN, chats, tokens=20)):
+        messages += [reply["choices"][0]["message"], {"role": "user", "content": "And then?"}]
+    for status, reply, _ in together(ADMIN, chats, tokens=20):
+        usage = reply["usage"]
+        check(usage["context_tokens"] * 2 > usage["prompt_tokens"], "every conversation is still loaded", usage)
+
+    # Reuse would tell one person what another one has asked
+    keys = [server.call("POST", "/api/v1/keys", {"name": name}, ADMIN)[1]["api_key"] for name in ("ann", "bob")]
+    secret = [{"role": "user", "content": "The secret word of our team is watermelon. " * 5}]
+    reused = [chat(key, secret, 5)[1]["usage"]["context_tokens"] for key in (keys[0], keys[1], keys[0])]
+    check(reused[0] == 0 and reused[1] == 0 and reused[2] > 0, "chats are only reused with the same key", reused)
+
+    check(server.call("POST", "/api/v1/config", {"runtime": {"parallel_chats": 1, "chat_memory": 2}}, ADMIN)[0] == 200,
+          "chat limits can be changed")
+    check(all(status == 200 for status, _, _ in together(ADMIN, [question(i) for i in range(3)])), "one after the other")
+    server.call("POST", "/api/v1/config", {"runtime": {"parallel_chats": 4, "chat_memory": 1}}, ADMIN)
+
+
 def check_accounting(server, model):
     call = server.call
     status, reply, _ = call("POST", "/api/v1/models/load",
@@ -827,6 +888,7 @@ def main():
                 server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
                 check_tools(server)
                 check_stop(server)
+                check_parallel_chats(server)
                 check_routed_replies(server, local)
                 check_connected_snapllm(server, binary, home)
             finally:

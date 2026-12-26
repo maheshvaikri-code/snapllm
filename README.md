@@ -873,12 +873,12 @@ Options:
 | `SNAPLLM_CONFIG_PATH` | Server config file path | Platform default |
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
-| `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots; bounded by HTTP workers and defaults to 1 for GPU safety | `1` |
+| `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots for images, contexts and different models; bounded by HTTP workers and defaults to 1 for GPU safety. Chats with one model share a slot | `1` |
 
 ### Changing Settings from the UI
 
 Server Settings saves to the config file. These take effect immediately: the
-models path, cache precision, chat context, inference slots, and the API key. Host, port,
+models path, cache precision, chat context, chats at the same time, inference slots, and the API key. Host, port,
 workspace root, timeout, CORS, and HTTP workers need **Restart Server**, which
 releases loaded models and ingested contexts.
 

@@ -252,6 +252,7 @@ export default function Metrics() {
   const totalMemory = models?.reduce((acc, m) => acc + (m.ram_usage_mb || 0), 0) || 0;
   const scheduler = metricsData?.scheduler || {};
   const activeInferences = Number(scheduler.active_inferences || 0);
+  const activeChats = Number(scheduler.active_chats || 0);
   const waitingInferences = Number(scheduler.waiting_inferences || 0);
   const maxActiveInferences = Number(scheduler.max_active_inferences || 0);
 
@@ -381,8 +382,9 @@ export default function Metrics() {
             {waitingInferences > 0 ? `${waitingInferences} waiting` : 'No backlog'}
           </Badge>
         </div>
-        <div className="grid grid-cols-3 gap-4 text-sm">
-          <div><p className="text-surface-500">Active</p><p className="text-lg font-semibold text-surface-900 dark:text-white">{activeInferences}/{maxActiveInferences || '-'}</p></div>
+        <div className="grid grid-cols-4 gap-4 text-sm">
+          <div><p className="text-surface-500">Chats</p><p className="text-lg font-semibold text-surface-900 dark:text-white">{activeChats}</p></div>
+          <div><p className="text-surface-500">Slots in use</p><p className="text-lg font-semibold text-surface-900 dark:text-white">{activeInferences}/{maxActiveInferences || '-'}</p></div>
           <div><p className="text-surface-500">Waiting</p><p className="text-lg font-semibold text-surface-900 dark:text-white">{waitingInferences}</p></div>
           <div><p className="text-surface-500">Admission</p><p className="text-lg font-semibold text-surface-900 dark:text-white">{scheduler.admission || 'bounded'}</p></div>
         </div>

@@ -3,7 +3,7 @@
  * @brief Chat generation that keeps the conversation loaded between messages
  *
  * A chat client sends the whole history with every message. Instead of reading
- * it all again, the bridge keeps the last conversation of a model in its
+ * it all again, a ChatEngine keeps the latest conversations with a model in its
  * llama.cpp context and only reads what changed since the previous request.
  */
 
@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct ChatOptions {
     int context_size = 8192;       ///< Tokens a conversation may use, model limit permitting
     bool compaction = true;        ///< Summarise older messages; otherwise they are dropped
     int compaction_percent = 75;   ///< How full the context gets before compaction
+    std::string owner;             ///< API key of the request; only its own chats are reused
 
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent
@@ -58,7 +60,7 @@ struct ChatStats {
 /// A conversation that is kept loaded for the next message.
 struct ChatSessionInfo {
     std::string model_name;
-    size_t token_count = 0;        ///< Before the current message, if in use
+    size_t token_count = 0;        ///< Read or written so far
     size_t context_size = 0;
     bool in_use = false;           ///< A reply or summary is being written
 };
@@ -105,6 +107,30 @@ std::string closed_reasoning(const std::string& chat_template);
 /// Identifies the first `count` messages of a conversation with a model.
 uint64_t fingerprint(const std::string& model,
                      const std::vector<ChatMessageData>& messages, size_t count);
+
+/// Hashes of the first message, the first two, and so on. A reply counts as the same
+/// with and without an empty reasoning block.
+std::vector<uint64_t> history_hashes(const std::string& scope,
+                                     const std::vector<ChatMessageData>& messages);
+
+/**
+ * Remembers replies as the model wrote them. Clients send them back without the
+ * reasoning markup, and then they would not be recognised as loaded.
+ */
+class ReplyStore {
+public:
+    /// `history` is the hash of the messages before the reply.
+    void put(uint64_t history, std::string raw);
+    /// The original of `shown`, or `shown` itself.
+    std::string find(uint64_t history, const std::string& shown);
+
+private:
+    static constexpr size_t kMaxBytes = 16 * 1024 * 1024;
+    std::mutex mutex_;
+    std::list<std::pair<uint64_t, std::string>> entries_;  // Newest first
+    std::unordered_map<uint64_t, std::list<std::pair<uint64_t, std::string>>::iterator> by_history_;
+    size_t bytes_ = 0;
+};
 
 /**
  * Hides an empty <think></think> block at the start of a streamed reply. Models

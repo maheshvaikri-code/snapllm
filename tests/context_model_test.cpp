@@ -5,6 +5,8 @@
 #include "ggml.h"
 #include "gguf.h"
 
+#include <stdexcept>
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -131,15 +133,15 @@ void check_chat_sessions(snapllm::ModelManager& models) {
     const auto bridge = models.get_bridge();
     const auto chat = [&](bool reuse) {
         snapllm::ChatOptions options;
-        options.max_tokens = 4;
+        options.max_tokens = 400;  // Long enough to still be written at the first token
         options.context_size = 1024;
         options.reuse_session = reuse;
         snapllm::ChatStats stats;
         std::vector<snapllm::ChatSessionInfo> during;
         bridge->generate_chat("tiny", {{"user", "Hello"}},
             [&](const std::string&, int, bool) {
-                during = bridge->chat_session_infos();
-                return true;
+                if (stats.generated_tokens == 1) during = bridge->chat_session_infos();
+                return stats.generated_tokens < 4;
             }, options, stats);
         expect(stats.error.empty(), "a chat works: " + stats.error);
         return during;
@@ -155,6 +157,176 @@ void check_chat_sessions(snapllm::ModelManager& models) {
            "a kept chat is listed with its size");
     bridge->release_chat_sessions();
     expect(bridge->chat_session_infos().empty(), "a released chat is not listed");
+}
+
+struct Chat {
+    std::string owner;
+    std::vector<snapllm::ChatMessageData> messages;
+    int max_tokens = 32;
+    snapllm::ChatStats stats;
+    std::string text;
+};
+
+void answer(snapllm::ModelManager& models, Chat& chat, int context_size = 2048) {
+    snapllm::ChatOptions options;
+    options.max_tokens = chat.max_tokens;
+    options.temperature = 0.0f;
+    options.context_size = context_size;
+    options.owner = chat.owner;
+    chat.stats = {};
+    chat.text.clear();
+    models.get_bridge()->generate_chat("tiny", chat.messages, [&](const std::string& text, int, bool) {
+        chat.text += text;
+        return true;
+    }, options, chat.stats);
+}
+
+void answer_together(snapllm::ModelManager& models, std::vector<Chat>& chats) {
+    std::vector<std::thread> threads;
+    for (auto& chat : chats) threads.emplace_back([&] { answer(models, chat); });
+    for (auto& thread : threads) thread.join();
+}
+
+std::string words(const std::string& word, size_t count) {
+    std::string text;
+    for (size_t i = 0; i < count; ++i) text += word + " ";
+    return text;
+}
+
+/// Several chats with one model at the same time, in memory for one full conversation.
+void check_parallel_chats(snapllm::ModelManager& models) {
+    const auto bridge = models.get_bridge();
+    bridge->set_chat_limits(4, 1);
+    const auto ask = [&](const std::string& owner, const std::string& question) {
+        Chat chat;
+        chat.owner = owner;
+        chat.messages = {{"user", question}};
+        answer(models, chat);
+        return chat;
+    };
+
+    std::vector<Chat> together;
+    for (int i = 0; i < 5; ++i) {
+        together.push_back({"", {{"user", words("Question" + std::to_string(i), 3 + 2 * static_cast<size_t>(i))}}, 32, {}, {}});
+    }
+    std::vector<Chat> alone = together;
+    for (auto& chat : alone) {
+        bridge->release_chat_sessions();
+        answer(models, chat);
+    }
+    bridge->release_chat_sessions();
+    answer_together(models, together);
+    for (size_t i = 0; i < alone.size(); ++i) {
+        expect(together[i].stats.error.empty(), "chats at the same time work: " + together[i].stats.error);
+        expect(!alone[i].text.empty() && together[i].text == alone[i].text,
+               "chat " + std::to_string(i) + " gets the same reply as alone");
+    }
+
+    // Two chats with the same long instructions do not push each other out
+    bridge->release_chat_sessions();
+    std::vector<Chat> similar;
+    for (const char* question : {"First?", "Second?"}) {
+        similar.push_back({"", {{"system", words("Rule", 60)}, {"user", question}}, 16, {}, {}});
+        answer(models, similar.back());
+    }
+    expect(similar[1].stats.reused_tokens > 300, "the instructions are read only once");
+    for (auto& chat : similar) {
+        const size_t loaded = chat.stats.prompt_tokens;
+        chat.messages.push_back({"assistant", chat.text});
+        chat.messages.push_back({"user", "Go on"});
+        answer(models, chat);
+        expect(chat.stats.reused_tokens >= loaded, "both chats are still loaded: " +
+               std::to_string(chat.stats.reused_tokens) + " of " + std::to_string(loaded));
+    }
+    bridge->release_chat_sessions();
+    answer_together(models, together);
+
+    // Every conversation goes on where it was
+    for (auto& chat : together) {
+        chat.messages.push_back({"assistant", chat.text});
+        chat.messages.push_back({"user", "Go on"});
+    }
+    answer_together(models, together);
+    for (const auto& chat : together) {
+        expect(chat.stats.error.empty() && chat.stats.reused_tokens * 2 > chat.stats.prompt_tokens,
+               "a conversation is still loaded after others: " + std::to_string(chat.stats.reused_tokens) +
+               " of " + std::to_string(chat.stats.prompt_tokens));
+    }
+
+    // One API key must not notice what another one asked
+    bridge->release_chat_sessions();
+    const std::string secret = words("secret", 60);
+    expect(ask("alice", secret).stats.reused_tokens == 0, "nothing is loaded at first");
+    expect(ask("bob", secret).stats.reused_tokens == 0, "another key does not find the chat");
+    expect(ask("alice", secret).stats.reused_tokens > 60, "the same key does");
+
+    // The same beginning is read once, and the first conversation stays as it is
+    const auto branch = ask("alice", secret + words("and more", 40));
+    expect(branch.stats.reused_tokens > 60, "a chat with the same beginning shares it");
+
+    // More than fits: the chats take turns
+    std::vector<Chat> large;
+    for (int i = 0; i < 4; ++i) {
+        large.push_back({"", {{"user", words("Large" + std::to_string(i), 60)}}, 400, {}, {}});
+    }
+    answer_together(models, large);
+    for (const auto& chat : large) {
+        expect(chat.stats.error.empty() && chat.stats.generated_tokens > 0,
+               "chats that do not fit at the same time wait: " + chat.stats.error);
+    }
+    size_t loaded = 0;
+    for (const auto& info : bridge->chat_session_infos()) {
+        loaded += info.token_count;
+        expect(!info.in_use, "no conversation is in use afterwards");
+    }
+    expect(loaded > 0 && loaded <= 2048, "the memory is never exceeded: " + std::to_string(loaded));
+
+    // Some clients leave, and the model is released, while others are answered
+    std::vector<std::thread> threads;
+    std::atomic<int> failed{0};
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&, i] {
+            for (int round = 0; round < 5; ++round) {
+                snapllm::ChatOptions options;
+                options.max_tokens = 60;
+                options.context_size = 2048;
+                options.reuse_session = i % 3 != 0;
+                snapllm::ChatStats stats;
+                const size_t limit = i % 2 == 0 ? 5 : 1000;
+                try {
+                    bridge->generate_chat("tiny", {{"user", words("Client" + std::to_string(i), 20)}},
+                        [&](const std::string&, int, bool done) {
+                            if (i == 7 && !done) throw std::runtime_error("client failed");
+                            return stats.generated_tokens < limit;
+                        }, options, stats);
+                } catch (const std::runtime_error&) {
+                    if (i != 7) ++failed;
+                }
+                if (!stats.error.empty() || (limit == 5 && stats.generated_tokens > 5)) ++failed;
+            }
+        });
+    }
+    for (int i = 0; i < 20; ++i) {
+        bridge->release_chat_sessions();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    for (auto& thread : threads) thread.join();
+    expect(failed == 0, "clients that leave do not disturb others");
+    bridge->release_chat_sessions();
+    bridge->set_chat_limits(1, 1);
+}
+
+/// Replies are found only after the same messages.
+void check_reply_store() {
+    snapllm::chat::ReplyStore replies;
+    const std::string raw = "<think>\n\n</think>\n\nHello";
+    replies.put(1, raw);
+    expect(replies.find(1, "Hello") == raw, "the original reply is found");
+    expect(replies.find(2, "Hello") == "Hello" && replies.find(1, "Bye") == "Bye", "but not another one");
+    const auto shown = snapllm::chat::history_hashes("a", {{"user", "Hi"}, {"assistant", "Hello"}});
+    expect(shown == snapllm::chat::history_hashes("a", {{"user", "Hi"}, {"assistant", raw}}) &&
+               shown != snapllm::chat::history_hashes("b", {{"user", "Hi"}, {"assistant", "Hello"}}),
+           "histories are the same with and without markup, but not for another key");
 }
 
 void run(const fs::path& root) {
@@ -174,7 +346,9 @@ void run(const fs::path& root) {
         return;
     }
 
+    check_reply_store();
     check_chat_sessions(models);
+    check_parallel_chats(models);
 
     std::string text;
     while (text.size() < 700) text += "Employees get 20 days of vacation. ";

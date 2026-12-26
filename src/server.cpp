@@ -396,6 +396,8 @@ static json build_persisted_config(const ServerConfig& config) {
             {"enable_gpu", config.enable_gpu},
             {"cache_precision", cache_precision_name(config.cache_precision)},
             {"chat_context_size", config.chat_context_size},
+            {"parallel_chats", config.parallel_chats},
+            {"chat_memory", config.chat_memory},
             {"context_compaction", config.context_compaction},
             {"compaction_percent", config.compaction_percent}
         }}
@@ -437,6 +439,8 @@ static json editable_config_json(const ServerConfig& config) {
         {"timeout_seconds", config.timeout_seconds},
         {"max_concurrent_requests", config.max_concurrent_requests},
         {"max_active_inferences", config.max_active_inferences},
+        {"parallel_chats", config.parallel_chats},
+        {"chat_memory", config.chat_memory},
         {"max_models", config.max_models},
         {"default_ram_budget_mb", config.default_ram_budget_mb},
         {"default_strategy", config.default_strategy},
@@ -761,13 +765,13 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     // Configure inference concurrency limits.  Keep the conservative serial
     // default for GPU safety, but allow an explicit deployment opt-in so a
     // server with enough VRAM can serve multiple independent contexts.
-    max_active_inferences_ = (std::max)(1, (std::min)(config_.max_active_inferences,
-                                                       config_.max_concurrent_requests));
+    int max_active = (std::max)(1, (std::min)(config_.max_active_inferences,
+                                              config_.max_concurrent_requests));
     if (const char* configured = std::getenv("SNAPLLM_MAX_ACTIVE_INFERENCES")) {
         try {
             const long parsed = std::stol(configured);
             if (parsed >= 1 && parsed <= config_.max_concurrent_requests) {
-                max_active_inferences_ = static_cast<int>(parsed);
+                max_active = static_cast<int>(parsed);
             } else {
                 std::cerr << "[SnapLLM] Ignoring SNAPLLM_MAX_ACTIVE_INFERENCES outside 1.."
                           << config_.max_concurrent_requests << std::endl;
@@ -776,11 +780,15 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
             std::cerr << "[SnapLLM] Ignoring invalid SNAPLLM_MAX_ACTIVE_INFERENCES" << std::endl;
         }
     }
-    std::cout << "[SnapLLM] HTTP inference gate: max " << max_active_inferences_ << " concurrent" << std::endl;
+    std::cout << "[SnapLLM] HTTP inference gate: max " << max_active << " concurrent, "
+              << config_.parallel_chats << " chats per model" << std::endl;
+
+    inference_gate_.set_limit(static_cast<size_t>(max_active));
+    apply_chat_limits(config_.parallel_chats, config_.chat_memory);
 
     // Also configure VPIDBridge-level semaphore as a safety net
     if (auto bridge = manager_->get_bridge()) {
-        bridge->set_max_concurrent_inferences(max_active_inferences_);
+        bridge->set_max_concurrent_inferences(max_active);
         bridge->set_cache_precision(config_.cache_precision);
     }
 
@@ -799,29 +807,17 @@ SnapLLMServer::~SnapLLMServer() {
 // Requests that can't acquire a slot within timeout get HTTP 503.
 // ============================================================================
 
-bool SnapLLMServer::acquire_inference_gate(int timeout_ms) {
-    waiting_inference_count_.fetch_add(1, std::memory_order_relaxed);
-    std::unique_lock<std::mutex> lock(inference_gate_mutex_);
-    bool acquired = inference_gate_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
-        return active_inference_count_ < max_active_inferences_;
-    });
-    waiting_inference_count_.fetch_sub(1, std::memory_order_relaxed);
-    if (acquired) {
-        active_inference_count_++;
-        std::cout << "[SnapLLM Gate] Acquired inference slot (" << active_inference_count_
-                  << "/" << max_active_inferences_ << " active)" << std::endl;
-    }
-    return acquired;
+bool SnapLLMServer::acquire_inference_gate(int timeout_ms, const std::string& group) {
+    return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
 }
 
-void SnapLLMServer::release_inference_gate() {
-    {
-        std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-        active_inference_count_--;
-        std::cout << "[SnapLLM Gate] Released inference slot (" << active_inference_count_
-                  << "/" << max_active_inferences_ << " active)" << std::endl;
-    }
-    inference_gate_cv_.notify_one();
+void SnapLLMServer::release_inference_gate(const std::string& group) {
+    inference_gate_.release(group);
+}
+
+void SnapLLMServer::apply_chat_limits(int parallel_chats, int chat_memory) {
+    inference_gate_.set_group_limit(static_cast<size_t>(parallel_chats));
+    if (const auto bridge = manager_->get_bridge()) bridge->set_chat_limits(parallel_chats, chat_memory);
 }
 
 // RAII guard for inference gate - ensures release on all exit paths
@@ -957,6 +953,11 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
                                                 uint64_t turn) {
     if (choice.models.size() < 2) return choice.models;
     const auto chats = chats_in_progress();
+    int parallel_chats = 1;
+    {
+        std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
+        parallel_chats = config_.parallel_chats;
+    }
     const auto chats_on = [&](const std::string& server) {
         const auto found = chats.find(server);
         return found == chats.end() ? size_t{0} : found->second;
@@ -967,9 +968,8 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
             return ModelState{chats_on(server->server.name), static_cast<size_t>(server->server.parallel),
                               server->status.paused_seconds > 0};
         }
-        // All models on this computer share its inference slots
-        std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-        return ModelState{chats_on(""), static_cast<size_t>(max_active_inferences_), false};
+        const auto chats_here = static_cast<size_t>(parallel_chats);
+        return ModelState{chats_on(""), chats_here, false};
     }, preferred, turn);
 }
 
@@ -1060,11 +1060,11 @@ void SnapLLMServer::chat_with_fallback(
         };
         if (!manager_->is_loaded(model) && remote_->server_of(model)) {
             remote_->chat(model, messages, guarded, options, stats);
-        } else if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
+        } else if (!acquire_inference_gate(config_.timeout_seconds * 1000, model)) {
             stats.error = "Server busy - too many concurrent inference requests. Please retry.";
             stats.error_status = 503;
         } else {
-            const InferenceGateGuard gate_guard(true, [this] { release_inference_gate(); });
+            const InferenceGateGuard gate_guard(true, [this, group = model] { release_inference_gate(group); });
             manager_->chat(model, messages, guarded, options, stats);
         }
         if (stats.error.empty()) {
@@ -1677,16 +1677,10 @@ void SnapLLMServer::setup_routes() {
     // Config and recommendations endpoints for Settings page
     svr_->Get("/api/v1/config", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
-        int active_inferences = 0;
-        int max_active_inferences = 0;
-        {
-            std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-            active_inferences = active_inference_count_;
-            max_active_inferences = max_active_inferences_;
-        }
+        const auto gate = inference_gate_.state();
         std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
         json response = editable_config_json(config_);
-        response["max_active_inferences"] = max_active_inferences;
+        response["max_active_inferences"] = gate.limit;
         response.update(json{
             {"status", "success"},
             {"config_path", config_.config_path},
@@ -1701,9 +1695,10 @@ void SnapLLMServer::setup_routes() {
                     : config_.api_key_from_environment ? "environment" : "generated"}
             }},
             {"scheduler", {
-                {"max_active_inferences", max_active_inferences},
-                {"active_inferences", active_inferences},
-                {"waiting_inferences", waiting_inference_count_.load(std::memory_order_relaxed)},
+                {"max_active_inferences", gate.limit},
+                {"active_inferences", gate.active},
+                {"active_chats", gate.grouped},
+                {"waiting_inferences", gate.waiting},
                 {"queue_limit", std::min(config_.max_concurrent_requests * 8, 256)}
             }},
             {"features", {
@@ -2364,6 +2359,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         options.repeat_penalty = repeat_penalty;
         options.reuse_session = use_context_cache;
         options.no_think = !enable_thinking;
+        options.owner = caller.key_id;
         options.sampling = sent_sampling(body);
         options.via = via;
         if (body.contains("context_compaction")) {
@@ -2835,6 +2831,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         options.top_p = top_p;
         options.top_k = top_k > 0 ? top_k : 40;
         options.no_think = !extended_thinking_enabled;
+        options.owner = caller.key_id;
         options.sampling = sent_sampling(body);
 
         if (stream) {
@@ -3212,6 +3209,8 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             }
         }
         if (!update_int("chat_context_size", updated.chat_context_size, 2048, 32768)) return;
+        if (!update_int("parallel_chats", updated.parallel_chats, 1, 16)) return;
+        if (!update_int("chat_memory", updated.chat_memory, 1, 16)) return;
         if (!update_bool("context_compaction", updated.context_compaction)) return;
         if (!update_int("compaction_percent", updated.compaction_percent, 50, 90)) return;
 
@@ -3279,6 +3278,8 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.enable_gpu = updated.enable_gpu;
             config_.cache_precision = updated.cache_precision;
             config_.chat_context_size = updated.chat_context_size;
+            config_.parallel_chats = updated.parallel_chats;
+            config_.chat_memory = updated.chat_memory;
             config_.context_compaction = updated.context_compaction;
             config_.compaction_percent = updated.compaction_percent;
             restart_required = pending_restart_fields(saved_config_, config_);
@@ -3287,13 +3288,10 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         if (updated.max_active_inferences != previous.max_active_inferences) {
             // The HTTP pool keeps its size until a restart.
             const int slots = std::min(updated.max_active_inferences, config_.max_concurrent_requests);
-            {
-                std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-                max_active_inferences_ = slots;
-            }
-            inference_gate_cv_.notify_all();
+            inference_gate_.set_limit(static_cast<size_t>(slots));
             if (bridge) bridge->set_max_concurrent_inferences(slots);
         }
+        apply_chat_limits(updated.parallel_chats, updated.chat_memory);
         if (bridge) bridge->set_cache_precision(updated.cache_precision);
 
         json response = {
@@ -4157,13 +4155,7 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
     // Calculate uptime
     auto now = std::chrono::steady_clock::now();
     auto uptime = std::chrono::duration_cast<std::chrono::seconds>(now - start_time_).count();
-    int active_inferences = 0;
-    int max_active_inferences = 0;
-    {
-        std::lock_guard<std::mutex> lock(inference_gate_mutex_);
-        active_inferences = active_inference_count_;
-        max_active_inferences = max_active_inferences_;
-    }
+    const auto gate = inference_gate_.state();
 
     // Get model metrics
     auto models = manager_->get_loaded_models();
@@ -4207,9 +4199,10 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
         {"total_errors", total_errors_.load()},
         {"uptime_seconds", uptime},
         {"scheduler", {
-            {"active_inferences", active_inferences},
-            {"max_active_inferences", max_active_inferences},
-            {"waiting_inferences", waiting_inference_count_.load(std::memory_order_relaxed)},
+            {"active_inferences", gate.active},
+            {"active_chats", gate.grouped},
+            {"max_active_inferences", gate.limit},
+            {"waiting_inferences", gate.waiting},
             {"admission", "bounded_fifo_gate"}
         }},
         {"models", models_array}

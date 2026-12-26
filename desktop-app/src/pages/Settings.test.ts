@@ -16,6 +16,8 @@ const form: SettingsFormState = {
   enable_gpu: true,
   cache_precision: 'fp4',
   chat_context_size: '16384',
+  parallel_chats: '6',
+  chat_memory: '2',
   context_compaction: false,
   compaction_percent: '60',
 };
@@ -27,6 +29,8 @@ describe('settings persistence contract', () => {
     expect(payload.server?.max_active_inferences).toBe(2);
     expect(payload.runtime?.cache_precision).toBe('fp4');
     expect(payload.runtime?.chat_context_size).toBe(16384);
+    expect(payload.runtime?.parallel_chats).toBe(6);
+    expect(payload.runtime?.chat_memory).toBe(2);
     expect(payload.runtime?.context_compaction).toBe(false);
     expect(payload.runtime?.compaction_percent).toBe(60);
   });

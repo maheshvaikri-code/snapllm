@@ -106,6 +106,8 @@ struct ServerConfig {
     std::string ui_dir = "";                 ///< Web UI static files directory (auto-detected)
     CachePrecision cache_precision = CachePrecision::FP8; ///< KV cache storage precision
     int chat_context_size = 8192;            ///< Tokens a conversation may use
+    int parallel_chats = 4;                  ///< Chats with a model that are answered at the same time
+    int chat_memory = 1;                     ///< Conversations of full size that fit into memory
     bool context_compaction = true;          ///< Summarise older messages of long chats
     int compaction_percent = 75;             ///< Context use that triggers compaction
     std::string api_key_path = "";           ///< File holding the generated API key
@@ -220,16 +222,11 @@ private:
     // HTTP-level inference gate: prevents concurrent inference from crashing GPU
     // Requests wait within the configured request budget; overload is rejected
     // after the bounded HTTP queue is full.
-    std::mutex inference_gate_mutex_;
-    std::condition_variable inference_gate_cv_;
-    int active_inference_count_ = 0;
-    int max_active_inferences_ = 1;  // Default: serialize all GPU inference
-    // Number of requests waiting for an inference slot. This is a bounded,
-    // request-scoped gauge (not an unbounded queue) and is exposed for
-    // backpressure/latency observability.
-    std::atomic<int> waiting_inference_count_{0};
-    bool acquire_inference_gate(int timeout_ms = 30000);
-    void release_inference_gate();
+    InferenceGate inference_gate_;
+    /// Chats name their model as `group`, because they are computed together.
+    bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {});
+    void release_inference_gate(const std::string& group = {});
+    void apply_chat_limits(int parallel_chats, int chat_memory);
 
     // Model switching mutex: prevents concurrent model switches from racing
     std::mutex model_switch_mutex_;

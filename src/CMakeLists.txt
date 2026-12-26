@@ -27,6 +27,8 @@ set(SNAPLLM_SOURCES
     server_limits.cpp
     access_control.cpp          # Named API keys, limits and token usage
     audit_log.cpp               # Changes to the server and refused keys
+    chat_engine.cpp             # Several chats with one model at the same time
+    inference_gate.cpp          # How much runs on the GPU at the same time
     load_balancing.cpp          # Which model of a route answers
     model_routes.cpp            # Names that stand for a list of models
     remote_address.cpp          # Which addresses may be connected to
@@ -238,6 +240,11 @@ if(BUILD_TESTING)
         load_balancing.cpp
     )
     target_link_libraries(snapllm_load_balancing_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_inference_gate_test
+        ${CMAKE_SOURCE_DIR}/tests/inference_gate_test.cpp
+        inference_gate.cpp
+    )
+    target_link_libraries(snapllm_inference_gate_test PRIVATE snapllm_server_security)
     add_executable(snapllm_remote_address_test
         ${CMAKE_SOURCE_DIR}/tests/remote_address_test.cpp
         remote_address.cpp
@@ -263,7 +270,7 @@ if(BUILD_TESTING)
         audit_log.cpp
     )
     target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
-    foreach(test audit_log load_balancing model_routes remote_address reply_parser tool_messages)
+    foreach(test audit_log inference_gate load_balancing model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

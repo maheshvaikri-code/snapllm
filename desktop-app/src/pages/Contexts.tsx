@@ -581,8 +581,8 @@ export default function Contexts() {
             Chat Cache ({chatSessions.length})
           </h3>
           <p className="text-sm text-surface-500 mt-1">
-            The latest conversation of up to two models stays in memory, so follow-ups start
-            faster. It is released when a model is unloaded or the server restarts.
+            Recent conversations with up to two models stay in memory, so follow-ups start
+            faster. The oldest ones make room for new chats.
           </p>
         </div>
         {chatSessions.length === 0 ? (
@@ -591,8 +591,8 @@ export default function Contexts() {
           </p>
         ) : (
           <ul className="divide-y divide-surface-200 dark:divide-surface-700">
-            {chatSessions.map((chat) => (
-              <li key={chat.model_id} className="p-4 flex items-center justify-between gap-4">
+            {chatSessions.map((chat, index) => (
+              <li key={`${chat.model_id}-${index}`} className="p-4 flex items-center justify-between gap-4">
                 <div>
                   <p className="font-medium text-surface-900 dark:text-white">{chat.model_id}</p>
                   <p className="text-sm text-surface-500">
