@@ -1,11 +1,11 @@
 services:
   snapllm:
-    image: maheshvaikri/snapllm:1.18.0
+    image: maheshvaikri/snapllm:1.18.1
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        SNAPLLM_VERSION: "1.18.0"
+        SNAPLLM_VERSION: "1.18.1"
         SNAPLLM_CUDA: "OFF"
         SNAPLLM_ENABLE_DIFFUSION: "ON"
         SNAPLLM_ENABLE_MULTIMODAL: "ON"
@@ -13,12 +13,14 @@ services:
       - "127.0.0.1:6930:6930"
     command: ["snapllm", "--server", "--host", "0.0.0.0", "--port", "6930", "--cors-origin", "http://localhost:9780", "--cors-origin", "http://127.0.0.1:9780"]
     environment:
-      # Optional for local Docker: the daemon generates a runtime key and the
-      # UI bootstraps it over the loopback-only published port. Set this for a
-      # stable key in shared or automated environments.
+      # Optional on your own computer: SnapLLM then generates a key, and the web UI gets
+      # it by itself. If you set one, enter it in the web UI under Settings.
       SNAPLLM_API_KEY: "${SNAPLLM_API_KEY:-}"
       SNAPLLM_API_KEY_FILE: "/app/.config/snapllm/api_key"
       SNAPLLM_NETWORK_GUARD: "loopback-port-publish"
+      # Gives a generated key to whoever can connect. Remove this line before you change
+      # the port mapping above or put a proxy in front.
+      SNAPLLM_SHARE_LOCAL_KEY: "1"
       SNAPLLM_MODELS_PATH: "/models"
       SNAPLLM_WORKSPACE_ROOT: "/workspace"
     init: true
@@ -39,7 +41,7 @@ services:
       dockerfile: Dockerfile.ui
       args:
         VITE_API_URL: "http://localhost:6930"
-    image: maheshvaikri/snapllm-ui:1.18.0
+    image: maheshvaikri/snapllm-ui:1.18.1
     depends_on:
       snapllm:
         condition: service_healthy

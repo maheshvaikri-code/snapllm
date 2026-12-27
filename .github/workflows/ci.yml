@@ -137,6 +137,8 @@ jobs:
         run: |
           chmod +x scripts/ci_smoke_test.sh
           bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - name: Admin key is not given away
+        run: python3 tests/key_sharing_test.py build_cpu/bin/snapllm
 
   build-macos:
     runs-on: macos-latest
@@ -167,6 +169,8 @@ jobs:
         run: |
           chmod +x scripts/ci_smoke_test.sh
           bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - name: Admin key is not given away
+        run: python3 tests/key_sharing_test.py build_cpu/bin/snapllm
 
   desktop-app:
     # Use the WebKitGTK/libsoup3 stack required by Tauri 2.

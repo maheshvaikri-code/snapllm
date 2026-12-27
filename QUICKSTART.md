@@ -187,7 +187,7 @@ build_gpu\bin\snapllm.exe --server --port 6930
 You should see:
 ```
 ================================================================
-  SnapLLM HTTP Server v1.18.0
+  SnapLLM HTTP Server v1.18.1
 ================================================================
   Listening on: http://127.0.0.1:6930
   Workspace:    C:\Users\YourName\SnapLLM_Workspace  (Windows)
@@ -214,7 +214,7 @@ curl http://localhost:6930/health
 
 Response:
 ```json
-{"status": "ok", "version": "1.18.0"}
+{"status": "ok", "version": "1.18.1"}
 ```
 
 ---
@@ -240,14 +240,17 @@ require the configured key. Requests with an unexpected Host are rejected.
 Browser origins are exact-match allowlisted with repeatable `--cors-origin`
 options or the comma-separated `SNAPLLM_CORS_ORIGINS` environment variable.
 
-The included Compose configuration publishes the service only on host loopback
-and requires `SNAPLLM_API_KEY`:
+The included Compose configuration publishes the service only on host loopback:
 
 ```bash
 mkdir -p workspace models
 export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
+
+Enter this key in the web UI at `http://localhost:9780`, under Settings. The page
+does not store it, so enter it again after reloading. Without `SNAPLLM_API_KEY`, SnapLLM
+generates a key, and the web UI on your own computer gets it by itself.
 
 This builds the CPU image and mounts `./models`. To use another folder, set
 `SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
@@ -474,7 +477,7 @@ Wait until you see:
 Verify the backend is running:
 ```bash
 curl http://localhost:6930/health
-# Should return: {"status":"ok","version":"1.18.0"...}
+# Should return: {"status":"ok","version":"1.18.1"...}
 
 ## Run the local API as a background daemon
 
