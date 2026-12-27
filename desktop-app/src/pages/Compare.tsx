@@ -678,9 +678,9 @@ export default function Compare() {
           {/* Model Selection */}
           <Card className="p-4">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
+              <h2 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
                 Select Models to Compare (2-4)
-              </h3>
+              </h2>
               <Badge variant="brand">{selectedModels.length}/4 selected</Badge>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -751,6 +751,7 @@ export default function Compare() {
             <div className="flex gap-3">
               <textarea
                 value={prompt}
+                aria-label="Prompt"
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Enter a prompt to compare how different models respond..."
                 disabled={selectedModels.length < 2}
@@ -948,10 +949,10 @@ export default function Compare() {
           {comparisonHistory.length > 0 && (
             <Card className="p-4">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300 flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-surface-700 dark:text-surface-300 flex items-center gap-2">
                   <History className="w-4 h-4" />
                   Recent Comparisons
-                </h3>
+                </h2>
                 <Button variant="ghost" size="sm" onClick={() => setActiveTab('analytics')}>
                   View All
                   <ChevronDown className="w-4 h-4" />
@@ -997,10 +998,10 @@ export default function Compare() {
               <div className="grid grid-cols-2 gap-6">
                 {/* Win Rate Bar Chart */}
                 <Card className="p-6">
-                  <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                  <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                     <BarChart3 className="w-5 h-5 text-brand-500" />
                     Win/Loss Distribution
-                  </h3>
+                  </h2>
                   <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={winRateChartData} layout="vertical">
@@ -1017,10 +1018,10 @@ export default function Compare() {
 
                 {/* Performance Comparison */}
                 <Card className="p-6">
-                  <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                  <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                     <Activity className="w-5 h-5 text-ai-purple" />
                     Performance Metrics
-                  </h3>
+                  </h2>
                   <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={performanceChartData}>
@@ -1038,10 +1039,10 @@ export default function Compare() {
 
                 {/* Category Distribution */}
                 <Card className="p-6">
-                  <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                  <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                     <PieChartIcon className="w-5 h-5 text-success-500" />
                     Comparison Categories
-                  </h3>
+                  </h2>
                   <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
@@ -1067,10 +1068,10 @@ export default function Compare() {
                 {/* Radar Chart for Selected Models */}
                 {selectedModels.length >= 2 && radarData.length > 0 && (
                   <Card className="p-6">
-                    <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                    <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                       <Target className="w-5 h-5 text-warning-500" />
                       Model Comparison Radar
-                    </h3>
+                    </h2>
                     <div className="h-64">
                       <ResponsiveContainer width="100%" height="100%">
                         <RadarChart data={radarData}>
@@ -1097,10 +1098,10 @@ export default function Compare() {
 
               {/* Detailed Stats Table */}
               <Card className="p-6">
-                <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4">
                   Detailed Model Statistics
-                </h3>
-                <div className="overflow-x-auto">
+                </h2>
+                <div tabIndex={0} role="region" aria-label="Results" className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-surface-200 dark:border-surface-700">
@@ -1151,10 +1152,10 @@ export default function Compare() {
 
               {/* Comparison History */}
               <Card className="p-6">
-                <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                   <History className="w-5 h-5" />
                   Full Comparison History ({comparisonHistory.length})
-                </h3>
+                </h2>
                 <div className="space-y-2 max-h-96 overflow-y-auto">
                   {comparisonHistory.map(round => {
                     const winner = round.results.find(r => r.vote === 'winner');
@@ -1275,11 +1276,11 @@ export default function Compare() {
 
               {/* Full Leaderboard Table */}
               <Card className="p-6">
-                <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                   <Trophy className="w-5 h-5 text-yellow-500" />
                   Complete Leaderboard
-                </h3>
-                <div className="overflow-x-auto">
+                </h2>
+                <div tabIndex={0} role="region" aria-label="Results" className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-surface-200 dark:border-surface-700">
@@ -1340,10 +1341,10 @@ export default function Compare() {
 
               {/* ELO Rating Explanation */}
               <Card className="p-6">
-                <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                   <Gauge className="w-5 h-5 text-ai-purple" />
                   About ELO Ratings
-                </h3>
+                </h2>
                 <div className="grid grid-cols-3 gap-4 text-sm text-surface-600 dark:text-surface-400">
                   <div className="p-4 rounded-lg bg-surface-50 dark:bg-surface-800">
                     <p className="font-semibold text-surface-900 dark:text-white mb-1">Base Rating</p>

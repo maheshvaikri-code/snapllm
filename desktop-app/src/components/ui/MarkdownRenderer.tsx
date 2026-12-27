@@ -176,7 +176,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({
 
           // Tables
           table: ({ children }) => (
-            <div className="my-3 overflow-x-auto">
+            <div tabIndex={0} className="my-3 overflow-x-auto">
               <table className="min-w-full border border-surface-200 dark:border-surface-700 rounded-lg overflow-hidden">
                 {children}
               </table>

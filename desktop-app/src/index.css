@@ -16,6 +16,13 @@
   --color-text-secondary: 113 113 122;
   --color-border: 228 228 231;
 
+  /* Text colors with a contrast of at least 4.5 on the usual backgrounds */
+  --text-muted: 94 94 103;
+  --text-brand: 3 105 161;
+  --text-success: 21 118 57;
+  --text-warning: 161 72 9;
+  --text-error: 200 30 30;
+
   /* Spacing */
   --sidebar-width: 280px;
   --sidebar-collapsed-width: 72px;
@@ -39,6 +46,12 @@
   --color-text: 250 250 250;
   --color-text-secondary: 161 161 170;
   --color-border: 63 63 70;
+
+  --text-muted: 168 168 178;
+  --text-brand: 56 189 248;
+  --text-success: 74 222 128;
+  --text-warning: 251 191 36;
+  --text-error: 248 113 113;
 }
 
 /* ========================================
@@ -89,6 +102,18 @@
   }
 }
 
+/* People who are bothered by motion can turn it off in their system */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* ========================================
    Component Styles
    ======================================== */
@@ -132,7 +157,7 @@
   }
 
   .btn-success {
-    @apply btn bg-success-600 text-white hover:bg-success-700 active:bg-success-800;
+    @apply btn bg-success-600 text-white hover:bg-success-800 active:bg-success-900;
     @apply focus-visible:ring-success-500;
   }
 
@@ -574,7 +599,7 @@
       display: none;
     }
 
-    .header p {
+    .header p:not([role]) {
       display: none;
     }
 

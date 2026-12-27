@@ -226,7 +226,7 @@ function DailyChart({ daily }: { daily: Day[] }) {
         </div>
       </div>
       {asTable ? (
-        <div className="max-h-72 overflow-auto">
+        <div tabIndex={0} role="region" aria-label="Usage table" className="max-h-72 overflow-auto">
           <UsageTable
             column="Day"
             rows={daily.filter((day) => day.requests > 0).reverse()
@@ -314,7 +314,7 @@ function Breakdown({ title, column, groups }: { title: string; column: string; g
   return (
     <Card className="usage-chart">
       <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">{title}</h2>
-      <div className="overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Usage table" className="overflow-x-auto">
         <UsageTable column={column} rows={groups} share={groups.length > 1} />
       </div>
     </Card>

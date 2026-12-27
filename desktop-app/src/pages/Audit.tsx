@@ -73,7 +73,7 @@ export default function Audit() {
         </Card>
       )}
       {entries && entries.length > 0 && (
-        <Card className="p-0 overflow-x-auto">
+        <Card tabIndex={0} role="region" aria-label="Audit log" className="p-0 overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="text-surface-500 border-b border-surface-200 dark:border-surface-700">
               <tr>

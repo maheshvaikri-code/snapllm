@@ -197,7 +197,7 @@ export default function Servers() {
             {cloudOff && (
               <>
                 {' '}They are switched off. Allow them in{' '}
-                <Link to="/settings" className="text-brand-600 dark:text-brand-400 hover:underline">Server Settings</Link>.
+                <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Server Settings</Link>.
               </>
             )}
             {data && !data.https_supported && ' This build of SnapLLM cannot connect to them, because it has no https:// support. The Docker images have it.'}

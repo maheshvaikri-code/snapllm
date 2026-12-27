@@ -20,6 +20,7 @@ export default function ErrorAlert({ message, onDismiss, details }: ErrorAlertPr
         {onDismiss && (
           <button
             onClick={onDismiss}
+            aria-label="Close message"
             className="text-red-600 hover:text-red-800 transition-colors"
           >
             <X className="w-5 h-5" />

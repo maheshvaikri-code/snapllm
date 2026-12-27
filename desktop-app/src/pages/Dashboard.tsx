@@ -510,7 +510,7 @@ export default function Dashboard() {
                 <h1 className="text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white mb-2">
                   <span className="text-sky-600 dark:text-sky-400">Snap</span>
                   <span className="text-orange-500">LLM</span> Dashboard
-                  <span className="ml-2 text-xs font-bold text-orange-500 bg-orange-100 dark:bg-orange-900/30 px-2 py-0.5 rounded-full align-middle">(BETA)</span>
+                  <span className="ml-2 text-xs font-bold text-orange-800 dark:text-orange-300 bg-orange-100 dark:bg-orange-900/30 px-2 py-0.5 rounded-full align-middle">(BETA)</span>
                 </h1>
                 <p className="text-gray-600 dark:text-gray-400 max-w-xl">
                   Multi-model inference with vPID-managed loaded-model switching.
@@ -593,7 +593,7 @@ export default function Dashboard() {
               <div className="flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <h4 className="font-medium text-red-800 dark:text-red-200">SnapLLM daemon is offline</h4>
+                  <h3 className="font-medium text-red-800 dark:text-red-200">SnapLLM daemon is offline</h3>
                   <p className="text-sm text-red-600 dark:text-red-300 mt-1">
                     The local API is unavailable at {apiBaseUrl}. {isTauriAvailable()
                       ? 'SnapLLM Desktop will start the daemon when its CLI is installed.'
@@ -842,7 +842,7 @@ export default function Dashboard() {
           {/* Per-model cache stats */}
           {cacheStats?.models && cacheStats.models.length > 0 && (
             <div className="space-y-3">
-              <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Per-Model Cache Statistics</h4>
+              <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Per-Model Cache Statistics</h3>
               {cacheStats.models.slice(0, 5).map((stat: any) => (
                 <ModelCacheStatRow key={stat.model_id} stat={stat} />
               ))}
@@ -923,9 +923,9 @@ export default function Dashboard() {
           {/* Memory Usage */}
           {contextStats?.memory_usage && (
             <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700">
-              <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3 flex items-center gap-2">
+              <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3 flex items-center gap-2">
                 <MemoryStick className="w-4 h-4" /> Memory Usage
-              </h4>
+              </h3>
               <div className="grid grid-cols-3 gap-4 text-center">
                 <div>
                   <p className="text-xl font-bold text-red-600 dark:text-red-400">
@@ -952,7 +952,7 @@ export default function Dashboard() {
           {/* Cached Contexts List */}
           {contextList?.contexts && contextList.contexts.length > 0 && (
             <div className="mt-4 space-y-2">
-              <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Cached Contexts</h4>
+              <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Cached Contexts</h3>
               {contextList.contexts.slice(0, 5).map((ctx) => (
                 <ContextListRow key={ctx.id} context={ctx} />
               ))}
@@ -1041,10 +1041,10 @@ export default function Dashboard() {
         {/* Quick Actions */}
         <motion.div variants={itemVariants}>
           <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-sky-500" />
               Quick Actions
-            </h3>
+            </h2>
             <div className="grid grid-cols-2 gap-3">
               <QuickActionCard onClick={() => navigate('/chat')} icon={MessageSquare} label="Chat" description="Text Generation" gradient="from-sky-500/20 to-sky-600/20" iconColor="text-sky-600 dark:text-sky-400" />
               <QuickActionCard onClick={() => navigate('/images')} icon={Image} label="Images" description="Stable Diffusion" gradient="from-pink-500/20 to-pink-600/20" iconColor="text-pink-600 dark:text-pink-400" />
@@ -1060,10 +1060,10 @@ export default function Dashboard() {
       {metricsData?.models && metricsData.models.length > 1 && (
         <motion.div variants={itemVariants}>
           <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm p-6">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
               <PieChartIcon className="w-5 h-5 text-purple-500" />
               Model Usage Distribution
-            </h3>
+            </h2>
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
@@ -1142,7 +1142,7 @@ const MetricCard: React.FC<MetricCardProps> = ({
     <p className="text-xs text-gray-500 mt-0.5">{label}</p>
     <p className="text-xs text-gray-400">{description}</p>
     {tooltip && (
-      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
         <Info className="w-3.5 h-3.5 text-gray-400" />
       </div>
     )}
@@ -1182,7 +1182,10 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
       <div className="flex items-center gap-3">
         <Icon className={clsx('w-5 h-5', iconColor)} />
         <div>
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{title}</h3>
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+            {/* A click on it reaches the whole bar */}
+            <button type="button" aria-expanded={isExpanded} className="text-left">{title}</button>
+          </h2>
           <p className="text-sm text-gray-500">{subtitle}</p>
         </div>
         {badge}
@@ -1194,6 +1197,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
             onClick={(e) => { e.stopPropagation(); onRefresh(); }}
             className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
             title="Refresh"
+            aria-label={`Refresh ${title}`}
           >
             <RefreshCw className="w-4 h-4 text-gray-600 dark:text-gray-400" />
           </button>
@@ -1318,11 +1322,11 @@ const ModelListItem: React.FC<ModelListItemProps> = ({ model, isActive, onClick 
     </div>
     <div className="flex-1 min-w-0">
       <div className="flex items-center gap-2">
-        <p className="font-medium text-gray-900 dark:text-white truncate">
+        <button type="button" className="font-medium text-gray-900 dark:text-white truncate">
           {validateString(model.name, model.id)}
-        </p>
+        </button>
         {isActive && (
-          <span className="px-2 py-0.5 bg-sky-500 text-white text-xs rounded-full flex items-center gap-1">
+          <span className="px-2 py-0.5 bg-sky-700 text-white text-xs rounded-full flex items-center gap-1">
             <div className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
             Active
           </span>

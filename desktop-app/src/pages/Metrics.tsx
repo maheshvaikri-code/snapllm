@@ -375,7 +375,7 @@ export default function Metrics() {
       <Card className="p-4">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <h3 className="font-semibold text-surface-900 dark:text-white">Inference Scheduler</h3>
+            <h2 className="font-semibold text-surface-900 dark:text-white">Inference Scheduler</h2>
             <p className="text-sm text-surface-500">Bounded admission and backpressure</p>
           </div>
           <Badge variant={waitingInferences > 0 ? 'warning' : 'success'}>
@@ -396,7 +396,7 @@ export default function Metrics() {
         <Card className="p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-surface-900 dark:text-white">Throughput Summary</h3>
+              <h2 className="font-semibold text-surface-900 dark:text-white">Throughput Summary</h2>
               <p className="text-sm text-surface-500">Tokens per second by model</p>
             </div>
             <Badge variant={totalThroughput > 0 ? 'success' : 'default'}>
@@ -433,7 +433,7 @@ export default function Metrics() {
         <Card className="p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold text-surface-900 dark:text-white">Latency Summary</h3>
+              <h2 className="font-semibold text-surface-900 dark:text-white">Latency Summary</h2>
               <p className="text-sm text-surface-500">Average response time by model</p>
             </div>
             <Badge variant={avgLatency > 0 ? (avgLatency < 500 ? 'success' : 'warning') : 'default'}>
@@ -471,7 +471,7 @@ export default function Metrics() {
       <div className="grid grid-cols-3 gap-6">
         {/* Usage by Type */}
         <Card className="p-6">
-          <h3 className="font-semibold text-surface-900 dark:text-white mb-4">Usage by Type</h3>
+          <h2 className="font-semibold text-surface-900 dark:text-white mb-4">Usage by Type</h2>
           <div className="flex items-center gap-6">
             <UsageDonutChart data={USAGE_BY_TYPE} />
             <div className="flex-1 space-y-2">
@@ -496,7 +496,7 @@ export default function Metrics() {
         {/* Top Models */}
         <Card className="p-6 col-span-2">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-surface-900 dark:text-white">Top Models by Usage</h3>
+            <h2 className="font-semibold text-surface-900 dark:text-white">Top Models by Usage</h2>
             <Button variant="ghost" size="sm" onClick={refreshAll}>Refresh Usage</Button>
           </div>
           <div className="space-y-3">
@@ -538,7 +538,7 @@ export default function Metrics() {
       <div className="grid grid-cols-3 gap-6">
         {/* System Resources */}
         <Card className="p-6 col-span-2">
-          <h3 className="font-semibold text-surface-900 dark:text-white mb-4">System Resources</h3>
+          <h2 className="font-semibold text-surface-900 dark:text-white mb-4">System Resources</h2>
           <div className="grid grid-cols-2 gap-6">
             {/* Memory */}
             <div>
@@ -613,7 +613,7 @@ export default function Metrics() {
         {/* Recent Alerts */}
         <Card className="p-6">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-surface-900 dark:text-white">System Status</h3>
+            <h2 className="font-semibold text-surface-900 dark:text-white">System Status</h2>
             <Badge variant={RECENT_ALERTS.some(a => a.type === 'error') ? 'error' : RECENT_ALERTS.some(a => a.type === 'warning') ? 'warning' : 'success'}>
               {RECENT_ALERTS.length} item{RECENT_ALERTS.length !== 1 ? 's' : ''}
             </Badge>
@@ -655,7 +655,7 @@ export default function Metrics() {
       <Card className="p-6">
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h3 className="font-semibold text-surface-900 dark:text-white">Model Performance</h3>
+            <h2 className="font-semibold text-surface-900 dark:text-white">Model Performance</h2>
             <p className="text-sm text-surface-500">Detailed metrics for loaded models</p>
           </div>
           <div className="flex items-center gap-2">
@@ -671,7 +671,7 @@ export default function Metrics() {
         </div>
 
         {models && models.length > 0 ? (
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="Model performance" className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr className="border-b border-surface-200 dark:border-surface-700">
@@ -754,9 +754,9 @@ export default function Metrics() {
             <div className="w-16 h-16 rounded-2xl bg-surface-100 dark:bg-surface-800 flex items-center justify-center mx-auto mb-4">
               <BarChart3 className="w-8 h-8 text-surface-400" />
             </div>
-            <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
+            <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
               No Models Loaded
-            </h3>
+            </h2>
             <p className="text-surface-500">
               Load models to see performance metrics
             </p>

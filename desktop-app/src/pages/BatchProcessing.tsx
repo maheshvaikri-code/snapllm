@@ -290,7 +290,7 @@ export default function BatchProcessing() {
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 p-1 bg-surface-100 dark:bg-surface-800 rounded-lg">
             <button
-              onClick={() => setViewMode('list')}
+              onClick={() => setViewMode('list')} aria-label="List view" aria-pressed={viewMode === 'list'}
               className={clsx(
                 'p-2 rounded-md transition-colors',
                 viewMode === 'list'
@@ -301,7 +301,7 @@ export default function BatchProcessing() {
               <List className="w-4 h-4" />
             </button>
             <button
-              onClick={() => setViewMode('grid')}
+              onClick={() => setViewMode('grid')} aria-label="Grid view" aria-pressed={viewMode === 'grid'}
               className={clsx(
                 'p-2 rounded-md transition-colors',
                 viewMode === 'grid'
@@ -346,7 +346,8 @@ export default function BatchProcessing() {
         {/* Model Selector */}
         <select
           value={selectedModel}
-          onChange={(e) => setChosenModel(e.target.value)}
+          aria-label="Model"
+                onChange={(e) => setChosenModel(e.target.value)}
           disabled={modelsLoading || loadedModels.length === 0}
           className="px-3 py-2 rounded-lg bg-white dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[180px]"
         >
@@ -449,6 +450,7 @@ export default function BatchProcessing() {
                   </div>
                   <button
                     onClick={() => removeItem(item.id)}
+                    aria-label="Remove this prompt"
                     className="p-1.5 text-surface-400 hover:text-error-500 hover:bg-error-50 dark:hover:bg-error-900/20 rounded-lg transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -458,7 +460,8 @@ export default function BatchProcessing() {
                 {/* Prompt Input */}
                 <textarea
                   value={item.prompt}
-                  onChange={(e) => updatePrompt(item.id, e.target.value)}
+                  aria-label="Prompt"
+                onChange={(e) => updatePrompt(item.id, e.target.value)}
                   placeholder="Enter your prompt..."
                   rows={2}
                   disabled={item.status === 'processing'}
@@ -527,20 +530,20 @@ export default function BatchProcessing() {
               className="overflow-hidden"
             >
               <Card className="p-4 sticky top-6">
-                <h3 className="font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+                <h2 className="font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                   <Settings2 className="w-4 h-4" />
                   Batch Settings
-                </h3>
+                </h2>
 
                 {/* Max Tokens */}
                 <div className="mb-4">
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="batchprocessing-max-tokens" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Max Tokens
                     </label>
                     <span className="text-sm text-surface-500">{maxTokens}</span>
                   </div>
-                  <input
+                  <input id="batchprocessing-max-tokens"
                     type="range"
                     min="64"
                     max="2048"
@@ -554,12 +557,12 @@ export default function BatchProcessing() {
                 {/* Temperature */}
                 <div className="mb-4">
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="batchprocessing-temperature" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Temperature
                     </label>
                     <span className="text-sm text-surface-500">{temperature.toFixed(2)}</span>
                   </div>
-                  <input
+                  <input id="batchprocessing-temperature"
                     type="range"
                     min="0"
                     max="2"
@@ -572,10 +575,10 @@ export default function BatchProcessing() {
 
                 {/* System Prompt */}
                 <div className="mb-4">
-                  <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
+                  <label htmlFor="batchprocessing-system-prompt" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
                     System Prompt
                   </label>
-                  <textarea
+                  <textarea id="batchprocessing-system-prompt"
                     value={systemPrompt}
                     onChange={(e) => setSystemPrompt(e.target.value)}
                     placeholder="e.g. You are a classifier. Return valid JSON only."
@@ -602,6 +605,7 @@ export default function BatchProcessing() {
                     <Toggle
                       checked={enableTools}
                       onChange={setEnableTools}
+                      ariaLabel="Enable tools"
                     />
                   </label>
 
@@ -628,9 +632,9 @@ export default function BatchProcessing() {
 
                 {/* Import/Export */}
                 <div className="pt-4 mt-4 border-t border-surface-200 dark:border-surface-800">
-                  <h4 className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-3">
+                  <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-3">
                     Import/Export
-                  </h4>
+                  </h3>
                   <div className="flex gap-2">
                     <input ref={importInputRef} type="file" accept="application/json,.json" onChange={importItems} className="hidden" />
                     <Button variant="secondary" size="sm" className="flex-1" onClick={() => importInputRef.current?.click()}>

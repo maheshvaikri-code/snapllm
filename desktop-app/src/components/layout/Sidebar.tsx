@@ -139,7 +139,7 @@ export const Sidebar: React.FC = () => {
                 alt="SnapLLM"
                 className="h-12 w-auto"
               />
-              <span className="text-[10px] font-bold text-orange-500 tracking-wider mb-1">(BETA)</span>
+              <span className="text-[10px] font-bold text-orange-700 dark:text-orange-400 tracking-wider mb-1">(BETA)</span>
             </motion.div>
           ) : (
             <motion.div
@@ -153,7 +153,7 @@ export const Sidebar: React.FC = () => {
                 alt="SnapLLM"
                 className="h-12 w-12"
               />
-              <span className="absolute -bottom-1 -right-1 text-[7px] font-bold text-orange-500">(BETA)</span>
+              <span className="absolute -bottom-1 -right-1 text-[7px] font-bold text-orange-700 dark:text-orange-400">(BETA)</span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -231,22 +231,23 @@ export const Sidebar: React.FC = () => {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-6 scrollbar-thin">
+      <nav aria-label="Pages" className="flex-1 overflow-y-auto py-3 px-2 space-y-6 scrollbar-thin">
         {groups.map((group) => (
           <div key={group.id}>
             <AnimatePresence>
               {!sidebarCollapsed && (
-                <motion.h3
+                <motion.p
+                  aria-hidden
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   className="px-3 mb-2 text-2xs font-semibold text-surface-400 uppercase tracking-wider"
                 >
                   {group.label}
-                </motion.h3>
+                </motion.p>
               )}
             </AnimatePresence>
-            <ul className="space-y-1">
+            <ul className="space-y-1" aria-label={group.label}>
               {group.items.map((item) => (
                 <li key={item.path}>
                   <NavItem
@@ -262,7 +263,7 @@ export const Sidebar: React.FC = () => {
       </nav>
 
       {/* Bottom Navigation */}
-      <div className="border-t border-surface-200 dark:border-surface-800 p-2 space-y-1">
+      <nav aria-label="Settings and help" className="border-t border-surface-200 dark:border-surface-800 p-2 space-y-1">
         {bottomNavItems.map((item) => (
           <NavItem
             key={item.path}
@@ -271,7 +272,7 @@ export const Sidebar: React.FC = () => {
             isCollapsed={sidebarCollapsed}
           />
         ))}
-      </div>
+      </nav>
 
       {/* System Status */}
       <div className="border-t border-surface-200 dark:border-surface-800 p-3">
@@ -340,6 +341,7 @@ const NavItem: React.FC<NavItemProps> = ({
   const content = (
     <NavLink
       to={path}
+      aria-label={isCollapsed ? label : undefined}
       className={clsx(
         'flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-200',
         'group relative',

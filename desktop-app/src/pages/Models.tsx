@@ -79,6 +79,7 @@ import {
   handleApiError,
 } from '../lib/api';
 import { modelIdFromPath } from '../lib/firstModel';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { startCommand } from '../lib/daemon';
 import { Button, IconButton, Badge, Card, Modal, Progress, Toggle } from '../components/ui';
 
@@ -330,14 +331,25 @@ function ModelSpecificationsPanel({
   onClose: () => void;
 }) {
   const specs = getModelSpecifications(model);
+  const dialogRef = useDialogFocus<HTMLDivElement>(true);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [onClose]);
   const [activeSpecTab, setActiveSpecTab] = useState<'overview' | 'architecture' | 'performance' | 'requirements'>('overview');
 
   return (
     <motion.div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Details of ${model.name}`}
+      tabIndex={-1}
       initial={{ opacity: 0, x: 300 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: 300 }}
-      className="fixed right-0 top-0 bottom-0 w-[480px] bg-white dark:bg-surface-900 border-l border-surface-200 dark:border-surface-700 shadow-2xl z-50 overflow-y-auto"
+      className="fixed right-0 top-0 bottom-0 w-[480px] max-w-full bg-white dark:bg-surface-900 border-l border-surface-200 dark:border-surface-700 shadow-2xl z-50 overflow-y-auto"
     >
       {/* Header */}
       <div className="sticky top-0 bg-white dark:bg-surface-900 border-b border-surface-200 dark:border-surface-700 p-4 z-10">
@@ -875,12 +887,12 @@ function RuntimeConfigModal({
         {config.backend !== 'cpu' && (
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+              <label htmlFor="models-gpu-layers" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                 GPU Layers
               </label>
               <span className="text-sm font-medium text-brand-600">{config.gpuLayers}</span>
             </div>
-            <input
+            <input id="models-gpu-layers"
               type="range"
               min="0"
               max="100"
@@ -898,12 +910,12 @@ function RuntimeConfigModal({
         {/* Thread Count */}
         <div>
           <div className="flex items-center justify-between mb-2">
-            <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+            <label htmlFor="models-cpu-threads" className="text-sm font-medium text-surface-700 dark:text-surface-300">
               CPU Threads
             </label>
             <span className="text-sm font-medium text-brand-600">{config.threads}</span>
           </div>
-          <input
+          <input id="models-cpu-threads"
             type="range"
             min="1"
             max="32"
@@ -915,10 +927,10 @@ function RuntimeConfigModal({
 
         {/* Context Size */}
         <div>
-          <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
+          <label htmlFor="models-context-size" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
             Context Size
           </label>
-          <select
+          <select id="models-context-size"
             value={config.contextSize}
             onChange={(e) => setConfig(c => ({ ...c, contextSize: parseInt(e.target.value) }))}
             className="w-full px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800"
@@ -945,6 +957,7 @@ function RuntimeConfigModal({
             </div>
             <Toggle
               checked={config.flashAttention}
+              ariaLabel="Flash attention"
               onChange={(v) => setConfig(c => ({ ...c, flashAttention: v }))}
             />
           </div>
@@ -956,6 +969,7 @@ function RuntimeConfigModal({
             </div>
             <Toggle
               checked={config.mmap}
+              ariaLabel="Memory mapping"
               onChange={(v) => setConfig(c => ({ ...c, mmap: v }))}
             />
           </div>
@@ -967,6 +981,7 @@ function RuntimeConfigModal({
             </div>
             <Toggle
               checked={config.mlock}
+              ariaLabel="Memory lock"
               onChange={(v) => setConfig(c => ({ ...c, mlock: v }))}
             />
           </div>
@@ -1421,9 +1436,12 @@ export default function Models() {
                       </div>
                       <div>
                         <div className="flex items-center gap-2 mb-1">
-                          <h3 className="text-lg font-semibold text-surface-900 dark:text-white">
-                            {model.name}
-                          </h3>
+                          <h2 className="text-lg font-semibold text-surface-900 dark:text-white">
+                            {model.server ? model.name : (
+                              // A click on it reaches the card
+                              <button type="button" className="text-left">{model.name}</button>
+                            )}
+                          </h2>
                           <Badge variant="success">
                             <span className="w-1.5 h-1.5 rounded-full bg-current mr-1.5" />
                             {model.status}
@@ -1519,9 +1537,9 @@ export default function Models() {
               <div className="w-16 h-16 rounded-2xl bg-surface-100 dark:bg-surface-800 flex items-center justify-center mx-auto mb-4">
                 <Cpu className="w-8 h-8 text-surface-400" />
               </div>
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
                 No Models Loaded
-              </h3>
+              </h2>
               <p className="text-surface-500 mb-4">
                 Load a model to start generating AI responses
               </p>
@@ -1549,7 +1567,8 @@ export default function Models() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search local models..."
+                  aria-label="Search local models"
+                placeholder="Search local models..."
                   className="w-full pl-10 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800"
                 />
               </div>
@@ -1583,9 +1602,9 @@ export default function Models() {
                   <div key={typeGroup} className="mb-6">
                     <div className="flex items-center gap-2 mb-3">
                       <TypeIcon className="w-5 h-5 text-surface-500" />
-                      <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
+                      <h2 className="text-sm font-semibold text-surface-700 dark:text-surface-300">
                         {getModelTypeLabel(typeGroup)} ({modelsOfType.length})
-                      </h3>
+                      </h2>
                       <Badge variant={getModelTypeBadgeColor(typeGroup)} size="sm">
                         {typeGroup === 'llm' ? 'llama.cpp' : typeGroup === 'diffusion' ? 'stable-diffusion.cpp' : 'mtmd'}
                       </Badge>
@@ -1663,9 +1682,9 @@ export default function Models() {
               <div className="w-16 h-16 rounded-2xl bg-surface-100 dark:bg-surface-800 flex items-center justify-center mx-auto mb-4">
                 <FolderOpen className="w-8 h-8 text-surface-400" />
               </div>
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
                 No Local Models Found
-              </h3>
+              </h2>
               <p className="text-surface-500 mb-4">
                 Add GGUF files to your models folder or load a model directly from disk
               </p>
@@ -1735,7 +1754,8 @@ export default function Models() {
                     setModelsFolderDirty(true);
                     setModelsFolder(e.target.value);
                   }}
-                  placeholder="Models folder path"
+                  aria-label="Models folder"
+                placeholder="Models folder path"
                   className="flex-1 px-2 py-1 text-sm rounded border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900"
                 />
                 <IconButton
@@ -1835,7 +1855,8 @@ export default function Models() {
                   type="text"
                   value={filePath}
                   onChange={(e) => handleFilePathChange(e.target.value)}
-                  placeholder="Or enter model path directly..."
+                  aria-label="Path of the model file"
+                placeholder="Or enter model path directly..."
                   className="flex-1 px-3 py-2 text-sm rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900"
                 />
                 {isTauriAvailable() && (
@@ -1856,8 +1877,8 @@ export default function Models() {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">VAE Path</label>
-                      <input
+                      <label htmlFor="models-vae-path" className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">VAE Path</label>
+                      <input id="models-vae-path"
                         type="text"
                         value={vaePath}
                         onChange={(e) => setVaePath(e.target.value)}
@@ -1866,8 +1887,8 @@ export default function Models() {
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">T5-XXL / UMT5 Path</label>
-                      <input
+                      <label htmlFor="models-t5-xxl-umt5-path" className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">T5-XXL / UMT5 Path</label>
+                      <input id="models-t5-xxl-umt5-path"
                         type="text"
                         value={t5xxlPath}
                         onChange={(e) => setT5xxlPath(e.target.value)}
@@ -1876,8 +1897,8 @@ export default function Models() {
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">CLIP-L Path (SD3)</label>
-                      <input
+                      <label htmlFor="models-clip-l-path-sd3" className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">CLIP-L Path (SD3)</label>
+                      <input id="models-clip-l-path-sd3"
                         type="text"
                         value={clipLPath}
                         onChange={(e) => setClipLPath(e.target.value)}
@@ -1886,8 +1907,8 @@ export default function Models() {
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">CLIP-G Path (SD3/SDXL)</label>
-                      <input
+                      <label htmlFor="models-clip-g-path-sd3-sdxl" className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">CLIP-G Path (SD3/SDXL)</label>
+                      <input id="models-clip-g-path-sd3-sdxl"
                         type="text"
                         value={clipGPath}
                         onChange={(e) => setClipGPath(e.target.value)}
@@ -1912,10 +1933,10 @@ export default function Models() {
                     </span>
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">
+                    <label htmlFor="models-vision-projector-mmproj-path" className="text-xs font-medium text-surface-600 dark:text-surface-400 mb-1 block">
                       Vision Projector (mmproj) Path
                     </label>
-                    <input
+                    <input id="models-vision-projector-mmproj-path"
                       type="text"
                       value={mmprojPath}
                       onChange={(e) => setMmprojPath(e.target.value)}
@@ -1953,7 +1974,8 @@ export default function Models() {
                 <select
                   className="px-3 py-2 text-sm rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800"
                   value={strategy}
-                  onChange={(e) => setStrategy(e.target.value)}
+                  aria-label="Hardware"
+                onChange={(e) => setStrategy(e.target.value)}
                 >
                   <option value="auto">Automatic hardware</option>
                   <option value="cpu">CPU only</option>

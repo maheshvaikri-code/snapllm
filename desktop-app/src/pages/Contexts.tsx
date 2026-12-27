@@ -384,6 +384,7 @@ export default function Contexts() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Search contexts"
                 placeholder="Search contexts by name or ID..."
                 className="w-full pl-10 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
@@ -392,7 +393,8 @@ export default function Contexts() {
 
           <select
             value={filterTier}
-            onChange={(e) => setFilterTier(e.target.value)}
+            aria-label="Tier"
+                onChange={(e) => setFilterTier(e.target.value)}
             className="px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="">All Tiers</option>
@@ -403,7 +405,8 @@ export default function Contexts() {
 
           <select
             value={filterModel}
-            onChange={(e) => setFilterModel(e.target.value)}
+            aria-label="Model"
+                onChange={(e) => setFilterModel(e.target.value)}
             className="px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="">All Models</option>
@@ -435,10 +438,10 @@ export default function Contexts() {
           </div>
         )}
         <div className="p-4 border-b border-surface-200 dark:border-surface-700">
-          <h3 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
+          <h2 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
             <Layers className="w-5 h-5 text-purple-500" />
             Documents ({filteredContexts.length})
-          </h3>
+          </h2>
         </div>
 
         {contextsLoading ? (
@@ -576,10 +579,10 @@ export default function Contexts() {
       {/* Chat Cache */}
       <Card className="overflow-hidden">
         <div className="p-4 border-b border-surface-200 dark:border-surface-700">
-          <h3 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
+          <h2 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
             <MessageSquare className="w-5 h-5 text-sky-500" />
             Chat Cache ({chatSessions.length})
-          </h3>
+          </h2>
           <p className="text-sm text-surface-500 mt-1">
             Recent conversations with up to two models stay in memory, so follow-ups start
             faster. The oldest ones make room for new chats.
@@ -616,10 +619,10 @@ export default function Contexts() {
       >
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+            <label htmlFor="contexts-name-optional" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
               Name (optional)
             </label>
-            <input
+            <input id="contexts-name-optional"
               type="text"
               value={ingestForm.name}
               maxLength={255}
@@ -630,10 +633,10 @@ export default function Contexts() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+            <label htmlFor="contexts-model" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
               Model *
             </label>
-            <select
+            <select id="contexts-model"
               value={ingestForm.model_id}
               onChange={(e) => setIngestForm({ ...ingestForm, model_id: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
@@ -646,10 +649,10 @@ export default function Contexts() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+            <label htmlFor="contexts-content" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
               Content *
             </label>
-            <textarea
+            <textarea id="contexts-content"
               value={ingestForm.content}
               onChange={(e) => setIngestForm({ ...ingestForm, content: e.target.value })}
               placeholder="Enter the context content to pre-compute KV cache..."
@@ -727,10 +730,10 @@ export default function Contexts() {
 
           {/* Query Input */}
           <div>
-            <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+            <label htmlFor="contexts-query" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
               Query
             </label>
-            <textarea
+            <textarea id="contexts-query"
               value={queryForm.query}
               onChange={(e) => setQueryForm({ ...queryForm, query: e.target.value })}
               placeholder="Enter your query (context is already loaded)..."
@@ -742,10 +745,10 @@ export default function Contexts() {
           {/* Settings */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+              <label htmlFor="contexts-max-tokens" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
                 Max Tokens: {queryForm.max_tokens}
               </label>
-              <input
+              <input id="contexts-max-tokens"
                 type="range"
                 min="64"
                 max="2048"
@@ -756,10 +759,10 @@ export default function Contexts() {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+              <label htmlFor="contexts-temperature" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
                 Temperature: {queryForm.temperature.toFixed(1)}
               </label>
-              <input
+              <input id="contexts-temperature"
                 type="range"
                 min="0"
                 max="2"

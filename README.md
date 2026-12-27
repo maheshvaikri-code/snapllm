@@ -87,6 +87,7 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
+| **For everybody** (new) | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
 | **Easy first start** (new) | Suggests a model that fits your computer, and loads it with one click |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |

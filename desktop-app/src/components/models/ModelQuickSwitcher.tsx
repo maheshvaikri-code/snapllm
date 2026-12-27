@@ -24,6 +24,7 @@ import {
   Layers,
   X,
 } from 'lucide-react';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useModelStore } from '../../store';
 import { useActivateModel } from '../../hooks/useActivateModel';
 import { handleApiError } from '../../lib/api';
@@ -192,6 +193,8 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
     });
   };
 
+  const dialogRef = useDialogFocus<HTMLDivElement>(isOpen);
+
   // Load favorites and recents from localStorage
   useEffect(() => {
     const savedFavorites = localStorage.getItem('snapllm-favorite-models');
@@ -219,6 +222,11 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: -20 }}
             transition={{ duration: 0.2 }}
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Switch model"
+            tabIndex={-1}
             className="fixed inset-x-4 top-[10vh] mx-auto max-w-2xl z-50"
           >
             <div className="card overflow-hidden shadow-elevation-4">
@@ -228,6 +236,7 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
                 <input
                   ref={inputRef}
                   type="text"
+                  aria-label="Search models"
                   placeholder="Search models by name, type, or tag..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -237,6 +246,9 @@ export const ModelQuickSwitcher: React.FC<ModelQuickSwitcherProps> = ({
                   <Kbd>esc</Kbd>
                 </div>
               </div>
+
+              {/* The arrow keys move the selection while the keyboard stays in the search field */}
+              <p role="status" className="sr-only">{filteredModels[selectedIndex]?.name ?? 'No models found'}</p>
 
               {switchError && (
                 <p role="alert" className="px-4 py-3 text-sm bg-error-50 dark:bg-error-900/20 text-error-700 dark:text-error-300">
@@ -417,10 +429,10 @@ const ModelItem: React.FC<ModelItemProps> = ({
   const gradientColor = modelTypeColors[model.type];
 
   return (
-    <button
+    <div
       onClick={onSelect}
       className={clsx(
-        'w-full flex items-center gap-3 p-3 rounded-xl transition-all duration-150',
+        'w-full cursor-pointer flex items-center gap-3 p-3 rounded-xl transition-all duration-150',
         'group',
         isSelected && 'bg-brand-50 dark:bg-brand-900/20',
         !isSelected && 'hover:bg-surface-100 dark:hover:bg-surface-800',
@@ -438,9 +450,10 @@ const ModelItem: React.FC<ModelItemProps> = ({
       {/* Model Info */}
       <div className="flex-1 text-left">
         <div className="flex items-center gap-2">
-          <span className="font-medium text-surface-900 dark:text-surface-100">
+          {/* A click on it reaches the row */}
+          <button type="button" aria-current={isActive || undefined} className="font-medium text-left text-surface-900 dark:text-surface-100">
             {model.name}
-          </span>
+          </button>
           {isActive && (
             <Badge variant="success" dot>Active</Badge>
           )}
@@ -467,22 +480,25 @@ const ModelItem: React.FC<ModelItemProps> = ({
       {/* Actions */}
       <div className="flex items-center gap-2">
         <button
+          type="button"
+          aria-label={`Favorite ${model.name}`}
+          aria-pressed={isFavorite}
           onClick={(e) => onToggleFavorite(model.id, e)}
           className={clsx(
             'p-1.5 rounded-lg transition-colors',
             isFavorite
               ? 'text-warning-500 hover:bg-warning-100 dark:hover:bg-warning-900/20'
-              : 'text-surface-400 hover:text-warning-500 hover:bg-surface-100 dark:hover:bg-surface-800 opacity-0 group-hover:opacity-100'
+              : 'text-surface-400 hover:text-warning-500 hover:bg-surface-100 dark:hover:bg-surface-800 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
           )}
         >
           {isFavorite ? <Star className="w-4 h-4 fill-current" /> : <StarOff className="w-4 h-4" />}
         </button>
         <ArrowRight className={clsx(
           'w-4 h-4 transition-transform',
-          isSelected ? 'text-brand-500 translate-x-0' : 'text-surface-400 -translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0'
+          isSelected ? 'text-brand-500 translate-x-0' : 'text-surface-400 -translate-x-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover:translate-x-0'
         )} />
       </div>
-    </button>
+    </div>
   );
 };
 

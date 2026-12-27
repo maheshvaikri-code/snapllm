@@ -538,7 +538,8 @@ export default function Vision() {
           <div className="relative">
             <select
               value={selectedModel}
-              onChange={(e) => setChosenModel(e.target.value)}
+              aria-label="Model"
+                onChange={(e) => setChosenModel(e.target.value)}
               className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
             >
               <option value="">Select model...</option>
@@ -630,8 +631,8 @@ export default function Vision() {
       <Card className="p-4">
         <div className="grid grid-cols-4 gap-4">
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-surface-500">Temperature</label>
-            <input
+            <label htmlFor="vision-temperature" className="text-xs font-semibold text-surface-500">Temperature</label>
+            <input id="vision-temperature"
               type="number"
               min={0}
               max={2}
@@ -642,8 +643,8 @@ export default function Vision() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-surface-500">Top P</label>
-            <input
+            <label htmlFor="vision-top-p" className="text-xs font-semibold text-surface-500">Top P</label>
+            <input id="vision-top-p"
               type="number"
               min={0}
               max={1}
@@ -654,8 +655,8 @@ export default function Vision() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-surface-500">Top K</label>
-            <input
+            <label htmlFor="vision-top-k" className="text-xs font-semibold text-surface-500">Top K</label>
+            <input id="vision-top-k"
               type="number"
               min={0}
               max={200}
@@ -666,8 +667,8 @@ export default function Vision() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-surface-500">Repeat Penalty</label>
-            <input
+            <label htmlFor="vision-repeat-penalty" className="text-xs font-semibold text-surface-500">Repeat Penalty</label>
+            <input id="vision-repeat-penalty"
               type="number"
               min={0.8}
               max={1.5}
@@ -691,10 +692,10 @@ export default function Vision() {
           >
             {/* Analysis Trend Chart */}
             <Card className="p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-brand-500" />
                 Analysis Trend (7 Days)
-              </h3>
+              </h2>
               <div className="h-48">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={stats.dailyAnalyses}>
@@ -710,10 +711,10 @@ export default function Vision() {
 
             {/* Category Distribution Chart */}
             <Card className="p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                 <PieChartIcon className="w-5 h-5 text-ai-purple" />
                 Analysis Categories
-              </h3>
+              </h2>
               <div className="h-48">
                 {categoryChartData.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
@@ -847,7 +848,7 @@ export default function Vision() {
                     : 'bg-surface-50 dark:bg-surface-800 hover:bg-surface-100 dark:hover:bg-surface-700'
                 )}
               >
-                <input {...getInputProps()} />
+                <input {...getInputProps({ 'aria-label': 'Image' })} />
                 <div className={clsx(
                   'w-20 h-20 rounded-2xl flex items-center justify-center mb-4',
                   isDragActive ? 'bg-brand-100 dark:bg-brand-900/40' : 'bg-surface-100 dark:bg-surface-800'
@@ -858,9 +859,9 @@ export default function Vision() {
                     <ImageIcon className="w-10 h-10 text-surface-400" />
                   )}
                 </div>
-                <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
                   {isDragActive ? 'Drop your image here' : 'Upload an Image'}
-                </h3>
+                </h2>
                 <p className="text-surface-500 text-center text-sm max-w-xs mb-4">
                   Drag and drop an image here, or click to browse.
                   Supports PNG, JPG, WebP, and GIF.
@@ -882,9 +883,9 @@ export default function Vision() {
                   <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 flex items-center justify-center mb-4">
                     <Sparkles className="w-8 h-8 text-cyan-500" />
                   </div>
-                  <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
+                  <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-2">
                     Ask About Your Image
-                  </h3>
+                  </h2>
                   <p className="text-surface-500 text-sm max-w-xs">
                     {uploadedImage
                       ? 'Use the quick actions or type a custom question below.'
@@ -976,6 +977,7 @@ export default function Vision() {
               <div className="flex gap-2">
                 <div className="flex-1 min-w-0 flex gap-2">
                   <textarea
+              aria-label="Question about the image"
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     onKeyPress={handleKeyPress}
@@ -987,7 +989,7 @@ export default function Vision() {
                   <IconButton icon={<Save className="w-4 h-4" />} label="Save Prompt" onClick={savePrompt} />
                   <IconButton icon={<BookMarked className="w-4 h-4" />} label="Prompt Library" onClick={() => setShowPromptLibrary(true)} />
                 </div>
-                <Button variant="primary" onClick={() => handleAnalyze()} disabled={!prompt.trim() || !uploadedImage || !selectedModel || isAnalyzing}>
+                <Button variant="primary" aria-label="Send" onClick={() => handleAnalyze()} disabled={!prompt.trim() || !uploadedImage || !selectedModel || isAnalyzing}>
                   <Send className="w-4 h-4" />
                 </Button>
               </div>
@@ -1027,17 +1029,18 @@ export default function Vision() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search..."
+                  aria-label="Search history"
+                placeholder="Search..."
                   className="pl-9 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800 text-sm w-48"
                 />
               </div>
 
               {/* View Mode */}
               <div className="flex items-center border border-surface-200 dark:border-surface-700 rounded-lg overflow-hidden">
-                <button onClick={() => setViewMode('grid')} className={clsx('p-2', viewMode === 'grid' ? 'bg-brand-100 text-brand-600' : 'text-surface-500')}>
+                <button onClick={() => setViewMode('grid')} aria-label="Grid view" aria-pressed={viewMode === 'grid'} className={clsx('p-2', viewMode === 'grid' ? 'bg-brand-100 text-brand-600' : 'text-surface-500')}>
                   <LayoutGrid className="w-4 h-4" />
                 </button>
-                <button onClick={() => setViewMode('list')} className={clsx('p-2', viewMode === 'list' ? 'bg-brand-100 text-brand-600' : 'text-surface-500')}>
+                <button onClick={() => setViewMode('list')} aria-label="List view" aria-pressed={viewMode === 'list'} className={clsx('p-2', viewMode === 'list' ? 'bg-brand-100 text-brand-600' : 'text-surface-500')}>
                   <List className="w-4 h-4" />
                 </button>
               </div>
@@ -1063,7 +1066,8 @@ export default function Vision() {
                           <Badge variant="default">{result.category || 'custom'}</Badge>
                           {result.starred && <Star className="w-3 h-3 fill-warning-500 text-warning-500" />}
                         </div>
-                        <p className="text-sm text-surface-700 dark:text-surface-300 line-clamp-2 mb-2">{result.prompt}</p>
+                        {/* A click on it reaches the card */}
+                        <button type="button" className="text-left text-sm text-surface-700 dark:text-surface-300 line-clamp-2 mb-2">{result.prompt}</button>
                         <p className="text-xs text-surface-500">{new Date(result.timestamp).toLocaleString()}</p>
                       </div>
                     </>
@@ -1076,7 +1080,7 @@ export default function Vision() {
                           <span className="text-xs text-surface-500">{result.modelName || result.modelId}</span>
                           {result.starred && <Star className="w-3 h-3 fill-warning-500 text-warning-500" />}
                         </div>
-                        <p className="text-sm text-surface-700 dark:text-surface-300 line-clamp-1">{result.prompt}</p>
+                        <button type="button" className="text-left text-sm text-surface-700 dark:text-surface-300 line-clamp-1">{result.prompt}</button>
                         <p className="text-xs text-surface-500 line-clamp-1 mt-1">{result.response}</p>
                       </div>
                       <div className="flex flex-col justify-center gap-1 px-3">

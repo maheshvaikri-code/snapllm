@@ -625,7 +625,8 @@ export default function Images() {
           <div className="relative">
             <select
               value={selectedModel}
-              onChange={(e) => setChosenModel(e.target.value)}
+              aria-label="Model"
+                onChange={(e) => setChosenModel(e.target.value)}
               className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
             >
               <option value="">Select model...</option>
@@ -717,10 +718,10 @@ export default function Images() {
           >
             {/* Daily Generations Chart */}
             <Card className="p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-brand-500" />
                 Generation Trend (7 Days)
-              </h3>
+              </h2>
               <div className="h-48">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={stats.dailyGenerations}>
@@ -736,10 +737,10 @@ export default function Images() {
 
             {/* Style Distribution Chart */}
             <Card className="p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-4 flex items-center gap-2">
                 <PieChartIcon className="w-5 h-5 text-ai-purple" />
                 Style Distribution
-              </h3>
+              </h2>
               <div className="h-48">
                 {styleChartData.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
@@ -813,7 +814,8 @@ export default function Images() {
                 <textarea
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="Describe the image you want to generate..."
+                  aria-label="Description of the image"
+                placeholder="Describe the image you want to generate..."
                   rows={3}
                   className="w-full resize-none rounded-xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 text-[15px] placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
                 />
@@ -856,12 +858,10 @@ export default function Images() {
                 <button
                   key={preset.name}
                   onClick={() => applyStylePreset(preset)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
-                  style={{
-                    backgroundColor: `${preset.color}20`,
-                    color: preset.color,
-                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-surface-800 dark:text-surface-100 transition-colors"
+                  style={{ backgroundColor: `${preset.color}20` }}
                 >
+                  <span className="inline-block w-2 h-2 mr-1.5 rounded-full" style={{ backgroundColor: preset.color }} aria-hidden />
                   {preset.name}
                 </button>
               ))}
@@ -903,7 +903,8 @@ export default function Images() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search prompts..."
+                  aria-label="Search prompts"
+                placeholder="Search prompts..."
                   className="pl-9 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800 text-sm w-48 focus:outline-none focus:ring-2 focus:ring-brand-500"
                 />
               </div>
@@ -925,6 +926,8 @@ export default function Images() {
               <div className="flex items-center border border-surface-200 dark:border-surface-700 rounded-lg overflow-hidden">
                 <button
                   onClick={() => setViewMode('grid')}
+                  aria-label="Grid view"
+                  aria-pressed={viewMode === 'grid'}
                   className={clsx(
                     'p-2',
                     viewMode === 'grid' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600' : 'text-surface-500'
@@ -934,6 +937,8 @@ export default function Images() {
                 </button>
                 <button
                   onClick={() => setViewMode('list')}
+                  aria-label="List view"
+                  aria-pressed={viewMode === 'list'}
                   className={clsx(
                     'p-2',
                     viewMode === 'list' ? 'bg-brand-100 dark:bg-brand-900/30 text-brand-600' : 'text-surface-500'
@@ -995,27 +1000,33 @@ export default function Images() {
                 >
                   {viewMode === 'grid' ? (
                     <>
-                      <img
-                        src={img.url}
-                        alt={img.prompt}
-                        className="w-full aspect-square object-cover"
-                      />
+                      {/* A click on it reaches the card */}
+                      <button type="button" className="block w-full" aria-pressed={isSelectMode ? selectedImages.has(img.id) : undefined}>
+                        <img
+                          src={img.url}
+                          alt={img.prompt}
+                          className="w-full aspect-square object-cover"
+                        />
+                      </button>
                       {/* Overlay */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         <div className="absolute bottom-0 left-0 right-0 p-3">
                           <p className="text-white text-xs line-clamp-2">{img.prompt}</p>
                         </div>
                       </div>
                       {/* Actions */}
-                      <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleFavorite(img.id); }}
+                          aria-label="Favorite"
+                          aria-pressed={!!img.starred}
                           className="p-1.5 rounded-lg bg-white/90 dark:bg-surface-900/90"
                         >
                           <Star className={clsx('w-4 h-4', img.starred ? 'fill-warning-500 text-warning-500' : 'text-surface-600')} />
                         </button>
                         <button
                           onClick={(e) => { e.stopPropagation(); downloadImage(img); }}
+                          aria-label="Download"
                           className="p-1.5 rounded-lg bg-white/90 dark:bg-surface-900/90"
                         >
                           <Download className="w-4 h-4 text-surface-600" />
@@ -1037,11 +1048,13 @@ export default function Images() {
                     </>
                   ) : (
                     <div className="flex items-center gap-4 p-3">
-                      <img
-                        src={img.url}
-                        alt={img.prompt}
-                        className="w-20 h-20 rounded-lg object-cover flex-shrink-0"
-                      />
+                      <button type="button" className="flex-shrink-0" aria-pressed={isSelectMode ? selectedImages.has(img.id) : undefined}>
+                        <img
+                          src={img.url}
+                          alt={img.prompt}
+                          className="w-20 h-20 rounded-lg object-cover"
+                        />
+                      </button>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm text-surface-700 dark:text-surface-300 line-clamp-2">{img.prompt}</p>
                         <div className="flex items-center gap-3 mt-2 text-xs text-surface-500">
@@ -1051,7 +1064,7 @@ export default function Images() {
                           <span>{(img.generationTime / 1000).toFixed(1)}s</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                         <IconButton icon={<Star className={clsx('w-4 h-4', img.starred && 'fill-warning-500 text-warning-500')} />} label="Favorite" onClick={() => toggleFavorite(img.id)} />
                         <IconButton icon={<Download className="w-4 h-4" />} label="Download" onClick={() => downloadImage(img)} />
                         <IconButton icon={<Copy className="w-4 h-4" />} label="Copy Settings" onClick={() => copyImageSettings(img)} />
@@ -1086,10 +1099,10 @@ export default function Images() {
         {/* Right Side - Settings */}
         <div className="space-y-4">
           <Card className="p-4">
-            <h3 className="font-semibold text-surface-900 dark:text-white flex items-center gap-2 mb-4">
+            <h2 className="font-semibold text-surface-900 dark:text-white flex items-center gap-2 mb-4">
               <SlidersHorizontal className="w-4 h-4" />
               Generation Settings
-            </h3>
+            </h2>
 
             {/* Aspect Ratio */}
             <div className="mb-4">
@@ -1118,10 +1131,10 @@ export default function Images() {
             {/* Steps */}
             <div className="mb-4">
               <div className="flex justify-between mb-1">
-                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">Steps</label>
+                <label htmlFor="images-steps" className="text-sm font-medium text-surface-700 dark:text-surface-300">Steps</label>
                 <span className="text-sm text-surface-500">{settings.steps}</span>
               </div>
-              <input
+              <input id="images-steps"
                 type="range"
                 min="10"
                 max="100"
@@ -1134,10 +1147,10 @@ export default function Images() {
             {/* CFG Scale */}
             <div className="mb-4">
               <div className="flex justify-between mb-1">
-                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">CFG Scale</label>
+                <label htmlFor="images-cfg-scale" className="text-sm font-medium text-surface-700 dark:text-surface-300">CFG Scale</label>
                 <span className="text-sm text-surface-500">{settings.cfgScale}</span>
               </div>
-              <input
+              <input id="images-cfg-scale"
                 type="range"
                 min="1"
                 max="20"
@@ -1150,8 +1163,8 @@ export default function Images() {
 
             {/* Sampler */}
             <div className="mb-4">
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Sampler</label>
-              <select
+              <label htmlFor="images-sampler" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Sampler</label>
+              <select id="images-sampler"
                 value={settings.sampler}
                 onChange={(e) => setSettings(s => ({ ...s, sampler: e.target.value }))}
                 className="w-full rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
@@ -1164,16 +1177,16 @@ export default function Images() {
 
             {/* Seed */}
             <div className="mb-4">
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Seed</label>
+              <label htmlFor="images-seed" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Seed</label>
               <div className="flex gap-2">
-                <input
+                <input id="images-seed"
                   type="number"
                   value={settings.seed}
                   onChange={(e) => setSettings(s => ({ ...s, seed: parseInt(e.target.value) || -1 }))}
                   className="flex-1 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-3 py-2 text-sm"
                   placeholder="-1 for random"
                 />
-                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, seed: -1 }))}>
+                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, seed: -1 }))} aria-label="Random seed">
                   <RefreshCw className="w-4 h-4" />
                 </Button>
               </div>
@@ -1181,8 +1194,8 @@ export default function Images() {
 
             {/* Negative Prompt */}
             <div className="mb-4">
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Negative Prompt</label>
-              <textarea
+              <label htmlFor="images-negative-prompt" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-1 block">Negative Prompt</label>
+              <textarea id="images-negative-prompt"
                 value={settings.negativePrompt}
                 onChange={(e) => setSettings(s => ({ ...s, negativePrompt: e.target.value }))}
                 rows={2}
@@ -1198,11 +1211,11 @@ export default function Images() {
                 <span className="text-sm text-surface-500">{settings.batchSize}</span>
               </div>
               <div className="flex items-center gap-2">
-                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, batchSize: Math.max(1, s.batchSize - 1) }))} disabled={settings.batchSize <= 1}>
+                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, batchSize: Math.max(1, s.batchSize - 1) }))} aria-label="Fewer images" disabled={settings.batchSize <= 1}>
                   <Minus className="w-4 h-4" />
                 </Button>
                 <div className="flex-1 text-center text-lg font-semibold">{settings.batchSize}</div>
-                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, batchSize: Math.min(4, s.batchSize + 1) }))} disabled={settings.batchSize >= 4}>
+                <Button variant="secondary" size="sm" onClick={() => setSettings(s => ({ ...s, batchSize: Math.min(4, s.batchSize + 1) }))} aria-label="More images" disabled={settings.batchSize >= 4}>
                   <Plus className="w-4 h-4" />
                 </Button>
               </div>
@@ -1259,12 +1272,12 @@ export default function Images() {
             </div>
             <div className="w-80 space-y-4">
               <div>
-                <h4 className="text-sm font-semibold text-surface-700 dark:text-surface-300 mb-1">Prompt</h4>
+                <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300 mb-1">Prompt</h3>
                 <p className="text-sm text-surface-600 dark:text-surface-400">{selectedImage.prompt}</p>
               </div>
               {selectedImage.negativePrompt && (
                 <div>
-                  <h4 className="text-sm font-semibold text-surface-700 dark:text-surface-300 mb-1">Negative Prompt</h4>
+                  <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300 mb-1">Negative Prompt</h3>
                   <p className="text-sm text-surface-600 dark:text-surface-400">{selectedImage.negativePrompt}</p>
                 </div>
               )}

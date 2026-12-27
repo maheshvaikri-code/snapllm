@@ -262,7 +262,8 @@ export default function Help() {
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search documentation..."
+          aria-label="Search documentation"
+                placeholder="Search documentation..."
           className="w-full pl-12 pr-4 py-3 rounded-xl border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800 text-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
         />
       </div>
@@ -378,6 +379,7 @@ export default function Help() {
             >
               <button
                 onClick={() => setExpandedFaq(expandedFaq === i ? null : i)}
+                aria-expanded={expandedFaq === i}
                 className="w-full flex items-center justify-between p-4 text-left hover:bg-surface-50 dark:hover:bg-surface-800 transition-colors"
               >
                 <span className="font-medium text-surface-900 dark:text-white">

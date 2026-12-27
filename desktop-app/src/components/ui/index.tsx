@@ -5,6 +5,7 @@
 import React, { forwardRef, ReactNode, ButtonHTMLAttributes, InputHTMLAttributes } from 'react';
 import { motion, AnimatePresence, HTMLMotionProps } from 'framer-motion';
 import { clsx } from 'clsx';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import {
   X,
   Check,
@@ -162,7 +163,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     ...props
   }, ref) => {
     const [showPassword, setShowPassword] = React.useState(false);
-    const inputId = id || label?.toLowerCase().replace(/\s/g, '-');
+    const ownId = React.useId();
+    const inputId = id || ownId;
 
     return (
       <div className="w-full">
@@ -180,6 +182,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           <input
             ref={ref}
             id={inputId}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error || hint ? `${inputId}-note` : undefined}
             type={isPassword ? (showPassword ? 'text' : 'password') : type}
             className={clsx(
               'input',
@@ -194,6 +198,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
+              aria-label={showPassword ? 'Hide' : 'Show'}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-600"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -206,13 +211,13 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           )}
         </div>
         {error && (
-          <p className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
+          <p id={`${inputId}-note`} className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
             <AlertCircle className="w-3.5 h-3.5" />
             {error}
           </p>
         )}
         {hint && !error && (
-          <p className="mt-1.5 text-sm text-surface-500">{hint}</p>
+          <p id={`${inputId}-note`} className="mt-1.5 text-sm text-surface-500">{hint}</p>
         )}
       </div>
     );
@@ -237,7 +242,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
         leftIcon={<Search className="w-4 h-4" />}
         rightIcon={
           value && onClear ? (
-            <button onClick={onClear} className="hover:text-surface-600">
+            <button type="button" onClick={onClear} aria-label="Clear search" className="hover:text-surface-600">
               <X className="w-4 h-4" />
             </button>
           ) : undefined
@@ -263,7 +268,8 @@ interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ label, error, hint, className, id, ...props }, ref) => {
-    const textareaId = id || label?.toLowerCase().replace(/\s/g, '-');
+    const ownId = React.useId();
+    const textareaId = id || ownId;
 
     return (
       <div className="w-full">
@@ -275,17 +281,19 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
         <textarea
           ref={ref}
           id={textareaId}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error || hint ? `${textareaId}-note` : undefined}
           className={clsx('textarea', error && 'input-error', className)}
           {...props}
         />
         {error && (
-          <p className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
+          <p id={`${textareaId}-note`} className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
             <AlertCircle className="w-3.5 h-3.5" />
             {error}
           </p>
         )}
         {hint && !error && (
-          <p className="mt-1.5 text-sm text-surface-500">{hint}</p>
+          <p id={`${textareaId}-note`} className="mt-1.5 text-sm text-surface-500">{hint}</p>
         )}
       </div>
     );
@@ -314,7 +322,8 @@ interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(
   ({ label, error, hint, options, placeholder, className, id, ...props }, ref) => {
-    const selectId = id || label?.toLowerCase().replace(/\s/g, '-');
+    const ownId = React.useId();
+    const selectId = id || ownId;
 
     return (
       <div className="w-full">
@@ -326,6 +335,8 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         <select
           ref={ref}
           id={selectId}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error || hint ? `${selectId}-note` : undefined}
           className={clsx('select', error && 'input-error', className)}
           {...props}
         >
@@ -341,13 +352,13 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           ))}
         </select>
         {error && (
-          <p className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
+          <p id={`${selectId}-note`} className="mt-1.5 text-sm text-error-600 dark:text-error-400 flex items-center gap-1">
             <AlertCircle className="w-3.5 h-3.5" />
             {error}
           </p>
         )}
         {hint && !error && (
-          <p className="mt-1.5 text-sm text-surface-500">{hint}</p>
+          <p id={`${selectId}-note`} className="mt-1.5 text-sm text-surface-500">{hint}</p>
         )}
       </div>
     );
@@ -488,6 +499,9 @@ export const Modal: React.FC<ModalProps> = ({
     full: 'max-w-[90vw] h-[90vh]',
   };
 
+  const dialogRef = useDialogFocus<HTMLDivElement>(isOpen);
+  const titleId = React.useId();
+
   React.useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && dismissible) onClose();
@@ -515,7 +529,12 @@ export const Modal: React.FC<ModalProps> = ({
           />
           <div className="modal-container">
             <motion.div
-              className={clsx('modal', sizeClasses[size])}
+              ref={dialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={title ? titleId : undefined}
+              tabIndex={-1}
+              className={clsx('modal focus-visible:ring-0', sizeClasses[size])}
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -525,7 +544,7 @@ export const Modal: React.FC<ModalProps> = ({
                 <div className="modal-header">
                   <div>
                     {title && (
-                      <h2 className="text-lg font-semibold text-surface-900 dark:text-surface-100">
+                      <h2 id={titleId} className="text-lg font-semibold text-surface-900 dark:text-surface-100">
                         {title}
                       </h2>
                     )}
@@ -589,15 +608,15 @@ export const Alert: React.FC<AlertProps> = ({
   };
 
   return (
-    <div className={clsx('rounded-lg border p-4', colors[variant], className)}>
+    <div role={variant === 'error' ? 'alert' : undefined} className={clsx('rounded-lg border p-4', colors[variant], className)}>
       <div className="flex gap-3">
         <div className="flex-shrink-0">{icons[variant]}</div>
         <div className="flex-1">
-          {title && <h4 className="font-medium mb-1">{title}</h4>}
+          {title && <p className="font-medium mb-1">{title}</p>}
           <div className="text-sm opacity-90">{children}</div>
         </div>
         {onClose && (
-          <button onClick={onClose} className="flex-shrink-0 opacity-70 hover:opacity-100">
+          <button type="button" onClick={onClose} aria-label="Close message" className="flex-shrink-0 opacity-70 hover:opacity-100">
             <X className="w-4 h-4" />
           </button>
         )}
@@ -797,6 +816,7 @@ export const Tabs: React.FC<TabsProps> = ({
           <button
             key={tab.id}
             onClick={() => onChange(tab.id)}
+            aria-pressed={activeTab === tab.id}
             className={clsx(activeTab === tab.id ? 'tab-active' : 'tab')}
           >
             {tab.icon}
@@ -817,6 +837,7 @@ export const Tabs: React.FC<TabsProps> = ({
           <button
             key={tab.id}
             onClick={() => onChange(tab.id)}
+            aria-pressed={activeTab === tab.id}
             className={clsx(
               'px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors',
               activeTab === tab.id
@@ -984,6 +1005,8 @@ export const Slider: React.FC<SliderProps> = ({
       )}
       <input
         type="range"
+        aria-label={label}
+        aria-valuetext={formatValue(value)}
         min={min}
         max={max}
         step={step}
@@ -1045,7 +1068,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
   };
 
   return (
-    <div className="relative inline-flex" onMouseEnter={show} onMouseLeave={hide}>
+    <div className="relative inline-flex" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       {children}
       <AnimatePresence>
         {isVisible && (
@@ -1091,7 +1114,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   return (
     <div className={clsx('empty-state', className)}>
       {icon && <div className="empty-state-icon">{icon}</div>}
-      <h3 className="empty-state-title">{title}</h3>
+      <h2 className="empty-state-title">{title}</h2>
       {description && <p className="empty-state-description">{description}</p>}
       {action && <div className="mt-6">{action}</div>}
     </div>
