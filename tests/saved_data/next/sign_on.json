@@ -1,0 +1,26 @@
+{
+  "people": [],
+  "settings": {
+    "allow_cloud": false,
+    "allowed": [
+      "example.com"
+    ],
+    "allowed_models": [],
+    "client_id": "snapllm",
+    "cost_per_month": 0.0,
+    "enabled": true,
+    "encrypted_client_secret": "v1:JtPlZSlf48RtvcJmpKXLYJnXmxnBHlbtAfAo/uj0y2OSk7K6XH8ljUdlH1gl3ErROjHID8A=",
+    "groups_claim": "groups",
+    "issuer": "https://login.example.com",
+    "name": "Company",
+    "public_url": "https://ai.example.com",
+    "requests_per_minute": 0,
+    "role": "user",
+    "rules": [],
+    "scopes": "openid email profile",
+    "session_hours": 8,
+    "tokens_per_day": 0,
+    "tokens_per_month": 0
+  },
+  "version": 1
+}

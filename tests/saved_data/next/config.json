@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 52122,
+    "cors_enabled": true,
+    "timeout_seconds": 45,
+    "max_concurrent_requests": 8,
+    "max_active_inferences": 1
+  },
+  "workspace": {
+    "root": "/workspace",
+    "default_models_path": "/models"
+  },
+  "runtime": {
+    "max_models": 3,
+    "default_ram_budget_mb": 16384,
+    "default_strategy": "balanced",
+    "enable_gpu": true,
+    "cache_precision": "fp8",
+    "chat_context_size": 4096,
+    "parallel_chats": 4,
+    "chat_memory": 1,
+    "context_compaction": true,
+    "cloud_providers": false,
+    "compaction_percent": 75
+  }
+}

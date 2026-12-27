@@ -1,5 +1,6 @@
 #include "snapllm/model_routes.h"
 
+#include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
 #include "nlohmann/json.hpp"
@@ -73,15 +74,15 @@ ModelRouteStore::ModelRouteStore(std::filesystem::path path) : path_(std::move(p
         }
     } catch (const std::exception& e) {
         routes_.clear();
-        damaged_ = true;
+        problem_ = saved_file::problem(path_, kFileVersion);
         std::cerr << "[Routes] " << path_ << " could not be read, so routes do not work: "
-                  << e.what() << std::endl;
+                  << e.what() << ". " << problem_ << std::endl;
     }
 }
 
 bool ModelRouteStore::write(std::vector<ModelRoute> routes, std::string& error) {
-    if (damaged_) {
-        error = "The routes file is damaged. Repair or remove it, then restart the server.";
+    if (damaged()) {
+        error = problem_;
         return false;
     }
     json items = json::array();

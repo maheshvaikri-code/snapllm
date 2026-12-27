@@ -47,8 +47,11 @@ set(SNAPLLM_SOURCES
 
 # Security policy helpers are isolated so their unit tests do not need the
 # model runtime or third-party inference libraries.
-add_library(snapllm_server_security OBJECT server_security.cpp)
-target_include_directories(snapllm_server_security PUBLIC ${CMAKE_SOURCE_DIR}/include)
+add_library(snapllm_server_security OBJECT saved_file.cpp server_security.cpp)
+target_include_directories(snapllm_server_security
+    PUBLIC ${CMAKE_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_SOURCE_DIR}/external
+)
 target_compile_options(snapllm_server_security PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
@@ -327,6 +330,8 @@ if(BUILD_TESTING)
         $<$<CXX_COMPILER_ID:MSVC>:/W4>
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
+    target_compile_definitions(snapllm_backup_test PRIVATE
+        SNAPLLM_SAVED_DATA="${CMAKE_SOURCE_DIR}/tests/saved_data")
     add_test(NAME backup COMMAND snapllm_backup_test)
 
     add_executable(snapllm_sign_on_test

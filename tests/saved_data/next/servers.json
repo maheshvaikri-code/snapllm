@@ -1,0 +1,12 @@
+{
+  "servers": [
+    {
+      "enabled": true,
+      "encrypted_api_key": "v1:B7bLr/d0DLm55iHCuPKWoc/k0RHWkdT2l/Qx18DrKB8uf61HjC6Sqa73dQCSvhd7LwgkEZI=",
+      "name": "gpu",
+      "parallel": 16,
+      "url": "http://192.0.2.10:8000"
+    }
+  ],
+  "version": 2
+}

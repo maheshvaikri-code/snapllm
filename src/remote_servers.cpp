@@ -3,6 +3,7 @@
 #include "snapllm/remote_servers.h"
 
 #include "snapllm/remote_address.h"
+#include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
 #include "nlohmann/json.hpp"
@@ -379,9 +380,9 @@ RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& 
             }
         } catch (const std::exception&) {
             slots_.clear();
-            damaged_ = true;
-            std::cerr << "[Servers] " << path_ << " could not be read, so other servers are not used"
-                      << std::endl;
+            problem_ = saved_file::problem(path_, servers_file::kVersion);
+            std::cerr << "[Servers] " << path_ << " could not be read, so other servers are not used. "
+                      << problem_ << std::endl;
         }
     }
     monitor_ = std::thread([this] { monitor(); });
@@ -397,8 +398,8 @@ RemoteServers::~RemoteServers() {
 }
 
 bool RemoteServers::write(std::vector<Slot> slots, std::string& error) {
-    if (damaged_) {
-        error = "The servers file is damaged. Repair or remove it, then restart SnapLLM.";
+    if (!problem_.empty()) {
+        error = problem_;
         return false;
     }
     std::vector<RemoteServer> servers;

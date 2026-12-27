@@ -100,6 +100,7 @@ struct Content {
 };
 /// Throws if the text is not valid. The error does not quote it.
 Content read(const std::string& text, encryption::SecretBox& secrets);
+constexpr int kVersion = 1;                 ///< Of the file, see saved_file.h
 /// The client secret is encrypted for this computer and for its provider.
 std::optional<std::string> write(const Content& content, encryption::SecretBox& secrets, std::string& error);
 /// With a readable secret. Only for the inside of an encrypted backup.

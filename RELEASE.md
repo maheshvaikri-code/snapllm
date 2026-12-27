@@ -68,6 +68,11 @@ scripts/model_smoke_test.sh build_cpu/bin/snapllm
 - Use `package_release.bat` (Windows) or `package_release.sh` (Linux)
 - Verify output package contents match expected targets
 
+## Saved Data
+- Rename `tests/saved_data/next` to the new version, and adjust the tests that use it
+- Start the previous release, the new one, and the previous one again with the same
+  settings folder. See `docs/UPGRADING.md` for what must work
+
 ## Release Notes
 - Summarize new features and breaking changes
 - Provide upgrade notes and known issues

@@ -1,0 +1,40 @@
+{
+  "keys": [
+    {
+      "allow_cloud": false,
+      "allowed_models": [
+        "fast",
+        "stories"
+      ],
+      "cost_per_month": 0.0,
+      "created_at": 1798388185,
+      "deleted": false,
+      "enabled": true,
+      "hash": "ececf6a6264f386adacfe7499e27bf46f6128a58305eac582394c0d3f3deb22f",
+      "hint": "1075",
+      "id": "key_bdf667b0d7d24880",
+      "name": "app",
+      "requests_per_minute": 60,
+      "role": "user",
+      "tokens_per_day": 100000,
+      "tokens_per_month": 0
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798388185,
+      "deleted": false,
+      "enabled": true,
+      "hash": "71961847fe4359853489f293169ce9e31fa63e38916fcdb47b992a9a55dfd54e",
+      "hint": "19ad",
+      "id": "key_cecd2a762ab73fff",
+      "name": "dashboard",
+      "requests_per_minute": 0,
+      "role": "viewer",
+      "tokens_per_day": 0,
+      "tokens_per_month": 0
+    }
+  ],
+  "version": 2
+}

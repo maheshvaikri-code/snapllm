@@ -99,7 +99,7 @@ public:
     std::optional<ApiKey> find(std::string_view secret) const;  ///< Enabled ones only
     std::vector<ApiKey> list() const;                        ///< Not deleted ones
     std::string name_of(const std::string& id) const;        ///< Also of deleted keys
-    bool damaged() const { return damaged_; }                ///< The file could not be read
+    bool damaged() const { return !problem_.empty(); }                ///< The file could not be read
 
 private:
     bool save(const std::vector<ApiKey>& keys, std::string& error);
@@ -108,7 +108,7 @@ private:
     std::filesystem::path path_;
     mutable std::mutex mutex_;
     std::vector<ApiKey> keys_;
-    bool damaged_ = false;             ///< Do not overwrite a file that could not be read
+    std::string problem_;              ///< Why the file could not be read. It is then not overwritten
 };
 
 struct UsageAmount {
@@ -172,7 +172,7 @@ public:
     static bool is_date(const std::string& text);
 
     bool flush();
-    /// Whether this is the content of a usage file.
+    /// Whether this is the content of a usage file that this version can read.
     static bool is_valid(const std::string& content);
 
 private:
@@ -197,6 +197,7 @@ private:
     std::map<std::string, double> reserved_by_key_;
     std::map<std::string, double> reserved_by_server_;
     bool changed_ = false;
+    bool keep_file_ = false;           ///< It is from a newer version, so do not write it
     bool stopping_ = false;
     std::mutex file_mutex_;
     std::condition_variable wake_;

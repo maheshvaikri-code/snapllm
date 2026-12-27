@@ -57,6 +57,7 @@ struct Content {
 };
 /// Throws if the text is not valid. The error does not quote it.
 Content read(const std::string& text, encryption::SecretBox& secrets);
+constexpr int kVersion = 2;                 ///< Of the file, see saved_file.h
 
 /// API keys are encrypted for this computer and for the address of their server, so
 /// that a changed file cannot send them elsewhere.

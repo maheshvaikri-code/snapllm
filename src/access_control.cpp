@@ -1,5 +1,6 @@
 #include "snapllm/access_control.h"
 
+#include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
 #include "nlohmann/json.hpp"
@@ -13,6 +14,7 @@ extern "C" {
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 
 namespace snapllm {
@@ -26,6 +28,11 @@ constexpr int kKeysWithRoles = 2;
 constexpr size_t kMaxNameBytes = 100;
 constexpr size_t kHintLength = 4;
 constexpr auto kWriteDelay = std::chrono::seconds(3);
+
+std::string read_text(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
 
 std::string hash_of(std::string_view secret) {
     unsigned char digest[SHA256_DIGEST_SIZE]{};
@@ -196,15 +203,15 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
         for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
     } catch (const std::exception& e) {
         keys_.clear();
-        damaged_ = true;
+        problem_ = saved_file::problem(path_, kKeysWithRoles);
         std::cerr << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
-                  << e.what() << std::endl;
+                  << e.what() << ". " << problem_ << std::endl;
     }
 }
 
 bool ApiKeyStore::save(const std::vector<ApiKey>& keys, std::string& error) {
-    if (damaged_) {
-        error = "The key file is damaged. Repair or remove it, then restart the server.";
+    if (damaged()) {
+        error = problem_;
         return false;
     }
     json items = json::array();
@@ -414,6 +421,13 @@ void UsageStore::load() {
     } catch (const std::exception& e) {
         days_.clear();
         last_used_.clear();
+        const std::string text = read_text(path_);
+        if (saved_file::is_newer(text, kFileVersion)) {
+            keep_file_ = true;
+            std::cerr << "[Usage] " << saved_file::problem(path_, kFileVersion)
+                      << " Until then usage and limits are counted from zero and not saved." << std::endl;
+            return;
+        }
         auto aside = path_;
         aside += ".damaged-" + std::to_string(clock_());
         std::filesystem::rename(path_, aside, error);
@@ -566,7 +580,7 @@ bool UsageStore::flush() {
     json content;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!changed_) return true;
+        if (!changed_ || keep_file_) return true;
         days_.erase(days_.begin(), days_.lower_bound(oldest));
         json rows = json::array();
         for (const auto& [day, amounts] : days_) {

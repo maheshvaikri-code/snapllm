@@ -36,7 +36,7 @@ test('all public UI routes render without runtime errors', async ({ page }) => {
   await page.route('**/health', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
-    body: JSON.stringify({ status: 'ok', version: '1.18.0' }),
+    body: JSON.stringify({ status: 'ok', version: '1.18.1' }),
   }));
   // The Models page reports a failed folder scan in the console, so without
   // this the result depends on how quickly the missing daemon is noticed.
@@ -276,7 +276,7 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   let chats: unknown[] = [];
   const reply = (route: Route, body: unknown) =>
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0 }));
   await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
     status: 'success', stats: { total_contexts: 0 }, chat_sessions: chats,
@@ -305,7 +305,7 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
   };
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 1, current_model: 'demo',
     models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
@@ -359,7 +359,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   const keys: Array<Record<string, unknown>> = [];
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 1, current_model: 'demo',
     models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
@@ -424,7 +424,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 2, current_model: 'small',
     models: ['small', 'big'].map((id) => ({ id, name: id, type: 'llm', status: 'loaded' })),
@@ -498,7 +498,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
     input_tokens: input, cached_tokens: input / 2, output_tokens: output, total_tokens: input + output, latency_ms: 5, cost: input / 1000,
   });
   let csvUrl = '';
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/usage?**', (route) => {
     if (route.request().url().includes('format=csv')) {
       csvUrl = route.request().url();
@@ -530,7 +530,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
 test('servers page connects, edits and deletes a server', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   let servers: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
   await page.route('**/api/v1/servers', (route) => {
@@ -593,7 +593,7 @@ test('settings create and restore a backup', async ({ page }) => {
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   let instance = 'one';
   let restored: Record<string, unknown> = {};
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/config', (route) => reply(route, {
     status: 'success', instance_id: instance, port: 6930, restart_supported: true,
   }));
@@ -605,7 +605,7 @@ test('settings create and restore a backup', async ({ page }) => {
   await page.route('**/api/v1/backup/check', (route) => (
     route.request().postDataJSON().passphrase === 'several random words'
       ? reply(route, {
-        created_at: 1767225600, snapllm_version: '1.18.0',
+        created_at: 1767225600, snapllm_version: '1.18.1',
         parts: [{ name: 'settings', count: null }, { name: 'keys', count: 1 }, { name: 'usage', count: 5 }],
       })
       : reply(route, { error: { message: 'The passphrase is wrong, or the backup is damaged' } }, 400)));
@@ -647,7 +647,7 @@ test('servers page connects a cloud provider with prices and a budget', async ({
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   let servers: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/config', (route) => reply(route, { status: 'success', cloud_providers: false }));
   await page.route('**/api/v1/servers', (route) => {
     if (route.request().method() === 'GET') return reply(route, { status: 'success', servers, https_supported: true });
@@ -700,7 +700,7 @@ test('a viewer sees monitoring pages but nothing to change', async ({ page }) =>
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   let role = 'viewer';
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/me', (route) => reply(route, { id: 'key_1', name: 'Wall screen', role }));
   await page.route('**/api/v1/routes', (route) => reply(route, {
     routes: [{ name: 'fast', mode: 'order', active_model: 'demo', models: [{ name: 'demo', loaded: true }] }],
@@ -735,7 +735,7 @@ test('a viewer sees monitoring pages but nothing to change', async ({ page }) =>
 
 test('a key gets a role, and limits only if they matter', async ({ page }) => {
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/keys', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { keys: [], key_required: true, server_date: '2026-01-30' } });
     sent = route.request().postDataJSON();
@@ -755,7 +755,7 @@ test('a key gets a role, and limits only if they matter', async ({ page }) => {
 
 test('people sign in with their account, and see why it did not work', async ({ page }) => {
   let signedIn = false;
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/auth/methods', (route) => route.fulfill({ json: { single_sign_on: { name: 'Google' } } }));
   await page.route('**/api/v1/me', (route) => (signedIn
     ? route.fulfill({ json: { id: 'person_1', name: 'ana@example.com', role: 'user', signed_in: true } })
@@ -787,7 +787,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   };
   let sent: Record<string, unknown> = {};
   let blocked = false;
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.0' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/sign-on', (route) => {
     if (route.request().method() === 'POST') {
       sent = route.request().postDataJSON();

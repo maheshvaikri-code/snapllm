@@ -76,7 +76,7 @@ Chats stay on your computer unless you connect another server. Cloud providers a
 until an admin allows them.
 
 > **Which version has what?** This page describes the `main` branch. Features marked
-> **(new)** are not in the 1.18.0 downloads and images yet. To use them, build from
+> **(new)** are not in the 1.18.1 downloads and images yet. To use them, build from
 > source or with Docker Compose, as described under [Installation](#installation).
 
 ---
@@ -115,6 +115,7 @@ until an admin allows them.
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
 | **Encryption** (new) | Keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
 
@@ -337,7 +338,7 @@ cmake --build build_cpu -j 6
 
 #### Web UI
 
-The downloads include the web UI, and so do Docker images after 1.18.0. If you build from source, build it
+The downloads include the web UI, and so do Docker images after 1.18.1. If you build from source, build it
 too, and name its folder when you start the server:
 
 ```bash
@@ -401,7 +402,7 @@ macOS 14 or later (before 1.18.0: macOS 26). It is not signed by Apple; see
 
 ### Verify a download
 
-From the first release after 1.18.0, each release has a file `SHA256SUMS`, a list of
+From the first release after 1.18.1, each release has a file `SHA256SUMS`, a list of
 everything inside (`snapllm-<version>-sbom.cdx.json`, in the CycloneDX format), and a signed
 statement that GitHub built the files from this repository. Check it with the
 [GitHub CLI](https://cli.github.com):
@@ -443,7 +444,7 @@ Tagged releases publish a CPU image to Docker Hub as
 `docker-publish` GitHub environment. Configure repository secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, then create a release tag. The
 published image listens on `0.0.0.0:6930` inside the container and includes a
-health check for `/health`. Images after 1.18.0 also contain the web UI. To open it under
+health check for `/health`. Images after 1.18.1 also contain the web UI. To open it under
 another address than `http://localhost:6930`, set `SNAPLLM_CORS_ORIGINS` to that address, for
 example `https://ai.example.com`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
 and requires NVIDIA Container Toolkit plus `--gpus all`; the unqualified image

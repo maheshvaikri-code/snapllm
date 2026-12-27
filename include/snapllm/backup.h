@@ -63,4 +63,14 @@ struct Applied {
 /// interrupted, the next call continues it.
 Applied apply_restore(const std::filesystem::path& config_file);
 
+struct Copies {
+    std::filesystem::path folder;               ///< Empty if there was nothing to copy
+    std::string last_version;                   ///< Empty if an earlier version did not write it down
+    std::string error;                          ///< Not empty if the files could not be copied
+};
+/// Copies the settings aside when another version of SnapLLM starts than the last time, so
+/// that the user can go back. Keeps the newest five copies. Call it before anything reads or
+/// restores the files.
+Copies copy_before_new_version(const std::filesystem::path& config_file, const std::string& version);
+
 }  // namespace snapllm::backup

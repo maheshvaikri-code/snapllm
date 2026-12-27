@@ -121,7 +121,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<Slot> slots_;
     uint64_t next_revision_ = 1;
-    bool damaged_ = false;              ///< Do not overwrite a file that could not be read
+    std::string problem_;               ///< Why the file could not be read. It is then not overwritten
     std::atomic<bool> cloud_allowed_{false};
     bool check_now_ = false;
     bool stopping_ = false;

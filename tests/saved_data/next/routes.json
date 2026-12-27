@@ -1,0 +1,13 @@
+{
+  "routes": [
+    {
+      "mode": "share",
+      "models": [
+        "stories",
+        "gpu/llama"
+      ],
+      "name": "fast"
+    }
+  ],
+  "version": 1
+}

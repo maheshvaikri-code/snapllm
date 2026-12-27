@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Copy the settings, keys, routes, servers, sign-on and usage aside when another version
+  of SnapLLM starts than the last time. Files that a newer version has saved are explained
+  and left as they are; usage counts were moved aside before. See `docs/UPGRADING.md`.
 - **Security:** update the bundled web server library, cpp-httplib, from 0.26.0 to
   0.72.0. It fixes several published vulnerabilities in how requests are read.
 - Add an audit log of changes to settings, keys, routes, models and contexts, and of
