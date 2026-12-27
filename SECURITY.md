@@ -38,7 +38,9 @@ SnapLLM is local-first and listens on loopback by default.
   the setting before others can reach the server. A key from `SNAPLLM_API_KEY` is never
   given away. **Versions 1.17.41 to 1.18.0 gave the admin key to anyone who could reach a
   server with `SNAPLLM_NETWORK_GUARD=loopback-port-publish`, the default of the Docker
-  images.** There, set it to `reverse-proxy`, and replace the key if others could connect.
+  images.** Update to 1.18.1 or later, and replace the key if others could connect. If you
+  cannot update yet, set `SNAPLLM_NETWORK_GUARD=reverse-proxy`. See the
+  [advisory](https://github.com/maheshvaikri-code/snapllm/security/advisories/GHSA-vvqh-pmjr-p6h8).
 - Authenticate protected routes with `Authorization: Bearer <key>` or
   `X-API-Key: <key>`. The `/` and `/health` endpoints are intentionally public.
 - Named API keys have a role: user, viewer, operator or admin. Give each person and app the

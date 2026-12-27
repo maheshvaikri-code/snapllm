@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- **Security:** the server no longer gives its admin key to anyone who can reach it and
-  claims to be a local browser. This affected the Docker images since 1.17.41 if their port
-  was reachable from other computers, also through a proxy. Only the Compose file, which
-  publishes the port on your own computer, still passes a generated key to the web UI. If you
-  set `SNAPLLM_API_KEY`, enter it in the web UI once.
 - **Security:** update the bundled web server library, cpp-httplib, from 0.26.0 to
   0.72.0. It fixes several published vulnerabilities in how requests are read.
 - Add an audit log of changes to settings, keys, routes, models and contexts, and of
@@ -100,6 +95,19 @@
   chats, `/v1/messages` and context queries.
 - Context queries support `"stream": true`; it was ignored before.
 - Update the GitHub Actions to versions that run on Node.js 24.
+
+## 1.18.1
+
+- **Security:** the server no longer gives its admin key to anyone who can reach it and
+  claims to be a local browser. This affected the Docker images 1.17.41 to 1.18.0 if their
+  port was reachable from other computers, also through a proxy, and other installs with
+  `SNAPLLM_NETWORK_GUARD=loopback-port-publish`. If others could connect, replace the key
+  after updating.
+- Only the Compose file, which publishes the port on your own computer, still passes a
+  generated key to the web UI, with `SNAPLLM_SHARE_LOCAL_KEY=1`. If you set
+  `SNAPLLM_API_KEY`, or start the image without this Compose file, enter the key in the web
+  UI under Settings, again after each reload of the page. A generated key is in the
+  container's log.
 
 ## 1.18.0
 
