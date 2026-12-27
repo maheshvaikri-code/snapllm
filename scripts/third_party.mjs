@@ -114,7 +114,7 @@ const sbom = () => {
         hashes: [{ alg: 'SHA-512', content: Buffer.from(entry.integrity.slice(7), 'base64').toString('hex') }],
       }),
       licenses: license(entry.license),
-      purl: `pkg:npm/${entry.name.replace('@', '%40')}@${entry.version}`,
+      purl: `pkg:npm/${entry.name.replaceAll('@', '%40')}@${entry.version}`,
     })),
   ];
   return JSON.stringify({
