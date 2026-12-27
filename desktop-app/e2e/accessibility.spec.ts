@@ -62,14 +62,15 @@ for (const theme of ['light', 'dark'] as const) {
 
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
-  const dialogs: Array<[string, string]> = [
-    ['/keys', 'New key'], ['/routes', 'New route'], ['/servers', 'Connect server'], ['/models', 'Load Model'], ['/models', 'Runtime Config'], ['/models', '^tiny$'],
-    ['/keys', 'Search (⌘K)'], ['/keys', 'Select Model|models loaded'],
+  const dialogs: Array<[string, RegExp]> = [
+    ['/keys', /New key/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
+    ['/models', /Runtime Config/], ['/models', /^tiny$/], ['/keys', /Search \(⌘K\)/],
+    ['/keys', /Select Model|models loaded/],
   ];
   const found: string[] = [];
   for (const [path, name] of dialogs) {
     await page.goto(path);
-    const button = page.getByRole('button', { name: new RegExp(name.replace(/[()]/g, '\\$&')) }).first();
+    const button = page.getByRole('button', { name }).first();
     await button.focus();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog');
@@ -77,7 +78,7 @@ test('dialogs are accessible, keep the keyboard inside and return it', async ({ 
     await expect(dialog).toHaveAccessibleName(/.+/);
     found.push(...(await problems(page)).map((text) => `${name} ${text}`));
     for (let i = 0; i < 40; i++) await page.keyboard.press(i < 30 ? 'Tab' : 'Shift+Tab');
-    expect(await dialog.evaluate((element) => element.contains(document.activeElement)), name).toBe(true);
+    expect(await dialog.evaluate((element) => element.contains(document.activeElement)), String(name)).toBe(true);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(button).toBeFocused();
