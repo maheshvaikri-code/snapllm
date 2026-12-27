@@ -23,6 +23,7 @@
 #include "snapllm/reply_parser.h"
 #include "snapllm/server_security.h"
 #include "snapllm/tool_messages.h"
+#include "snapllm/answer_format.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
@@ -2402,6 +2403,14 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             return;
         }
         const bool has_tools = !tool_request.tools.empty();
+        AnswerFormat format;
+        if (body.contains("response_format") || tool_request.required) {
+            // Again, because `body` does not keep the order of the properties
+            if (!read_openai_format(nlohmann::ordered_json::parse(req.body), tool_request, format, validation_error)) {
+                send_error(res, validation_error);
+                return;
+            }
+        }
         std::vector<std::string> stops;
         if (!read_stop_sequences(body, stops, validation_error)) {
             send_error(res, validation_error);
@@ -2461,13 +2470,19 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             }
         }
 
+        if (!format.grammar.empty()) {
+            enable_thinking = false;  // The reasoning would not fit the format
+            // It is meant for text; JSON has to repeat its signs and names
+            if (!body.contains("repeat_penalty")) repeat_penalty = 1.0f;
+        }
+
         if (!body.contains("messages")) {
             send_error(res, "Missing 'messages' array in request body");
             return;
         }
         std::vector<ChatMessageData> chat_messages;
         if (!read_openai_messages(body["messages"],
-                                  tool_instructions(tool_request.tools, tool_request.required),
+                                  tool_instructions(tool_request.tools, tool_request.required) + format.instructions,
                                   chat_messages, validation_error)) {
             send_error(res, validation_error);
             return;
@@ -2484,6 +2499,8 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
         options.repeat_penalty = repeat_penalty;
         options.reuse_session = use_context_cache;
         options.no_think = !enable_thinking;
+        options.grammar = format.grammar;
+        options.response_format = format.forwarded;
         options.owner = caller.key_id;
         options.allow_cloud = may_use_cloud(caller, req);
         options.cost_per_month = caller.limits.cost_per_month;
@@ -2833,14 +2850,28 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 tools.push_back({tool_name, tool_description, schema});
             }
         }
-        const bool has_tools = !tools.empty();
+        ToolRequest tool_request;
+        tool_request.tools = std::move(tools);
+        if (!read_anthropic_tool_choice(body, tool_request, validation_error)) {
+            send_error(res, validation_error);
+            return;
+        }
+        const bool has_tools = !tool_request.tools.empty();
+        AnswerFormat format;
+        if (body.contains("output_config") || tool_request.required) {
+            if (!read_anthropic_format(nlohmann::ordered_json::parse(req.body), tool_request, format, validation_error)) {
+                send_error(res, validation_error);
+                return;
+            }
+        }
+        if (!format.grammar.empty()) extended_thinking_enabled = false;  // It would not fit the format
 
         // Everything that is not part of the conversation goes into the system message
         std::string prompt = system_prompt;
         if (!prompt.empty() && (has_tools || extended_thinking_enabled)) prompt += "\n\n";
 
         // Add tool definitions to system prompt if tools are provided
-        prompt += tool_instructions(tools);
+        prompt += tool_instructions(tool_request.tools, tool_request.required);
         if (prompt.size() > limits::kMaximumPromptBytes) {
             send_error(res, "Tool definitions exceed the prompt limit");
             return;
@@ -2855,6 +2886,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
             prompt += "After your thinking, provide your final response.\n";
             prompt += "The thinking section helps you work through complex problems methodically.\n\n";
         }
+
+        if (!format.instructions.empty()) prompt += (prompt.empty() || has_tools ? "" : "\n\n") + format.instructions;
 
         std::vector<ChatMessageData> chat_messages;
         if (!prompt.empty()) chat_messages.push_back({"system", prompt});
@@ -2960,6 +2993,9 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         options.top_p = top_p;
         options.top_k = top_k > 0 ? top_k : 40;
         options.no_think = !extended_thinking_enabled;
+        options.grammar = format.grammar;
+        options.response_format = format.forwarded;
+        if (!format.grammar.empty()) options.repeat_penalty = 1.0f;  // JSON has to repeat its signs
         options.owner = caller.key_id;
         options.allow_cloud = may_use_cloud(caller, req);
         options.cost_per_month = caller.limits.cost_per_month;

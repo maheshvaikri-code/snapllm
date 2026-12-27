@@ -25,6 +25,8 @@ set(SNAPLLM_SOURCES
     workspace_metadata.cpp
     unified_model_manager.cpp
     server_limits.cpp
+    answer_format.cpp           # JSON answers and required tool calls
+    answer_format.cpp           # JSON answers and required tool calls
     access_control.cpp          # Named API keys, limits and token usage
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
@@ -310,7 +312,15 @@ if(BUILD_TESTING)
         audit_log.cpp
     )
     target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
-    foreach(test audit_log inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
+    add_executable(snapllm_answer_format_test
+        ${CMAKE_SOURCE_DIR}/tests/answer_format_test.cpp
+        answer_format.cpp
+        tool_messages.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
+    target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
+    foreach(test answer_format audit_log inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

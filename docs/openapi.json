@@ -2222,6 +2222,37 @@
             ],
             "default": "auto"
           },
+          "response_format": {
+            "description": "Makes sure that the answer is JSON. The model then answers without reasoning. An answer that reaches the token limit is cut off",
+            "oneOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": {"type": {"enum": ["text", "json_object"]}}
+              },
+              {
+                "type": "object",
+                "required": ["type", "json_schema"],
+                "properties": {
+                  "type": {"const": "json_schema"},
+                  "json_schema": {
+                    "type": "object",
+                    "required": ["schema"],
+                    "properties": {
+                      "name": {"type": "string"},
+                      "strict": {
+                        "type": ["boolean", "null"],
+                        "description": "Refuse a schema with rules that cannot be guaranteed. Otherwise the model is only told about them",
+                        "default": false
+                      },
+                      "schema": {"type": "object", "description": "JSON schema of the answer"}
+                    }
+                  }
+                }
+              }
+            ]
+          },
           "parallel_tool_calls": {"type": ["boolean", "null"], "default": true},
           "chat_template_kwargs": {
             "type": "object",
@@ -2445,6 +2476,26 @@
               }
             },
             "maxItems": 64
+          },
+          "tool_choice": {
+            "type": ["object", "null"],
+            "required": ["type"],
+            "properties": {
+              "type": {"enum": ["auto", "any", "tool", "none"], "description": "`any` and `tool` make sure that a tool is called"},
+              "name": {"type": "string", "description": "Which one, for the type `tool`"},
+              "disable_parallel_tool_use": {"type": "boolean", "description": "One call at most, for the types `any` and `tool`", "default": false}
+            }
+          },
+          "output_config": {
+            "type": ["object", "null"],
+            "properties": {
+              "format": {
+                "type": ["object", "null"],
+                "description": "Makes sure that the answer is JSON that matches the schema. The model then answers without thinking",
+                "required": ["type", "schema"],
+                "properties": {"type": {"const": "json_schema"}, "schema": {"type": "object"}}
+              }
+            }
           },
           "thinking": {
             "type": "object",

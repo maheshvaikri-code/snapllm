@@ -42,6 +42,9 @@ std::string tool_result_text(const std::string& result);
 /// false and explains why.
 bool read_openai_tools(const nlohmann::json& body, ToolRequest& request, std::string& error);
 
+/// Reads `tool_choice` of an Anthropic request, whose tools are already in `request`.
+bool read_anthropic_tool_choice(const nlohmann::json& body, ToolRequest& request, std::string& error);
+
 /// Reads `stop`, or another field: one text or an array of them.
 bool read_stop_sequences(const nlohmann::json& body, std::vector<std::string>& stops, std::string& error,
                          const char* field = "stop");

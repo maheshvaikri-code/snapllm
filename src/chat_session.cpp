@@ -594,6 +594,7 @@ bool VPIDBridge::compact_chat(
     ChatOptions summary_options = options;
     summary_options.max_tokens = kSummaryTokens;
     summary_options.temperature = 0.0f;
+    summary_options.grammar.clear();
     const auto ignore = [](const std::string&, int, bool) { return true; };
     ChatStats stats;
     engine.run(prompt, summary_options, ignore, stats);

@@ -38,10 +38,12 @@ struct ChatOptions {
     int context_size = 8192;       ///< Tokens a conversation may use, model limit permitting
     bool compaction = true;        ///< Summarise older messages; otherwise they are dropped
     int compaction_percent = 75;   ///< How full the context gets before compaction
+    std::string grammar;           ///< The reply has to fit this llama.cpp grammar, unless empty
     std::string owner;             ///< API key of the request; only its own chats are reused
 
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent
+    std::string response_format;   ///< JSON of the setting with this name, or empty
     std::string via;               ///< SnapLLM servers that already passed this request on
     bool allow_cloud = false;      ///< The chat may leave this network
     double cost_per_month = 0.0;   ///< Budget of the API key in US dollars, 0 for no limit

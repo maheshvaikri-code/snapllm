@@ -752,6 +752,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         body[name] = whole ? json(static_cast<int>(value)) : json(value);
         if (name == "repeat_penalty") body["repetition_penalty"] = value;  // vLLM and SGLang
     }
+    if (!options.response_format.empty()) body["response_format"] = json::parse(options.response_format);
     if (options.no_think && !server.cloud) body["chat_template_kwargs"] = {{"enable_thinking", false}};
 
     const auto start = Clock::now();

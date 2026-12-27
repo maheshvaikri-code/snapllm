@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `response_format` to `/v1/chat/completions`, and `output_config.format` to `/v1/messages`.
+  With a JSON schema, a local model can only write answers that match it. Before, the setting
+  was ignored. With `"strict": true`, a schema with rules that cannot be guaranteed is refused.
+- `"tool_choice": "required"`, or a named function, now makes sure that a local model calls a tool,
+  without reasoning first. `/v1/messages` follows `tool_choice` as well; it was ignored.
 - Compare the speed and memory of each pull request with `main` in CI, and warn if something got
   clearly worse. `scripts/compare_speed.py` does the same with any two programs.
 - Make the web UI clearer. Pages show only what the server reports, in plain words and with
