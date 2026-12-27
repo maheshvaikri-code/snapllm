@@ -58,6 +58,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { listLLMModels, sendChatMessage, StreamingClient, StreamToken } from '../lib/api';
+import FirstModel from '../components/FirstModel';
 import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { filterChainOfThought, extractChainOfThought, hasChainOfThought } from '../utils/chainOfThought';
 import { useModelStore, useChatStore, useAppStore } from '../store';
@@ -169,7 +170,8 @@ export default function Chat() {
   const [input, setInput] = useState('');
   const [selectedModel, setSelectedModel] = useState(activeModelId || '');
   const [showSettings, setShowSettings] = useState(false);
-  const [showHistory, setShowHistory] = useState(true);
+  // On a phone it would cover the chat
+  const [showHistory, setShowHistory] = useState(() => window.innerWidth >= 768);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [activePreset, setActivePreset] = useState<string>('balanced');
@@ -1043,7 +1045,9 @@ export default function Chat() {
 
         {/* Messages Container */}
         <div className="flex-1 overflow-y-auto">
-          {messages.length === 0 ? (
+          {messages.length === 0 && modelsResponse && loadedModels.length === 0 ? (
+            <div className="min-h-full flex items-center p-6"><FirstModel /></div>
+          ) : messages.length === 0 ? (
             // Welcome Screen
             <div className="h-full flex flex-col items-center justify-center p-8">
               <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-brand-500 to-ai-purple flex items-center justify-center mb-6">

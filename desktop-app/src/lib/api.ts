@@ -913,6 +913,23 @@ export interface ScannedModel {
 
 const normalizeModelPath = (value: string): string => value.replace(/\\/g, '/');
 
+export interface FolderScan {
+  models: ScannedModel[];
+  /** 0 or missing if the server does not know it */
+  total_memory_bytes?: number;
+}
+
+/** What is in a folder on the computer of the server. A missing folder has no models. */
+export const getFolderScan = async (path: string): Promise<FolderScan> => {
+  try {
+    const { data } = await api.post<FolderScan>('/models/scan', { path });
+    return data;
+  } catch (error) {
+    if ((error as AxiosError).response?.status === 404) return { models: [] };
+    throw error;
+  }
+};
+
 export const scanFolder = async (folderPath: string): Promise<string[]> => {
   console.log('[scanFolder] Scanning folder:', folderPath);
 

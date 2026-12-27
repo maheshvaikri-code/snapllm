@@ -27,7 +27,7 @@ Get up and running with SnapLLM in under 5 minutes.
 - [Loading Your First Model](#loading-your-first-model)
 - [Making Your First Request](#making-your-first-request)
 - [Multi-Model Switching](#multi-model-switching)
-- [Using the Desktop App](#using-the-desktop-app)
+- [Using the Web UI](#using-the-web-ui)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -36,28 +36,29 @@ Get up and running with SnapLLM in under 5 minutes.
 
 ### Hardware Requirements
 
-| Component | Minimum | Recommended |
-|-----------|---------|-------------|
-| GPU | NVIDIA GTX 1060 6GB | RTX 3060 12GB+ |
-| RAM | 16 GB | 32 GB |
-| Storage | 10 GB free | 50 GB+ (for models) |
+| | Small models, 4B | Medium models, 8B |
+|---|---|---|
+| Memory | 8 GB | 16 GB |
+| Free disk space | 3 GB | 6 GB |
+
+A GPU is not required, but much faster: NVIDIA with CUDA, or Apple Silicon.
 
 ### Software Requirements
 
-- **Windows 10/11** or **Linux** (Ubuntu 20.04+)
-- **NVIDIA GPU Driver** 525+ (for CUDA support)
-- **CUDA Toolkit 12.x** (included in release package for Windows)
+- **Windows 10/11**, **Linux** (Ubuntu 22.04 or later), or **macOS 14** or later on Apple Silicon
+- For NVIDIA GPUs: driver 525 or later. CUDA is included in the GPU packages
 
 ### Getting Models
 
-Download GGUF models from:
-- [Hugging Face](https://huggingface.co/models?sort=trending&search=gguf)
-- [TheBloke's Models](https://huggingface.co/TheBloke)
+A model is one file in the GGUF format. These are free (Apache 2.0) and published by Qwen:
 
-Recommended starter models:
-- `Llama-3-8B-Instruct-Q5_K_M.gguf` (~5.5 GB)
-- `Mistral-7B-Instruct-v0.2-Q5_K_M.gguf` (~5 GB)
-- `Gemma-2-9B-it-Q5_K_M.gguf` (~6.5 GB)
+| Model | Size | For computers with |
+|---|---|---|
+| [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) | 0.6 GB | less than 8 GB of memory, or a quick try |
+| [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF) (`Q4_K_M`) | 2.5 GB | 8 GB of memory |
+| [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) (`Q4_K_M`) | 5.0 GB | 16 GB of memory |
+
+There are many more on [Hugging Face](https://huggingface.co/models?sort=trending&search=gguf).
 
 ---
 
@@ -241,11 +242,10 @@ Browser origins are exact-match allowlisted with repeatable `--cors-origin`
 options or the comma-separated `SNAPLLM_CORS_ORIGINS` environment variable.
 
 The included Compose configuration publishes the service only on host loopback
-and requires `SNAPLLM_API_KEY`:
+and creates an API key if you do not set `SNAPLLM_API_KEY`:
 
 ```bash
 mkdir -p workspace models
-export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
 
@@ -267,6 +267,14 @@ access controls in front of SnapLLM.
 ---
 
 ## Loading Your First Model
+
+### In the web UI
+
+1. Open `http://localhost:6930`. With a download, it opens by itself.
+2. Follow the steps on the Dashboard: download the suggested model and move it into the folder shown.
+3. Click **Load and chat**.
+
+Up to 1.18.1, the Dashboard does not show these steps. Use **Models > Load Model** there.
 
 ### Via Command Line (at startup)
 
@@ -405,80 +413,15 @@ curl -X POST http://localhost:6930/v1/chat/completions \
 
 ---
 
-## Using the Desktop UI
+## Using the Web UI
 
-The SnapLLM Desktop UI provides a beautiful web interface for managing models and chatting.
+The downloads contain the web UI. Start the server and open `http://localhost:6930`. In Docker
+images up to 1.18.1 it is missing; there, `docker compose up --build` offers it at
+`http://localhost:9780`.
 
-### Architecture
+### Run the server in the background
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Your Browser                             │
-│                  http://localhost:9780                       │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ HTTP/REST
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│              SnapLLM Desktop UI (React + Vite)              │
-│                     Port: 9780                               │
-└─────────────────────┬───────────────────────────────────────┘
-                      │ HTTP/REST API calls
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│              SnapLLM Backend Server (C++)                   │
-│                     Port: 6930                               │
-│                                                              │
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐        │
-│  │ Model A │  │ Model B │  │ Model C │  │   ...   │        │
-│  └─────────┘  └─────────┘  └─────────┘  └─────────┘        │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Prerequisites for UI
-
-- **Node.js 20.19+** - Download from https://nodejs.org/
-- **npm** (comes with Node.js)
-
-Verify installation:
-```bash
-node --version   # Should show v20.19.x or higher
-npm --version    # Should show 9.x.x or higher
-```
-
-### Step 1: Start the Backend Server
-
-**Important:** The backend MUST be running before starting the UI.
-
-```bash
-# Windows - Option A: Double-click
-run_server.bat
-
-# Windows - Option B: Command line
-bin\snapllm.exe --server --port 6930
-
-# Windows - Option C: With a model pre-loaded
-bin\snapllm.exe --server --port 6930 --load-model mymodel "C:\Models\llama-3-8b.gguf"
-```
-
-Wait until you see:
-```
-================================================================
-  SnapLLM HTTP Server v1.13.0
-================================================================
-  Listening on: http://127.0.0.1:6930
-  Workspace:    C:\Users\YourName\SnapLLM_Workspace
-  Browser origins: strict allowlist
-================================================================
-```
-
-Verify the backend is running:
-```bash
-curl http://localhost:6930/health
-# Should return: {"status":"ok","version":"1.18.1"...}
-
-## Run the local API as a background daemon
-
-SnapLLM can keep the loopback API available after the terminal closes:
+SnapLLM can keep running after the terminal closes:
 
 ```powershell
 snapllm.exe --daemon --port 6930
@@ -486,42 +429,22 @@ snapllm.exe --daemon-status
 snapllm.exe --daemon-stop
 ```
 
-The daemon is user-scoped and binds to loopback by default. For login-start
-integration, use `packaging/windows/install-daemon.ps1`,
-`packaging/systemd/snapllm.service`, or
-`packaging/macos/com.snapllm.daemon.plist` for the native platform service.
-```
+To start it when you log in, see `packaging/windows/install-daemon.ps1`,
+`packaging/systemd/snapllm.service` or `packaging/macos/com.snapllm.daemon.plist`.
 
-### Step 2: Start the Desktop UI
+### Change the web UI yourself
 
-Open a **new terminal** (keep the backend running):
+For work on the web UI, run it from the source code. You need **Node.js 20.19+** from
+https://nodejs.org/ and a running server:
 
 ```bash
-# Navigate to the desktop-app folder
+node --version   # Should show v20.19.x or higher
 cd desktop-app
-
-# Install dependencies (first time only)
-npm install
-
-# Start the development server
+npm install      # Only the first time
 npm run dev
 ```
 
-You should see:
-```
-  VITE v5.x.x  ready in xxx ms
-
-  ➜  Local:   http://localhost:9780/
-  ➜  Network: http://192.168.x.x:9780/
-```
-
-### Step 3: Open the UI in Browser
-
-Open your browser and navigate to:
-
-```
-http://localhost:9780
-```
+Then open `http://localhost:9780`.
 
 ### UI Pages Overview
 
@@ -538,63 +461,23 @@ http://localhost:9780
 | **Playground** | API testing | Test raw API calls |
 | **Metrics** | Performance analytics | View tokens/sec, latency, memory usage |
 
-### Quick Workflow: Load Model and Chat
-
-1. **Go to Models page** (sidebar → Models)
-2. **Click "Load Model"** button
-3. **Fill in the form:**
-   - Model ID: `assistant` (any name you want)
-   - File Path: `C:\Models\llama-3-8b-instruct.Q5_K_M.gguf` (your actual path)
-   - Model Type: `auto`
-4. **Click "Load"** and wait for completion
-5. **Go to Chat page** (sidebar → Chat)
-6. **Select your model** from the dropdown
-7. **Type a message** and press Enter
-8. **See the response** stream in real-time!
-
 ### Quick Workflow: Multi-Model Switching
 
 1. **Load multiple models** via Models page
 2. **Go to Quick Switch page** (sidebar → Quick Switch)
 3. **Click any loaded model card** to select it
 4. **Go to Chat** and chat with the active model
-5. **Switch again** without reloading - that's the SnapLLM magic!
-
-### Running Both as Services (Production)
-
-For a more permanent setup, you can run both as background services:
-
-**Windows (PowerShell):**
-```powershell
-# Terminal 1: Backend
-Start-Process -NoNewWindow -FilePath "bin\snapllm.exe" -ArgumentList "--server --port 6930"
-
-# Terminal 2: Frontend
-cd desktop-app
-npm run dev
-```
-
-**Linux:**
-```bash
-# Terminal 1: Backend
-./bin/snapllm --server --port 6930 &
-
-# Terminal 2: Frontend
-cd desktop-app
-npm run dev &
-```
+5. **Switch again** without reloading
 
 ### Troubleshooting UI Issues
 
 **UI shows "Cannot connect to server"**
-- Open the web UI at `http://localhost:9780`; `http://localhost:6930/` is the API root, not the UI.
-- Start the web UI with `start_frontend.bat` after starting the backend.
 - Ensure backend is running on port 6930
 - Check: `curl http://localhost:6930/health`
 - Verify firewall isn't blocking port 6930
 
 **UI loads but models don't appear**
-- Load models via the Models page first
+- Follow the steps on the Dashboard, or load one on the Models page
 - Or start backend with `--load-model` flag
 
 **Chat doesn't respond**

@@ -78,6 +78,7 @@ import {
   ModelType,
   handleApiError,
 } from '../lib/api';
+import { modelIdFromPath } from '../lib/firstModel';
 import { startCommand } from '../lib/daemon';
 import { Button, IconButton, Badge, Card, Modal, Progress, Toggle } from '../components/ui';
 
@@ -1191,9 +1192,7 @@ export default function Models() {
   const handleFilePathChange = (path: string) => {
     setFilePath(path);
     if (path) {
-      const filename = path.split(/[/\\]/).pop()?.replace(/\.(gguf|safetensors)$/i, '') || '';
-      const cleanId = filename.toLowerCase().replace(/[^a-z0-9]/g, '-');
-      setModelId(cleanId);
+      setModelId(modelIdFromPath(path));
 
       // Auto-detect model type based on filename
       const detectedType = detectModelType(path);
@@ -1766,7 +1765,9 @@ export default function Models() {
                       <div>
                         <p className="text-sm font-medium text-warning-800 dark:text-warning-200">{scanError}</p>
                         <p className="text-xs text-warning-600 dark:text-warning-400 mt-1">
-                          Start the local daemon: <code className="px-1 bg-warning-100 dark:bg-warning-800 rounded">{startCommand()}</code>
+                          {modelsLoadFailed && !modelsAuthRequired
+                            ? <>Start the local daemon: <code className="px-1 bg-warning-100 dark:bg-warning-800 rounded">{startCommand()}</code></>
+                            : 'Put a model file into this folder on the computer that runs SnapLLM, or choose another folder. Then scan again.'}
                         </p>
                       </div>
                     </div>
