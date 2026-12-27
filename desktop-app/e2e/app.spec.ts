@@ -31,8 +31,11 @@ test('all public UI routes render without runtime errors', async ({ page }) => {
   await page.route('**/health', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
-    body: JSON.stringify({ status: 'ok', version: '1.18.0' }),
+    body: JSON.stringify({ status: 'ok', version: '1.18.1' }),
   }));
+  // The Models page reports a failed folder scan in the console, so without
+  // this the result depends on how quickly the missing daemon is noticed.
+  await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: [] } }));
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
@@ -263,7 +266,7 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   let chats: unknown[] = [];
   const reply = (route: Route, body: unknown) =>
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0 }));
   await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
     status: 'success', stats: { total_contexts: 0 }, chat_sessions: chats,
@@ -292,7 +295,7 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
   };
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.0' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 1, current_model: 'demo',
     models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
