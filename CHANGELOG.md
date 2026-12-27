@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Make the web UI accessible: every page can be used with the keyboard alone, dialogs keep the
+  keyboard inside and return it, fields and buttons have names for screen readers, and text has
+  enough contrast in both themes. Less motion is shown if the system asks for it. Automatic
+  checks of all pages against WCAG 2.2 AA are now part of the tests.
+- Deleting or downloading an image in the list view no longer opens it as well.
 - Make the first start easier. Without a model, the Dashboard and Chat suggest one that fits
   into memory, show the folder for it, and load it with one click. The folder is created if it
   is missing. `/api/v1/models/scan` also returns `total_memory_bytes`.

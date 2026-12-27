@@ -58,7 +58,7 @@ export default function ApiKeys() {
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">API Keys</h1>
           <p className="text-surface-500">
             Give each person or app its own key. The role decides what a key can do. The admin key is in{' '}
-            <Link to="/settings" className="text-brand-600 dark:text-brand-400 hover:underline">Server Settings</Link>.
+            <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Server Settings</Link>.
           </p>
         </div>
         {keys.length > 0 && newKeyButton}

@@ -70,13 +70,13 @@ export default function FirstModel() {
 
       {found.length > 0 && (
         <ul className="divide-y divide-surface-200 dark:divide-surface-700 max-h-80 overflow-y-auto">
-          {found.map((model) => {
+          {found.map((model, i) => {
             const loading = load.isPending && load.variables.path === model.path;
             return (
               <li key={model.path} className="py-3 flex items-center gap-3">
                 <FileText className="w-5 h-5 flex-shrink-0 text-surface-400" aria-hidden />
                 <div className="flex-1 min-w-0">
-                  <p className="font-medium break-all text-surface-900 dark:text-white">{model.filename}</p>
+                  <p id={`model-file-${i}`} className="font-medium break-all text-surface-900 dark:text-white">{model.filename}</p>
                   <p className="text-sm text-surface-500">{formatSize(model.size_bytes)}</p>
                   {isTooLarge(model.size_bytes, memory) && (
                     <p className="text-sm text-warning-700 dark:text-warning-400 flex items-center gap-1">
@@ -86,7 +86,7 @@ export default function FirstModel() {
                   )}
                 </div>
                 <Button variant="primary" size="sm" isLoading={loading} disabled={load.isPending} onClick={() => load.mutate(model)}
-                  aria-label={`Load ${model.filename} and chat`}>
+                  aria-describedby={`model-file-${i}`}>
                   {loading ? 'Loading' : <><Play className="w-4 h-4" aria-hidden /> Load and chat</>}
                 </Button>
               </li>

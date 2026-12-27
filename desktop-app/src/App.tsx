@@ -4,6 +4,7 @@
 // ============================================================================
 
 import React from 'react';
+import { MotionConfig } from 'framer-motion';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 
 // Layout
@@ -45,6 +46,7 @@ function App() {
 
   return (
     <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
         <BrowserRouter>
           <Routes>
             <Route element={<Layout />}>
@@ -85,6 +87,7 @@ function App() {
             </Route>
           </Routes>
         </BrowserRouter>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

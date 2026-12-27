@@ -94,7 +94,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
   await page.keyboard.press('Control+k');
   await expect(page.getByPlaceholder(/type a command/i)).toBeVisible();
   await page.getByPlaceholder(/type a command/i).fill('API Docs');
-  await page.getByRole('button', { name: /go to api docs/i }).click();
+  await page.getByRole('option', { name: /go to api docs/i }).click();
   await expect(page).toHaveURL(/\/docs\/api$/);
 });
 
@@ -865,7 +865,7 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   await expect(page.getByText('Probably too large for this computer, which has 16 GB of memory')).toHaveCount(1);
   await expect(page.getByText('mmproj-x.gguf')).toHaveCount(0);
 
-  const load = page.getByRole('button', { name: 'Load Tiny.gguf and chat' });
+  const load = page.getByRole('listitem').filter({ hasText: 'Tiny.gguf' }).getByRole('button', { name: 'Load and chat' });
   await load.click();
   await expect(page.getByRole('alert')).toContainText('The file is damaged');
   expect(request).toMatchObject({ model_id: 'tiny', file_path: '/home/me/Models/Tiny.gguf' });

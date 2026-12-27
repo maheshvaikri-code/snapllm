@@ -14,7 +14,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "test": "vitest --exclude e2e/**",
+    "test": "vitest --exclude \"e2e/**\"",
     "test:ui": "vitest --ui",
     "test:e2e": "playwright test",
     "audit": "node scripts/audit-deps.mjs"
@@ -52,6 +52,7 @@
     "zustand": "^4.4.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@emnapi/runtime": "1.11.3",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "1.61.1",

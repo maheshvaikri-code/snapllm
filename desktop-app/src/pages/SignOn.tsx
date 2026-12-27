@@ -264,7 +264,7 @@ function People() {
       {(error || block.error) && <Alert variant="error">{handleApiError(error ?? block.error)}</Alert>}
       {people?.length === 0 && <p className="text-surface-500">Nobody has signed in yet.</p>}
       {people && people.length > 0 && (
-        <div className="overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="People" className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="text-surface-500 border-b border-surface-200 dark:border-surface-700">
               <tr>

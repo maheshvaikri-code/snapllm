@@ -1004,6 +1004,7 @@ export default function Chat() {
                   setSelectedModel(e.target.value);
                   setActiveModel(e.target.value);
                 }}
+                aria-label="Model"
                 disabled={modelsLoading || loadedModels.length === 0}
                 className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
               >
@@ -1044,6 +1045,10 @@ export default function Chat() {
         </div>
 
         {/* Messages Container */}
+        {/* The text itself changes too often to be read out while it is written */}
+        <p role="status" className="sr-only">
+          {chatMutation.isPending || isStreaming ? 'Writing an answer' : messages[messages.length - 1]?.role === 'assistant' ? 'The answer is complete' : ''}
+        </p>
         <div className="flex-1 overflow-y-auto">
           {messages.length === 0 && modelsResponse && loadedModels.length === 0 ? (
             <div className="min-h-full flex items-center p-6"><FirstModel /></div>
@@ -1210,7 +1215,7 @@ export default function Chat() {
 
                       {/* Actions */}
                       <div className={clsx(
-                        'flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity',
+                        'flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity',
                         message.role === 'user' ? 'order-first' : ''
                       )}>
                         <button
@@ -1225,7 +1230,7 @@ export default function Chat() {
                         {message.role === 'assistant' && (
                           <>
                             <button
-                              onClick={() => handleFeedback(message.id, 'positive')}
+                              onClick={() => handleFeedback(message.id, 'positive')} aria-label="Good answer"
                               className={clsx(
                                 'p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded transition-colors',
                                 message.feedback === 'positive' && 'text-success-500 bg-success-100 dark:bg-success-900/30'
@@ -1234,7 +1239,7 @@ export default function Chat() {
                               <ThumbsUp className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => handleFeedback(message.id, 'negative')}
+                              onClick={() => handleFeedback(message.id, 'negative')} aria-label="Bad answer"
                               className={clsx(
                                 'p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded transition-colors',
                                 message.feedback === 'negative' && 'text-error-500 bg-error-100 dark:bg-error-900/30'
@@ -1243,7 +1248,7 @@ export default function Chat() {
                               <ThumbsDown className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => handleRegenerate(message.id)}
+                              onClick={() => handleRegenerate(message.id)} aria-label="Answer again"
                               className="p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded transition-colors"
                               title="Regenerate response"
                             >
@@ -1323,6 +1328,7 @@ export default function Chat() {
           <div className="max-w-4xl mx-auto">
             <div className="relative">
               <textarea
+                  aria-label="Message"
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -1341,6 +1347,7 @@ export default function Chat() {
                   onClick={handleSend}
                   disabled={!input.trim() || !requestModelId || chatMutation.isPending}
                   className="rounded-xl"
+                  aria-label="Send"
                 >
                   {chatMutation.isPending ? (
                     <StopCircle className="w-4 h-4" />
@@ -1403,12 +1410,12 @@ export default function Chat() {
                 {/* Max Tokens */}
                 <div>
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="chat-max-tokens" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Max Tokens
                     </label>
                     <span className="text-sm text-surface-500">{settings.max_tokens}</span>
                   </div>
-                  <input
+                  <input id="chat-max-tokens"
                     type="range"
                     min="64"
                     max="8192"
@@ -1425,12 +1432,12 @@ export default function Chat() {
                 {/* Temperature */}
                 <div>
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="chat-temperature" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Temperature
                     </label>
                     <span className="text-sm text-surface-500">{settings.temperature.toFixed(2)}</span>
                   </div>
-                  <input
+                  <input id="chat-temperature"
                     type="range"
                     min="0"
                     max="2"
@@ -1448,12 +1455,12 @@ export default function Chat() {
                 {/* Top P */}
                 <div>
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="chat-top-p" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Top P
                     </label>
                     <span className="text-sm text-surface-500">{settings.top_p.toFixed(2)}</span>
                   </div>
-                  <input
+                  <input id="chat-top-p"
                     type="range"
                     min="0"
                     max="1"
@@ -1467,12 +1474,12 @@ export default function Chat() {
                 {/* Repeat Penalty */}
                 <div>
                   <div className="flex justify-between mb-2">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    <label htmlFor="chat-repeat-penalty" className="text-sm font-medium text-surface-700 dark:text-surface-300">
                       Repeat Penalty
                     </label>
                     <span className="text-sm text-surface-500">{settings.repeat_penalty.toFixed(2)}</span>
                   </div>
-                  <input
+                  <input id="chat-repeat-penalty"
                     type="range"
                     min="1.0"
                     max="2.0"
@@ -1485,10 +1492,10 @@ export default function Chat() {
 
                 {/* System Prompt */}
                 <div>
-                  <label className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
+                  <label htmlFor="chat-system-prompt" className="text-sm font-medium text-surface-700 dark:text-surface-300 mb-2 block">
                     System Prompt
                   </label>
-                  <textarea
+                  <textarea id="chat-system-prompt"
                     value={settings.system_prompt}
                     onChange={(e) => setSettings(s => ({ ...s, system_prompt: e.target.value }))}
                     rows={4}
@@ -1516,6 +1523,7 @@ export default function Chat() {
                     </div>
                     <Toggle
                       checked={settings.use_streaming}
+                      ariaLabel="Real-time streaming"
                       onChange={(checked) => setSettings(s => ({ ...s, use_streaming: checked }))}
                     />
                   </label>
@@ -1534,6 +1542,7 @@ export default function Chat() {
                     </div>
                     <Toggle
                       checked={settings.use_context_cache}
+                      ariaLabel="Chat cache"
                       onChange={(checked) => setSettings(s => ({ ...s, use_context_cache: checked }))}
                     />
                   </label>
@@ -1551,6 +1560,7 @@ export default function Chat() {
                     </div>
                     <Toggle
                       checked={settings.enable_extended_thinking}
+                      ariaLabel="Extended thinking"
                       onChange={(checked) => setSettings(s => ({ ...s, enable_extended_thinking: checked }))}
                     />
                   </label>
@@ -1559,12 +1569,12 @@ export default function Chat() {
                   {settings.enable_extended_thinking && (
                     <div className="ml-6 mb-4">
                       <div className="flex justify-between mb-1">
-                        <label className="text-xs font-medium text-surface-600 dark:text-surface-400">
+                        <label htmlFor="chat-thinking-budget" className="text-xs font-medium text-surface-600 dark:text-surface-400">
                           Thinking Budget
                         </label>
                         <span className="text-xs text-surface-500">{settings.thinking_budget_tokens} tokens</span>
                       </div>
-                      <input
+                      <input id="chat-thinking-budget"
                         type="range"
                         min="256"
                         max="4096"

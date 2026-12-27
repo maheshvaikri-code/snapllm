@@ -134,6 +134,10 @@ export const Layout: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-surface-50 dark:bg-surface-950">
+      <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-brand-700 focus:text-white">
+        Skip to content
+      </a>
+
       {/* Sidebar */}
       <Sidebar />
 
@@ -148,7 +152,7 @@ export const Layout: React.FC = () => {
         <Header />
 
         {/* Page Content */}
-        <main className="page">
+        <main id="content" tabIndex={-1} className="page focus-visible:ring-0">
           {provider ? <SignIn provider={provider} /> : allowed ? <Outlet /> : pathname === '/' ? <Navigate to="/chat" replace /> : me && <RoleGate me={me} />}
         </main>
       </div>

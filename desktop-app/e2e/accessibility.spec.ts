@@ -1,0 +1,112 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
+const PAGES = [
+  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/contexts', '/playground',
+  '/batch', '/metrics', '/keys', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
+];
+
+/** A server with one model, one key and one route */
+async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
+  const none = { requests: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, failed_requests: 0 };
+  const replies: Array<[RegExp, object]> = [
+    [/\/health$/, { status: 'ok', version: '1.18.1' }],
+    [/\/api\/v1\/me$/, { id: 'admin', name: 'Admin', role: 'admin' }],
+    [/\/api\/v1\/config$/, { status: 'success', default_models_path: '/models', workspace_root: '/workspace', auth: { required: false }, scheduler: {} }],
+    [/\/api\/v1\/models\/(\?.*)?$/, {
+      status: 'success', count: 1, current_model: 'tiny',
+      models: [{ id: 'tiny', name: 'tiny', status: 'loaded', type: 'llm', active: true, ram_usage_mb: 900, throughput_toks: 12, requests_per_hour: 3 }],
+    }],
+    [/\/api\/v1\/models\/scan$/, { models: [{ path: '/models/tiny.gguf', filename: 'tiny.gguf', name: 'tiny', size_bytes: 9e8 }] }],
+    [/\/api\/v1\/keys$/, {
+      key_required: true, server_date: '2026-01-30',
+      keys: [{
+        id: 'k1', name: 'My app', hint: 'cdef', role: 'user', enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
+        requests_per_minute: 5, tokens_per_day: 1000, tokens_per_month: 0, today: { ...none, total_tokens: 900 }, this_month: none,
+      }],
+    }],
+    [/\/api\/v1\/routes$/, { routes: [{ name: 'fast', models: [{ name: 'tiny', loaded: true }], mode: 'order', active_model: 'tiny' }] }],
+    [/\/api\/v1\/servers$/, { servers: [] }],
+  ];
+  for (const [path, json] of replies) await page.route(path, (route) => route.fulfill({ json }));
+}
+
+async function problems(page: Page): Promise<string[]> {
+  // Text that is still fading in has too little contrast
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('[style*="opacity"]')]
+    .every(({ style }) => style.opacity === '' || style.opacity === '1'));
+  const { violations } = await new AxeBuilder({ page }).withTags(RULES).analyze();
+  return violations.flatMap(({ id, nodes }) => nodes.map(({ html, any }) => `${id}: ${html.slice(0, 160)} ${id === 'color-contrast' ? any[0]?.message ?? '' : ''}`));
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`every page is accessible in the ${theme} theme`, async ({ page }) => {
+    await connect(page, theme);
+    await page.addInitScript((value) => {
+      localStorage.setItem('snapllm-app-store', JSON.stringify({ state: { theme: value }, version: 0 }));
+    }, theme);
+    const found: string[] = [];
+    for (const path of PAGES) {
+      await page.goto(path);
+      await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+      await expect(page.locator('main :is(h1, h2)').first()).toBeVisible();
+      await expect(page).toHaveTitle(/ - SnapLLM$/);
+      found.push(...(await problems(page)).map((text) => `${path} ${text}`));
+    }
+    expect(found, found.join('\n')).toEqual([]);
+  });
+}
+
+test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
+  await connect(page);
+  const dialogs: Array<[string, RegExp]> = [
+    ['/keys', /New key/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
+    ['/models', /Runtime Config/], ['/models', /^tiny$/], ['/keys', /Search \(⌘K\)/],
+    ['/keys', /Select Model|models loaded/],
+  ];
+  const found: string[] = [];
+  for (const [path, name] of dialogs) {
+    await page.goto(path);
+    const button = page.getByRole('button', { name }).first();
+    await button.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleName(/.+/);
+    found.push(...(await problems(page)).map((text) => `${name} ${text}`));
+    for (let i = 0; i < 40; i++) await page.keyboard.press(i < 30 ? 'Tab' : 'Shift+Tab');
+    expect(await dialog.evaluate((element) => element.contains(document.activeElement)), String(name)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+  }
+  expect(found, found.join('\n')).toEqual([]);
+});
+
+test('the keyboard is enough to get around', async ({ page }) => {
+  await connect(page);
+  await page.goto('/models');
+  await expect(page.getByRole('button', { name: 'tiny', exact: true })).toBeVisible();
+
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('main')).toBeFocused();
+
+  // Cards open with the button in them
+  await page.getByRole('button', { name: 'tiny', exact: true }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Capabilities' })).toBeVisible();
+
+  await page.goto('/keys');
+  await page.keyboard.press('ControlOrMeta+k');
+  const search = page.getByRole('combobox', { name: 'Search pages and commands' });
+  await expect(search).toBeFocused();
+  await search.fill('usage');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Usage');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/usage$/);
+  await expect(page).toHaveTitle('Usage - SnapLLM');
+});

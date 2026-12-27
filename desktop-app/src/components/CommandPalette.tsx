@@ -34,6 +34,7 @@ import {
   Waypoints,
   Coins,
 } from 'lucide-react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useAppStore, useModelStore, useChatStore } from '../store';
 import { useActivateModel } from '../hooks/useActivateModel';
 import { handleApiError } from '../lib/api';
@@ -175,6 +176,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     setSelectedIndex(0);
   }, [query]);
 
+  const dialogRef = useDialogFocus<HTMLDivElement>(isOpen);
   let flatIndex = 0;
 
   return (
@@ -196,6 +198,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: -20 }}
             transition={{ duration: 0.15 }}
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search pages and commands"
+            tabIndex={-1}
             className="fixed inset-x-4 top-[15vh] mx-auto max-w-xl z-50"
           >
             <div className="card overflow-hidden shadow-elevation-4">
@@ -205,6 +212,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
                 <input
                   ref={inputRef}
                   type="text"
+                  role="combobox"
+                  aria-label="Search pages and commands"
+                  aria-expanded="true"
+                  aria-controls="command-list"
+                  aria-activedescendant={filteredCommands.length > 0 ? `command-${selectedIndex}` : undefined}
                   placeholder="Type a command or search..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -214,10 +226,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
               </div>
 
               {/* Results */}
-              <div className="max-h-[50vh] overflow-y-auto">
+              <div id="command-list" role="listbox" aria-label="Commands" className="max-h-[50vh] overflow-y-auto">
                 {Object.entries(groupedCommands).map(([category, items]) => (
-                  <div key={category} className="py-2">
-                    <p className="px-4 py-1.5 text-xs font-medium text-surface-500 uppercase tracking-wider">
+                  <div key={category} role="group" aria-label={category} className="py-2">
+                    <p aria-hidden className="px-4 py-1.5 text-xs font-medium text-surface-500 uppercase tracking-wider">
                       {category}
                     </p>
                     {items.map((cmd) => {
@@ -227,6 +239,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
                       return (
                         <button
                           key={cmd.id}
+                          id={`command-${currentIndex}`}
+                          role="option"
+                          aria-selected={isSelected}
+                          tabIndex={-1}
                           onClick={cmd.action}
                           className={clsx(
                             'w-full flex items-center gap-3 px-4 py-2.5 transition-colors',

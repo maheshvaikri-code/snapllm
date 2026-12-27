@@ -869,9 +869,9 @@ export default function Playground() {
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-100">
                   API Playground
-                </h3>
+                </h2>
                 <Badge variant="warning" size="sm">Local Mode</Badge>
               </div>
               <p className="text-xs text-amber-700/80 dark:text-amber-200/80 mt-1">
@@ -956,7 +956,7 @@ export default function Playground() {
                     )}
                   >
                     {category === 'all' ? 'All' : CATEGORY_META[category].label}
-                    <span className="ml-1 text-[10px] opacity-80">{count}</span>
+                    <span className="ml-1 text-[10px]">{count}</span>
                   </button>
                 );
               })}
@@ -1061,7 +1061,7 @@ export default function Playground() {
               <Card className="p-5">
                 <div className="flex flex-col gap-4 2xl:flex-row 2xl:items-end">
                   <div className="flex-1">
-                    <label className="label">Endpoint Path</label>
+                    <label htmlFor="playground-endpoint-path" className="label">Endpoint Path</label>
                     <div className="flex items-center gap-2">
                       <Badge
                         variant={selectedEndpoint.method === 'GET' ? 'success' : 'warning'}
@@ -1069,7 +1069,7 @@ export default function Playground() {
                       >
                         {selectedEndpoint.method}
                       </Badge>
-                      <Input
+                      <Input id="playground-endpoint-path"
                         value={pathOverride}
                         onChange={(event) => setPathOverride(event.target.value)}
                         className="font-mono text-sm"
@@ -1078,8 +1078,8 @@ export default function Playground() {
                   </div>
 
                   <div className="flex-1">
-                    <label className="label">Query String</label>
-                    <Input
+                    <label htmlFor="playground-query-string" className="label">Query String</label>
+                    <Input id="playground-query-string"
                       value={queryString}
                       onChange={(event) => setQueryString(event.target.value)}
                       placeholder="type=llm"
@@ -1151,6 +1151,7 @@ export default function Playground() {
                   {supportsBody ? (
                     <textarea
                       value={requestBody}
+                      aria-label="Request body"
                       onChange={(event) => updateRequestBody(event.target.value)}
                       className="flex-1 w-full rounded-xl border border-surface-200 dark:border-surface-800 bg-surface-950 text-green-300 font-mono text-xs p-4 resize-none focus:outline-none"
                       spellCheck={false}
@@ -1245,7 +1246,7 @@ export default function Playground() {
                     </div>
                   )}
 
-                  <div className="flex-1 overflow-auto rounded-xl border border-surface-200 dark:border-surface-800 bg-surface-950 text-surface-100 font-mono text-xs p-4 whitespace-pre-wrap">
+                  <div tabIndex={0} role="region" aria-label="Response" className="flex-1 overflow-auto rounded-xl border border-surface-200 dark:border-surface-800 bg-surface-950 text-surface-100 font-mono text-xs p-4 whitespace-pre-wrap">
                     {responseBody || 'Response will appear here after sending a request.'}
                   </div>
 
@@ -1285,7 +1286,7 @@ export default function Playground() {
                   variant="pills"
                 />
 
-                <pre className="mt-3 rounded-lg bg-surface-950 text-surface-200 text-xs font-mono p-4 overflow-auto">
+                <pre tabIndex={0} className="mt-3 rounded-lg bg-surface-950 text-surface-200 text-xs font-mono p-4 overflow-auto">
                   {generateSnippet(activeSnippet)}
                 </pre>
               </Card>

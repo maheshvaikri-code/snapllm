@@ -356,9 +356,9 @@ data: [DONE]`,
       <div className="mb-8">
         <div className="flex items-center gap-3 mb-2">
           <Book className="w-8 h-8 text-indigo-600" />
-          <h1 className="text-3xl font-bold text-gray-900">API Reference</h1>
+          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">API Reference</h1>
         </div>
-        <p className="text-gray-600">
+        <p className="text-gray-600 dark:text-gray-300">
           Complete API documentation for SnapLLM multi-model serving platform
         </p>
       </div>
@@ -429,10 +429,10 @@ data: [DONE]`,
               {endpoint.requestBody && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-sm font-semibold text-gray-700">Request Body</h4>
+                    <h3 className="text-sm font-semibold text-gray-700">Request Body</h3>
                     <CopyButton text={endpoint.requestBody} id={`req-${idx}`} />
                   </div>
-                  <pre className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                  <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
                     <code>{endpoint.requestBody}</code>
                   </pre>
                 </div>
@@ -442,10 +442,10 @@ data: [DONE]`,
               {endpoint.responseBody && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-sm font-semibold text-gray-700">Response</h4>
+                    <h3 className="text-sm font-semibold text-gray-700">Response</h3>
                     <CopyButton text={endpoint.responseBody} id={`res-${idx}`} />
                   </div>
-                  <pre className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                  <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
                     <code>{endpoint.responseBody}</code>
                   </pre>
                 </div>
@@ -454,10 +454,10 @@ data: [DONE]`,
               {/* cURL Example */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h4 className="text-sm font-semibold text-gray-700">cURL Example</h4>
+                  <h3 className="text-sm font-semibold text-gray-700">cURL Example</h3>
                   <CopyButton text={endpoint.curlExample} id={`curl-${idx}`} />
                 </div>
-                <pre className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
                   <code>{endpoint.curlExample}</code>
                 </pre>
               </div>
@@ -468,7 +468,7 @@ data: [DONE]`,
 
       {/* Footer Notes */}
       <div className="mt-8 p-6 bg-gray-50 border border-gray-200 rounded-lg">
-        <h3 className="text-lg font-semibold text-gray-900 mb-3">Integration Notes</h3>
+        <h2 className="text-lg font-semibold text-gray-900 mb-3">Integration Notes</h2>
         <ul className="space-y-2 text-sm text-gray-700">
           <li className="flex items-start gap-2">
             <span className="text-indigo-600 font-bold">•</span>

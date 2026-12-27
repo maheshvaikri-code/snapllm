@@ -2,7 +2,7 @@
 // SnapLLM - Header Component
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -77,6 +77,19 @@ export const Header: React.FC = () => {
   const loadedModels = models.filter((m) => m.status === 'ready');
   const unreadNotifications = notifications.filter((n) => !n.read).length;
 
+  useEffect(() => { document.title = pageInfo.title === 'SnapLLM' ? 'SnapLLM' : `${pageInfo.title} - SnapLLM`; }, [pageInfo.title]);
+
+  useEffect(() => {
+    if (!showNotifications && !showThemeMenu) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setShowNotifications(false);
+      setShowThemeMenu(false);
+    };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [showNotifications, showThemeMenu]);
+
   const themeOptions = [
     { value: 'light', icon: Sun, label: 'Light' },
     { value: 'dark', icon: Moon, label: 'Dark' },
@@ -132,7 +145,7 @@ export const Header: React.FC = () => {
                   </Badge>
                 )}
               </div>
-              <span className="block truncate text-xs text-surface-500">
+              <span className="block truncate text-xs text-surface-600 dark:text-surface-300">
                 {loadedModels.length} models loaded • Press{' '}
                 <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-700 rounded text-2xs">⌘K</kbd>
                 {' '}to switch
@@ -213,7 +226,8 @@ export const Header: React.FC = () => {
         <div className="relative">
           <IconButton
             icon={theme === 'dark' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
-            label="Toggle theme"
+            label="Theme"
+            aria-expanded={showThemeMenu}
             onClick={() => setShowThemeMenu(!showThemeMenu)}
           />
           <AnimatePresence>
@@ -229,6 +243,7 @@ export const Header: React.FC = () => {
                   {themeOptions.map((option) => (
                     <button
                       key={option.value}
+                      aria-pressed={theme === option.value}
                       onClick={() => {
                         setTheme(option.value as 'light' | 'dark' | 'system');
                         setShowThemeMenu(false);
@@ -264,7 +279,8 @@ export const Header: React.FC = () => {
                 )}
               </div>
             }
-            label="Notifications"
+            label={unreadNotifications > 0 ? `Notifications, ${unreadNotifications} unread` : 'Notifications'}
+            aria-expanded={showNotifications}
             onClick={() => setShowNotifications(!showNotifications)}
           />
           <AnimatePresence>
@@ -349,6 +365,8 @@ export const Header: React.FC = () => {
         isOpen={showModelSwitcher}
         onClose={() => setShowModelSwitcher(false)}
       />
+      {/* Tells screen readers that another page is shown */}
+      <p role="status" className="sr-only">{pageInfo.title}</p>
     </header>
   );
 };

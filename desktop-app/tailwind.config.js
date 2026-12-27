@@ -103,6 +103,23 @@ export default {
           950: '#020617',
         }
       },
+      // Text needs more contrast than areas and borders. The values are in index.css.
+      textColor: {
+        surface: { 400: 'rgb(var(--text-muted) / <alpha-value>)', 500: 'rgb(var(--text-muted) / <alpha-value>)' },
+        gray: { 400: 'rgb(var(--text-muted) / <alpha-value>)', 500: 'rgb(var(--text-muted) / <alpha-value>)' },
+        brand: { 600: 'rgb(var(--text-brand) / <alpha-value>)' },
+        sky: { 600: 'rgb(var(--text-brand) / <alpha-value>)' },
+        success: { 600: 'rgb(var(--text-success) / <alpha-value>)' },
+        green: { 600: 'rgb(var(--text-success) / <alpha-value>)' },
+        warning: { 600: 'rgb(var(--text-warning) / <alpha-value>)' },
+        yellow: { 600: 'rgb(var(--text-warning) / <alpha-value>)' },
+        error: { 600: 'rgb(var(--text-error) / <alpha-value>)' },
+      },
+      backgroundColor: {
+        // White text on it is readable
+        brand: { 600: '#0278b5' },
+        success: { 600: '#15803d' },
+      },
       fontFamily: {
         sans: ['Inter Variable', 'Inter', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono Variable', 'JetBrains Mono', 'Fira Code', 'monospace'],
