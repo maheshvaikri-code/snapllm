@@ -254,6 +254,11 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Rust dependency audit
         run: cargo audit --file src-tauri/Cargo.lock
+      - name: List of bundled software
+        working-directory: ${{ github.workspace }}
+        run: |
+          node scripts/third_party.mjs --check
+          node scripts/third_party.mjs --sbom "$RUNNER_TEMP/sbom.cdx.json"
       - name: Version consistency
         working-directory: ${{ github.workspace }}
         run: node scripts/check_versions.mjs
@@ -305,7 +310,12 @@ jobs:
           docker run -d --name snapllm --read-only --tmpfs /tmp --tmpfs /app/.config --cap-drop ALL \
             -e SNAPLLM_API_KEY=ci-only-0123456789abcdef0123456789abcdef snapllm:ci
           for _ in $(seq 1 30); do
-            docker exec snapllm wget -qO- http://127.0.0.1:6930/health && exit 0
+            if docker exec snapllm wget -qO- http://127.0.0.1:6930/health; then
+              # The web UI, and the licenses of what is inside
+              docker exec snapllm wget -qO- --header 'Accept: text/html' http://127.0.0.1:6930/ | grep -q '<div id="root">'
+              docker exec snapllm grep -q cpp-httplib /usr/share/doc/snapllm/THIRD_PARTY_LICENSES.txt
+              exit 0
+            fi
             sleep 1
           done
           docker logs snapllm

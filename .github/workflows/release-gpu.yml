@@ -10,6 +10,9 @@ on:
 
 permissions:
   contents: write
+  # To sign the statement about where the downloads come from
+  id-token: write
+  attestations: write
 
 env:
   RELEASE_TAG: ${{ inputs.tag }}
@@ -36,6 +39,10 @@ jobs:
       - name: Package GPU release
         shell: cmd
         run: package_release.bat %RELEASE_TAG:~1% gpu
+      - name: Sign where the download comes from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: releases/snapllm-*-gpu.zip
       - name: Upload Windows GPU asset
         shell: pwsh
         env:
@@ -60,6 +67,10 @@ jobs:
         run: npm --prefix desktop-app ci --ignore-scripts && npm --prefix desktop-app run build
       - name: Package GPU release
         run: ./package_release.sh "${RELEASE_TAG#v}" gpu
+      - name: Sign where the download comes from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: releases/snapllm-*-gpu.tar.gz
       - name: Upload Linux GPU asset
         env:
           GH_TOKEN: ${{ github.token }}

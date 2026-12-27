@@ -44,6 +44,12 @@
 - Add roles for named API keys. Besides users of models, there are viewers, who see usage,
   metrics and the audit log, operators, who also load models and change routes, and
   admins. The web UI shows each role only its pages. Existing keys stay users.
+- Releases get checksums, a list of everything inside (SBOM), and a signed proof of origin that
+  `gh attestation verify` checks. The same goes for Docker images.
+- Docker images contain the web UI, at `http://localhost:6930`. For another address, set
+  `SNAPLLM_CORS_ORIGINS`.
+- Downloads and Docker images include the licenses of all bundled software.
+- The server opens the web UI in a browser only if it listens on this computer alone.
 - Add single sign-on: people sign in to the web UI with their Google, Microsoft Entra, Okta,
   Keycloak or other OpenID Connect account. Email domains, addresses and groups decide who may
   sign in and with which role. Each person has their own usage and limits and can be blocked.

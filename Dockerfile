@@ -1,3 +1,12 @@
+# The web UI is the same for every kind of computer, so it is built only once
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS ui
+
+WORKDIR /src/desktop-app
+COPY desktop-app/package.json desktop-app/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY desktop-app/ ./
+RUN npm run build
+
 FROM ubuntu:22.04 AS build
 
 ARG SNAPLLM_CUDA=OFF
@@ -58,6 +67,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV SNAPLLM_MODELS_PATH=/models
 ENV SNAPLLM_NETWORK_GUARD=loopback-port-publish
+# Where browsers may open the web UI. Set it to your own address, or for another port.
+ENV SNAPLLM_CORS_ORIGINS=http://localhost:6930,http://127.0.0.1:6930
 
 WORKDIR /app
 
@@ -67,6 +78,8 @@ RUN groupadd --system snapllm \
     && chown -R snapllm:snapllm /app /workspace /models
 
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
+COPY --from=ui /src/desktop-app/dist /app/ui
+COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/
 
 USER snapllm:snapllm
 

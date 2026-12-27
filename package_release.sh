@@ -77,7 +77,7 @@ cp "${BUILD_DIR}/lib/"*.so* "${RELEASE_DIR}/lib/" 2>/dev/null || true
 # Copy documentation
 echo "[4/6] Copying documentation..."
 cp README.md "${RELEASE_DIR}/" 2>/dev/null || true
-cp LICENSE "${RELEASE_DIR}/" 2>/dev/null || true
+cp LICENSE THIRD_PARTY_LICENSES.txt "${RELEASE_DIR}/"
 cp QUICKSTART.md "${RELEASE_DIR}/" 2>/dev/null || true
 cp docs/*.md "${RELEASE_DIR}/docs/" 2>/dev/null || true
 echo "[INFO] Copying web UI..."
