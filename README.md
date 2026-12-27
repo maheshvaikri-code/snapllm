@@ -293,6 +293,10 @@ loaded models:
 SNAPLLM_API_KEY=... python3 scripts/benchmark.py --model qwen3-8b
 ```
 
+Each pull request is compared with `main` on the same computer, with a small real model. If
+something got clearly slower or needs more memory, the check shows a warning. To compare two
+programs yourself: `python3 scripts/compare_speed.py old/snapllm new/snapllm model.gguf`.
+
 ---
 
 ## Installation

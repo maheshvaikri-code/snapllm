@@ -171,6 +171,37 @@ jobs:
       - name: HTTP tests with a small model
         run: bash scripts/ci_http_tests.sh build_checks/bin/snapllm
 
+  speed:
+    # Compares a pull request with main on the same computer. Only warns; see the run's summary.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      MODEL_URL: https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf
+      MODEL_SHA256: 5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit under test is a merge; its first parent is main
+          fetch-depth: 2
+      - name: Build main, then the pull request
+        # The second build only compiles what changed
+        run: |
+          changed="$(git rev-parse HEAD)"
+          for version in before after; do
+            if [[ $version == before ]]; then git checkout -q HEAD^1; else git checkout -q "$changed"; fi
+            cmake -S . -B build_speed -DSNAPLLM_CUDA=OFF -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON \
+              -DSNAPLLM_ENABLE_DIFFUSION=OFF -DSNAPLLM_ENABLE_MULTIMODAL=OFF \
+              -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
+            cmake --build build_speed -j 4 --target snapllm_cli
+            cp build_speed/bin/snapllm "$RUNNER_TEMP/snapllm-$version"
+          done
+      - name: Download the test model
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL_URL"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/model.gguf" | sha256sum --check
+      - name: Compare
+        run: python3 scripts/compare_speed.py "$RUNNER_TEMP/snapllm-before" "$RUNNER_TEMP/snapllm-after" "$RUNNER_TEMP/model.gguf"
+
   build-macos:
     runs-on: macos-latest
     steps:

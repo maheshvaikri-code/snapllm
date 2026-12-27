@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare the speed and memory of each pull request with `main` in CI, and warn if something got
+  clearly worse. `scripts/compare_speed.py` does the same with any two programs.
 - Add a description of the whole API as an OpenAPI 3.1 file, `docs/openapi.json`. The server
   returns it at `/api/v1/openapi.json`, for Postman, client generators and similar tools. Tests
   compare it with every request and reply, so it stays correct.
