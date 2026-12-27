@@ -41,7 +41,7 @@ def check(condition, name, detail=""):
 
 
 class Server:
-    def __init__(self, binary, home, workspace, admin_key):
+    def __init__(self, binary, home, workspace, admin_key, host="127.0.0.1", settings=None):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
@@ -49,14 +49,15 @@ class Server:
                "APPDATA": str(home / "config"), "LOCALAPPDATA": str(home / "config"),
                "USERPROFILE": str(home), "SNAPLLM_RESTARTED": "1"}
         for name in ("SNAPLLM_API_KEY", "SNAPLLM_API_KEY_FILE", "SNAPLLM_WORKSPACE_ROOT",
-                     "SNAPLLM_CONFIG_PATH"):
+                     "SNAPLLM_CONFIG_PATH", "SNAPLLM_NETWORK_GUARD", "SNAPLLM_SHARE_LOCAL_KEY"):
             env.pop(name, None)
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
+        env.update(settings or {})
         self.binary, self.env = binary, env
         self.log = open(home / "server.log", "ab")
         self.process = subprocess.Popen(
-            [binary, "--server", "--port", str(self.port), "--workspace-root", str(workspace)],
+            [binary, "--server", "--host", host, "--port", str(self.port), "--workspace-root", str(workspace)],
             env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -66,8 +67,8 @@ class Server:
                 time.sleep(0.2)
         raise RuntimeError("The server did not start; see " + str(home / "server.log"))
 
-    def call(self, method, path, body=None, key=None, header="Authorization"):
-        headers = {"Content-Type": "application/json"}
+    def call(self, method, path, body=None, key=None, header="Authorization", more=None):
+        headers = {"Content-Type": "application/json", **(more or {})}
         if key:
             headers[header] = "Bearer " + key if header == "Authorization" else key
         data = None if body is None else json.dumps(body).encode()
@@ -1397,6 +1398,39 @@ def check_sign_on(server):
         provider.stop()
 
 
+def check_key_sharing(binary, home):
+    """The admin key is only given away where the Compose file allows it."""
+    path = "/api/v1/auth/bootstrap"
+    docker = {"SNAPLLM_NETWORK_GUARD": "loopback-port-publish"}
+    compose = {**docker, "SNAPLLM_SHARE_LOCAL_KEY": "1"}
+    cases = (("the image alone", None, docker), ("a chosen key", ADMIN, compose),
+             ("behind a proxy", None, {"SNAPLLM_NETWORK_GUARD": "reverse-proxy", "SNAPLLM_SHARE_LOCAL_KEY": "1"}),
+             ("Compose", None, compose))
+    for number, (name, key, settings) in enumerate(cases):
+        folder = home / f"sharing{number}"
+        folder.mkdir()
+        server = Server(binary, folder, folder / "workspace", key, "0.0.0.0",
+                        {**settings, "SNAPLLM_API_KEY_FILE": str(folder / "api_key")})
+        try:
+            if name != "Compose":
+                status, reply, _ = server.call("GET", path, more={"Host": "localhost"})
+                check(status == 403 and "api_key" not in reply, "no key for a made-up Host", (name, status))
+                continue
+            status, reply, _ = server.call("GET", path)
+            admin = (folder / "api_key").read_text().strip()
+            check(status == 200 and reply["api_key"] == admin, "Compose shares a generated key", status)
+            for more in ({"Host": "snapllm.example.com"}, {"X-Forwarded-For": "203.0.113.5"},
+                         {"X-Real-IP": "203.0.113.5"}, {"Forwarded": "for=203.0.113.5"}, {"Via": "1.1 proxy"}):
+                check(server.call("GET", path, more=more)[0] == 403, "no key for others", more)
+            status, reply, _ = server.call("POST", "/api/v1/sign-on", {
+                "enabled": True, "name": "Login", "issuer": "http://127.0.0.1:9", "client_id": "id",
+                "client_secret": "client-secret", "public_url": "https://ai.example.com", "allowed": ["example.com"]}, admin)
+            check(status == 200, "single sign-on is saved", (status, reply))
+            check(server.call("GET", path)[0] == 403, "no key once people sign in")
+        finally:
+            server.stop()
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -1416,6 +1450,7 @@ def main():
                 rows, working_key = check_accounting(server, local)
         finally:
             server.stop()
+        check_key_sharing(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)

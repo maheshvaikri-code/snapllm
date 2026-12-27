@@ -1055,7 +1055,7 @@ int main(int argc, char** argv) {
         if (!security::is_loopback_host(server_host) && server_api_key.empty()) {
             server_api_key = load_or_generate_api_key(api_key_path);
             std::cout << "[Server] Runtime API key: " << server_api_key << "\n"
-                      << "[Server] The key is available to the local UI bootstrap and persisted in the runtime config volume.\n";
+                      << "[Server] It is kept in " << api_key_path.string() << "\n";
         }
 
         ServerConfig config;

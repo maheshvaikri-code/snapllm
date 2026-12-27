@@ -13,12 +13,14 @@ services:
       - "127.0.0.1:6930:6930"
     command: ["snapllm", "--server", "--host", "0.0.0.0", "--port", "6930", "--cors-origin", "http://localhost:9780", "--cors-origin", "http://127.0.0.1:9780"]
     environment:
-      # Optional for local Docker: the daemon generates a runtime key and the
-      # UI bootstraps it over the loopback-only published port. Set this for a
-      # stable key in shared or automated environments.
+      # Optional on your own computer: SnapLLM then generates a key, and the web UI gets
+      # it by itself. If you set one, enter it in the web UI.
       SNAPLLM_API_KEY: "${SNAPLLM_API_KEY:-}"
       SNAPLLM_API_KEY_FILE: "/app/.config/snapllm/api_key"
       SNAPLLM_NETWORK_GUARD: "loopback-port-publish"
+      # Gives a generated key to whoever can connect. Remove this line before you change
+      # the port mapping above or put a proxy in front.
+      SNAPLLM_SHARE_LOCAL_KEY: "1"
       SNAPLLM_MODELS_PATH: "/models"
       SNAPLLM_WORKSPACE_ROOT: "/workspace"
     init: true

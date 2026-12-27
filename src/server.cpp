@@ -1801,14 +1801,17 @@ void SnapLLMServer::setup_routes() {
         send_json(res, dump_response(response));
     });
 
-    // Docker's loopback-only port publishing still binds 0.0.0.0 inside the
-    // container. Bootstrap the generated key for the local UI without making
-    // users copy a random secret; non-loopback deployments must use an
-    // explicitly configured key and never expose this route.
+    // Docker Compose publishes the port only on this computer, but the server cannot see
+    // that, and a request can claim any Host. So the web UI gets the key without asking
+    // the user only if the Compose file says so. A key that somebody chose is never
+    // returned, nor anything if a proxy or single sign-on shows that others can connect.
     svr_->Get("/api/v1/auth/bootstrap", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, false)) return;
         const char* guard = std::getenv("SNAPLLM_NETWORK_GUARD");
+        const char* share = std::getenv("SNAPLLM_SHARE_LOCAL_KEY");
         const std::string api_key = current_api_key();
+        const bool proxied = req.has_header("Forwarded") || req.has_header("X-Forwarded-For") ||
+                             req.has_header("X-Real-IP") || req.has_header("Via");
         // The published port is loopback-only, so a genuine caller always uses
         // a loopback name. Anything else may be a DNS-rebinding web page. The
         // host port can differ from the container port, so ignore it here.
@@ -1821,8 +1824,9 @@ void SnapLLMServer::setup_routes() {
             host = host.substr(1, host.size() - 2);
         }
         if (!guard || std::string_view(guard) != "loopback-port-publish" ||
-            api_key.empty() || !security::is_loopback_host(host)) {
-            send_error(res, "Automatic API key bootstrap is only available for loopback port publishing", "forbidden", 403);
+            !share || std::string_view(share) != "1" || config_.api_key_from_environment ||
+            proxied || sign_on_->enabled() || api_key.empty() || !security::is_loopback_host(host)) {
+            send_error(res, "This server does not hand out its API key. Enter it in the web UI.", "forbidden", 403);
             return;
         }
         send_json(res, json{{"status", "success"}, {"api_key", api_key}}.dump());
