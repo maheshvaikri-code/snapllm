@@ -409,6 +409,9 @@ export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
 
+Enter this key in the web UI at `http://localhost:9780`. Without `SNAPLLM_API_KEY`, SnapLLM
+generates a key, and the web UI on your own computer gets it by itself.
+
 This builds the CPU image and mounts `./models`. To use another folder, set
 `SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
 NVIDIA GPU, add the CUDA profile explicitly:
