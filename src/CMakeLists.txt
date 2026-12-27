@@ -43,7 +43,21 @@ set(SNAPLLM_SOURCES
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
     server_sign_on.cpp          # Single sign-on endpoints
+    ${CMAKE_BINARY_DIR}/generated/openapi.cpp
 )
+
+# The server returns its API description, so the file becomes part of the program.
+# As numbers, because MSVC limits the length of text in source files.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/openapi.json)
+file(READ ${CMAKE_SOURCE_DIR}/docs/openapi.json OPENAPI_BYTES HEX)
+string(REGEX REPLACE "(..)" "0x\\1," OPENAPI_BYTES "${OPENAPI_BYTES}")
+file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/generated/openapi.cpp CONTENT
+"#include \"${CMAKE_SOURCE_DIR}/src/openapi.h\"
+namespace snapllm {
+const unsigned char kOpenApi[] = {${OPENAPI_BYTES}};
+const std::size_t kOpenApiSize = sizeof(kOpenApi);
+}
+")
 
 # Security policy helpers are isolated so their unit tests do not need the
 # model runtime or third-party inference libraries.
