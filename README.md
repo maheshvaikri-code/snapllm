@@ -87,6 +87,7 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
+| **Easy first start** (new) | Suggests a model that fits your computer, and loads it with one click |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
 | **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model (new) |
@@ -473,6 +474,32 @@ front of SnapLLM.
 ---
 
 ## Quick Start
+
+The easiest way is the web UI at `http://localhost:6930`. Without a model, the Dashboard shows
+what to do (new):
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant UI as Web UI
+    participant Server as SnapLLM
+    participant Folder as Models folder
+
+    You->>UI: Open the Dashboard
+    UI->>Server: Which models are there, and how much memory?
+    Server->>Folder: Look for model files
+    Server-->>UI: None, 16 GB
+    UI-->>You: Suggests a model and shows the folder
+    You->>Folder: Download the file and move it here
+    UI->>Server: Look again, every 10 seconds
+    Server-->>UI: One model
+    You->>UI: Load and chat
+    UI->>Server: Load the model
+    UI-->>You: Ready to chat
+```
+
+SnapLLM does not download models by itself. Your browser does, when you click the link.
+The same steps with the API:
 
 ### 1. Start the Server
 

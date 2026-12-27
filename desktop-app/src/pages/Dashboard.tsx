@@ -68,6 +68,7 @@ import {
   RadialBar,
 } from 'recharts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import FirstModel from '../components/FirstModel';
 import { useMe } from '../lib/roles';
 import { useHealth, useModels, useServerStatus, useCacheStats, useContextStats, useContextList } from '../hooks/useApi';
 import { handleApiError, getApiBaseUrl, getMetrics, isTauriAvailable } from '../lib/api';
@@ -324,6 +325,8 @@ export default function Dashboard() {
   // Validated cache metrics
   const cacheMetrics = useMemo(() => {
     const defaultMetrics = {
+      processingTotal: 0,
+      generationTotal: 0,
       avgProcessingHitRate: 0,
       avgGenerationHitRate: 0,
       totalHits: 0,
@@ -350,6 +353,8 @@ export default function Dashboard() {
     const generationTotal = totalGenerationHits + totalGenerationMisses;
 
     return {
+      processingTotal,
+      generationTotal,
       avgProcessingHitRate: processingTotal > 0 ? totalProcessingHits / processingTotal : 0,
       avgGenerationHitRate: generationTotal > 0 ? totalGenerationHits / generationTotal : 0,
       totalHits: totalProcessingHits + totalGenerationHits,
@@ -405,12 +410,12 @@ export default function Dashboard() {
     {
       name: 'Prompt Cache',
       hitRate: Math.round(cacheMetrics.avgProcessingHitRate * 100),
-      missRate: Math.round((1 - cacheMetrics.avgProcessingHitRate) * 100),
+      missRate: cacheMetrics.processingTotal > 0 ? Math.round((1 - cacheMetrics.avgProcessingHitRate) * 100) : 0,
     },
     {
       name: 'Generation Cache',
       hitRate: Math.round(cacheMetrics.avgGenerationHitRate * 100),
-      missRate: Math.round((1 - cacheMetrics.avgGenerationHitRate) * 100),
+      missRate: cacheMetrics.generationTotal > 0 ? Math.round((1 - cacheMetrics.avgGenerationHitRate) * 100) : 0,
     },
   ], [cacheMetrics]);
 
@@ -618,6 +623,8 @@ export default function Dashboard() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {isConnected && modelsData?.models?.length === 0 && <FirstModel />}
 
       {/* Key Metrics - 6 cards */}
       <motion.div variants={itemVariants} className="grid grid-cols-2 lg:grid-cols-6 gap-4">

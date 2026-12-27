@@ -827,3 +827,64 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   await page.getByRole('button', { name: 'Block ana@example.com' }).click();
   await expect(page.getByRole('button', { name: 'Unblock ana@example.com' })).toBeVisible();
 });
+
+test('a new user gets from an empty folder to the first chat', async ({ page }) => {
+  const GB = 1024 ** 3;
+  let files: object[] = [];
+  let loaded = false;
+  let request: unknown;
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
+  await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({
+    json: loaded
+      ? { status: 'success', count: 1, current_model: 'tiny', models: [{ id: 'tiny', name: 'tiny', status: 'loaded', type: 'llm', active: true }] }
+      : { status: 'success', count: 0, current_model: null, models: [] },
+  }));
+  await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: files, total_memory_bytes: 16 * GB } }));
+  await page.route('**/api/v1/models/load', async (route) => {
+    if (request === undefined) {
+      request = route.request().postDataJSON();
+      await route.fulfill({ status: 500, json: { error: { message: 'The file is damaged' } } });
+      return;
+    }
+    loaded = true;
+    await route.fulfill({ json: { status: 'success', message: 'Model loaded: tiny' } });
+  });
+
+  await page.goto('/chat');
+  await expect(page.getByRole('heading', { name: 'Get your first model' })).toBeVisible();
+  await page.goto('/');
+  await expect(page.getByText('/home/me/Models')).toBeVisible();
+  await expect(page.getByText('Qwen3 8B (suggested)')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Download Qwen3 8B' })).toHaveAttribute('href', /^https:\/\/huggingface\.co\/Qwen\//);
+
+  const file = (filename: string, size_bytes: number) => ({ path: `/home/me/Models/${filename}`, filename, name: filename, size_bytes });
+  files = [file('Tiny.gguf', GB), file('huge.gguf', 40 * GB), file('mmproj-x.gguf', GB)];
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a model to chat with' })).toBeVisible();
+  await expect(page.getByText('Probably too large for this computer, which has 16 GB of memory')).toHaveCount(1);
+  await expect(page.getByText('mmproj-x.gguf')).toHaveCount(0);
+
+  const load = page.getByRole('button', { name: 'Load Tiny.gguf and chat' });
+  await load.click();
+  await expect(page.getByRole('alert')).toContainText('The file is damaged');
+  expect(request).toMatchObject({ model_id: 'tiny', file_path: '/home/me/Models/Tiny.gguf' });
+  await load.click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByRole('heading', { name: 'Start a Conversation' })).toBeVisible();
+});
+
+test('without a model, a user is told whom to ask', async ({ page }) => {
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/me', (route) => route.fulfill({ json: { name: 'App', role: 'user' } }));
+  await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({ json: { status: 'success', models: [], count: 0, current_model: null } }));
+  await page.goto('/chat');
+  await expect(page.getByText('Ask an admin or operator of this server to load a model')).toBeVisible();
+  await expect(page.getByText('Get your first model')).toHaveCount(0);
+
+  await expect(page.getByText('No conversations yet')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByText('Ask an admin or operator of this server to load a model')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText('No conversations yet')).toHaveCount(0);
+});

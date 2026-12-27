@@ -270,6 +270,19 @@ static std::string get_default_workspace() {
 #endif
 }
 
+/// Memory of this computer, or 0 if the system does not say.
+static uint64_t total_memory_bytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+    return GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    return pages > 0 && page_size > 0 ? static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size) : 0;
+#endif
+}
+
 // Get default models path based on OS
 static std::string get_default_models_path() {
     const char* env_models = std::getenv("SNAPLLM_MODELS_PATH");
@@ -740,6 +753,9 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     }
     if (config_.default_models_path.empty()) {
         config_.default_models_path = get_default_models_path();
+        // So that new users only have to put a file into it. A read-only disk is fine too.
+        std::error_code ignored;
+        fs::create_directories(config_.default_models_path, ignored);
     }
     // Ensure workspace directories exist
     try {
@@ -1205,6 +1221,10 @@ bool SnapLLMServer::start() {
     std::cout << "    POST /api/v1/contexts/:id/demote  - Demote to cold tier\n";
     std::cout << "    GET  /api/v1/contexts/stats       - Context statistics\n";
     std::cout << "\n";
+    if (!config_.ui_dir.empty()) {
+        const std::string host = security::is_loopback_host(config_.host) ? config_.host : "localhost";
+        std::cout << "  To load a model and chat, open http://" << host << ":" << config_.port << "/ in your browser.\n";
+    }
     std::cout << "  Press Ctrl+C to stop the server.\n";
     std::cout << "================================================================\n\n";
 
@@ -1849,21 +1869,8 @@ void SnapLLMServer::setup_routes() {
     });
     svr_->Get("/api/v1/config/recommendations", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
-        // Get system memory info
-        size_t total_ram_mb = 32768;  // Default 32GB
-#ifdef _WIN32
-        MEMORYSTATUSEX memInfo;
-        memInfo.dwLength = sizeof(MEMORYSTATUSEX);
-        if (GlobalMemoryStatusEx(&memInfo)) {
-            total_ram_mb = memInfo.ullTotalPhys / (1024 * 1024);
-        }
-#else
-        const long pages = sysconf(_SC_PHYS_PAGES);
-        const long page_size = sysconf(_SC_PAGESIZE);
-        if (pages > 0 && page_size > 0) {
-            total_ram_mb = static_cast<size_t>(pages) * static_cast<size_t>(page_size) / (1024 * 1024);
-        }
-#endif
+        const uint64_t memory = total_memory_bytes();
+        const size_t total_ram_mb = memory > 0 ? static_cast<size_t>(memory / (1024 * 1024)) : 32768;
         size_t recommended_budget = (total_ram_mb * 70) / 100;  // 70% of RAM
         int max_concurrent = static_cast<int>(total_ram_mb / 8192);  // 8GB per model estimate
         if (max_concurrent < 1) max_concurrent = 1;
@@ -4112,7 +4119,8 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             {"status", "success"},
             {"path", path},
             {"count", models.size()},
-            {"models", models}
+            {"models", models},
+            {"total_memory_bytes", total_memory_bytes()}
         };
 
         send_json(res, dump_response(response));

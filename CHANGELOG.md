@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Make the first start easier. Without a model, the Dashboard and Chat suggest one that fits
+  into memory, show the folder for it, and load it with one click. The folder is created if it
+  is missing. `/api/v1/models/scan` also returns `total_memory_bytes`.
+- Fix `start_server.sh`, which printed an error at its start, and a hint to start the server
+  when only the models folder was empty. The Help page no longer describes a download button
+  that does not exist.
+- On small screens, Chat starts with the list of conversations closed. It covered the chat.
 - Copy the settings, keys, routes, servers, sign-on and usage aside when another version
   of SnapLLM starts than the last time. Files that a newer version has saved are explained
   and left as they are; usage counts were moved aside before. See `docs/UPGRADING.md`.

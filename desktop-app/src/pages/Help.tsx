@@ -59,9 +59,9 @@ const GETTING_STARTED: HelpArticle[] = [
     category: 'basics',
     icon: Rocket,
     content: [
-      'Start the backend with Start_Server.bat and confirm /health responds.',
-      'Launch the desktop app from src-tauri/target/release/SnapLLM.exe.',
-      'Load a model from the Models page, then verify it appears in Chat.',
+      'Open the Dashboard. Without a model, it suggests one that fits this computer.',
+      'Move the downloaded file into the folder shown there.',
+      'Click "Load and chat".',
     ],
   },
   {
@@ -71,9 +71,9 @@ const GETTING_STARTED: HelpArticle[] = [
     category: 'models',
     icon: Cpu,
     content: [
-      'Place GGUF files in your models folder (default: C:/Models or D:/Models).',
+      'Put GGUF files into the models folder. The Models page shows where it is, and Settings can change it.',
       'Use Models > Load Model to select a file and set optional paths.',
-      'Switch the active model and validate via /api/v1/models.',
+      'Several models can be loaded at once. Choose one in Chat, or name it in each API request.',
     ],
   },
   {
@@ -192,11 +192,11 @@ const FAQ = [
   },
   {
     question: 'Can I run SnapLLM on CPU only?',
-    answer: 'Yes! SnapLLM automatically detects your hardware and uses CPU if no GPU is available. GPU acceleration with CUDA provides better performance.',
+    answer: 'Yes! SnapLLM automatically detects your hardware and uses CPU if no GPU is available. NVIDIA GPUs (CUDA) and Apple Silicon (Metal) are much faster.',
   },
   {
     question: 'How do I download models from HuggingFace?',
-    answer: 'Go to the Model Hub and click "Download from HuggingFace". Enter the model ID (e.g., TheBloke/Llama-2-7B-GGUF) and select your preferred quantization.',
+    answer: 'Download a GGUF file with your browser and move it into the models folder, which the Models page shows. While no model is loaded, the Dashboard suggests one. SnapLLM does not download models by itself.',
   },
   {
     question: 'What is the difference between quantization levels?',

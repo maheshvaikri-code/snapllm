@@ -1431,6 +1431,22 @@ def check_key_sharing(binary, home):
             server.stop()
 
 
+def check_first_start(binary, home):
+    """The folder for models is there, and a scan tells what fits into memory."""
+    folder = home / "first-start"
+    folder.mkdir()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"HOME": str(folder), "USERPROFILE": str(folder)})
+    try:
+        path = server.call("GET", "/api/v1/config", key=ADMIN)[1]["default_models_path"]
+        check(pathlib.Path(path) == folder / "Models" and (folder / "Models").is_dir(), "the models folder is created", path)
+        (folder / "Models" / "a.gguf").write_bytes(b"x" * 100)
+        status, scan, _ = server.call("POST", "/api/v1/models/scan", {"path": path}, ADMIN)
+        check(status == 200 and [m["size_bytes"] for m in scan["models"]] == [100] and
+              scan["total_memory_bytes"] > 1 << 28, "a scan has sizes and the memory", scan)
+    finally:
+        server.stop()
+
+
 def check_upgrades(binary, home):
     """The files of earlier versions work, and are copied before this version uses them."""
     saved = pathlib.Path(__file__).resolve().parent / "saved_data"
@@ -1492,6 +1508,7 @@ def main():
             server.stop()
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
+        check_first_start(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
