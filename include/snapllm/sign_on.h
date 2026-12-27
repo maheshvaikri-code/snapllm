@@ -89,7 +89,7 @@ private:
     mutable std::mutex mutex_;
     Content content_;
     uint64_t revision_ = 0;             ///< Changes with the settings
-    bool damaged_ = false;              ///< Do not overwrite a file that could not be read
+    std::string problem_;               ///< Why the file could not be read. It is then not overwritten
     std::optional<Provider> provider_;
     std::unordered_map<std::string, Session> sessions_;  ///< By the hash of the cookie
     std::atomic<int> busy_{0};

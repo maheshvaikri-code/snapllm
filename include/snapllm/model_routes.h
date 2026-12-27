@@ -39,7 +39,7 @@ public:
     std::vector<ModelRoute> list() const;
     /// The route with this name, or else the longest matching pattern.
     std::optional<ModelRoute> match(const std::string& model) const;
-    bool damaged() const { return damaged_; }   ///< The file could not be read
+    bool damaged() const { return !problem_.empty(); }   ///< The file could not be read
 
 private:
     bool write(std::vector<ModelRoute> routes, std::string& error);
@@ -47,7 +47,7 @@ private:
     std::filesystem::path path_;
     mutable std::mutex mutex_;
     std::vector<ModelRoute> routes_;
-    bool damaged_ = false;             ///< Do not overwrite a file that could not be read
+    std::string problem_;              ///< Why the file could not be read. It is then not overwritten
 };
 
 /// The models that a request may use, in the order of the route.

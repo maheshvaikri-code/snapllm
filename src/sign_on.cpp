@@ -3,6 +3,7 @@
 #include "snapllm/sign_on.h"
 
 #include "snapllm/remote_address.h"
+#include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
 #include "nlohmann/json.hpp"
@@ -125,22 +126,24 @@ SignOn::SignOn(std::filesystem::path path, encryption::SecretBox& secrets)
     : path_(std::move(path)), secrets_(secrets) {
     const std::string bytes = encryption::random_bytes(state_key_.bytes.size());
     std::copy(bytes.begin(), bytes.end(), state_key_.bytes.begin());
+    bool damaged = false;
     std::ifstream input(path_, std::ios::binary);
     if (!input) {
         std::error_code problem;
-        damaged_ = std::filesystem::exists(path_, problem);
+        damaged = std::filesystem::exists(path_, problem);
     } else {
         const std::string text{std::istreambuf_iterator<char>(input), {}};
         input.close();
         try {
             content_ = read(text, secrets_);
         } catch (const std::exception&) {
-            damaged_ = true;
+            damaged = true;
         }
     }
-    if (damaged_) {
+    if (damaged) {
+        problem_ = saved_file::problem(path_, kVersion);
         std::cerr << "[SnapLLM Server] " << path_.string()
-                  << " could not be read. Single sign-on is off." << std::endl;
+                  << " could not be read. Single sign-on is off. " << problem_ << std::endl;
     }
 }
 
@@ -155,8 +158,8 @@ bool SignOn::enabled() const {
 }
 
 bool SignOn::store(const Content& content, std::string& error) {
-    if (damaged_) {
-        error = path_.filename().string() + " is damaged. Repair or remove it, then restart SnapLLM.";
+    if (!problem_.empty()) {
+        error = problem_;
         return false;
     }
     const auto text = write(content, secrets_, error);

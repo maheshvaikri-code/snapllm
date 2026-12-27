@@ -115,6 +115,7 @@ until an admin allows them.
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
 | **Encryption** (new) | Keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
 

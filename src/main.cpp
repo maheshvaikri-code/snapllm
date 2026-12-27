@@ -206,6 +206,20 @@ static void finish_restore(const std::filesystem::path& config_file) {
     }
 }
 
+/// Copies the settings aside if another version ran the last time.
+static void copy_settings_before_new_version(const std::filesystem::path& config_file) {
+    const auto copies = snapllm::backup::copy_before_new_version(config_file, SNAPLLM_VERSION);
+    const std::string last = copies.last_version.empty() ? "an earlier version" : copies.last_version;
+    if (!copies.folder.empty()) {
+        std::cout << "[Upgrade] SnapLLM " << SNAPLLM_VERSION << " uses the settings of " << last
+                  << ". Copies of them are in " << copies.folder << std::endl;
+    }
+    if (!copies.error.empty()) {
+        std::cerr << "[Upgrade] The settings could not be copied before SnapLLM " << SNAPLLM_VERSION
+                  << " uses them: " << copies.error << std::endl;
+    }
+}
+
 /**
  * Replace this process with a fresh copy of itself. The process ID stays the
  * same, so Docker and the daemon PID file keep tracking the right process.
@@ -599,7 +613,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Both must happen before the settings are read
+    // All of this must happen before the settings are read
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--backup" || arg == "--restore") {
@@ -610,6 +624,7 @@ int main(int argc, char** argv) {
             return run_backup_command(arg == "--restore", argv[i + 1], config_path);
         }
         if (arg == "--server" || arg == "--daemon-child") {
+            copy_settings_before_new_version(config_path);
             finish_restore(config_path);
             break;
         }

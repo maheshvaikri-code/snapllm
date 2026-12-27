@@ -295,16 +295,119 @@ void check_backup(const fs::path& from, const fs::path& to) {
     fs::remove(from / "sign_on.json");
     check(!backup::create(config, lost, passphrase, error) && error.find("'gpu'") != std::string::npos, "lost key");
 }
+
+size_t copies_in(const fs::path& folder) {
+    size_t count = 0;
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        const auto name = entry.path().filename().string();
+        count += name.rfind("before-", 0) == 0 && name.rfind("before-restore-", 0) != 0;
+    }
+    return count;
+}
+
+void check_copies(const fs::path& folder) {
+    const fs::path config = folder / "config.json";
+    auto copies = backup::copy_before_new_version(config, "1.0.0");
+    check(copies.folder.empty() && copies.error.empty() && copies_in(folder) == 0, "nothing to copy at first");
+    write(config, "{}");
+    write(folder / "keys.json", "damaged");  // Copied as it is
+    write(folder / "servers.json", R"({"version":2,"servers":[]})");
+    write(folder / "encryption_key", "secret");
+    copies = backup::copy_before_new_version(config, "1.0.0");
+    check(copies.folder.empty() && copies_in(folder) == 0, "no copy for the same version");
+    copies = backup::copy_before_new_version(config, "1.1.0");
+    check(copies.last_version == "1.0.0" && copies.error.empty() &&
+          copies.folder.filename().string().rfind("before-1.1.0-", 0) == 0, "copy for a new version");
+    check(read(copies.folder / "keys.json") == "damaged" && read(copies.folder / "config.json") == "{}" &&
+          fs::exists(copies.folder / "servers.json") && !fs::exists(copies.folder / "encryption_key") &&
+          read(folder / "keys.json") == "damaged", "what is copied");
+#ifndef _WIN32
+    check((fs::status(copies.folder / "keys.json").permissions() & fs::perms(0077)) == fs::perms::none, "private copies");
+#endif
+    write(folder / "servers.json", R"({"version":1,"servers":[{"api_key":"readable"}]})");
+    copies = backup::copy_before_new_version(config, "1.0.0");
+    check(!copies.folder.empty() && !fs::exists(copies.folder / "servers.json"), "readable keys are not copied");
+
+    // Older copies go, but nothing else
+    fs::create_directories(folder / "before-restore-20200101-000000");
+    fs::create_directories(folder / "before-lunch");
+    fs::create_directories(folder / "before-1.0.0-20200101-000000");
+    for (const char* version : {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}) {
+        copies = backup::copy_before_new_version(config, version);
+        check(fs::exists(copies.folder), std::string("copy for ") + version);
+    }
+    check(!fs::exists(folder / "before-1.0.0-20200101-000000") && fs::exists(folder / "before-lunch") &&
+          fs::exists(folder / "before-restore-20200101-000000") && copies_in(folder) == 6, "five copies are kept");
+
+    // A failure is reported, and tried again at the next start
+    write(folder / "last_version.json", "damaged");
+    fs::remove(folder / "routes.json");
+    fs::create_directories(folder / "routes.json");
+    copies = backup::copy_before_new_version(config, "1.7.0");
+    check(!copies.error.empty() && copies.folder.empty() && !fs::exists(folder / "copying-settings"), "failed copy");
+    fs::remove(folder / "routes.json");
+    check(!backup::copy_before_new_version(config, "1.7.0").folder.empty(), "copy after a failure");
+}
+
+/// Files in tests/saved_data must stay readable for ever.
+void check_saved_data(const fs::path& folder) {
+    const fs::path saved = fs::path(SNAPLLM_SAVED_DATA) / "next";
+    fs::copy(saved, folder, fs::copy_options::recursive);
+    encryption::SecretBox secrets(folder);
+    const std::string api_key = "snapllm_e9fac6f51800847a188ea8352058164a8f9d6de0fe31c4ff331979031b0a1075";
+    const ApiKeyStore keys(folder / "keys.json");
+    const auto app = keys.find(api_key);
+    check(app && app->name == "app" && app->limits.requests_per_minute == 60 && app->limits.tokens_per_day == 100000 &&
+          app->limits.allowed_models == std::vector<std::string>{"fast", "stories"}, "saved key");
+    check(keys.list().size() == 2 && keys.list().at(1).limits.role == Role::Viewer, "saved role");
+    const auto route = ModelRouteStore(folder / "routes.json").match("fast");
+    check(route && route->mode == RouteMode::Share && route->models.size() == 2, "saved route");
+    const auto servers = servers_file::read(read(folder / "servers.json"), secrets).servers;
+    check(servers.size() == 1 && servers[0].api_key == "server-secret" && servers[0].parallel == 16, "saved server");
+    const auto sign_on = sign_on::read(read(folder / "sign_on.json"), secrets);
+    check(sign_on.settings.client_secret == "client-secret" && sign_on.settings.enabled, "saved sign-on");
+    const auto rows = UsageStore(folder / "usage.json").rows("2026-12-27", "2026-12-27");
+    check(rows.size() == 1 && app && rows[0].key_id == app->id && rows[0].amount.input_tokens == 69, "saved usage");
+    std::string error;
+    const auto backup = backup::open(read(folder / "backup.snapbackup"), "several random words", error);
+    check(backup && backup->parts.size() == 6 && backup->count("keys") == 2, "saved backup");
+}
+
+void check_newer_files(const fs::path& folder) {
+    const std::string newer = R"({"version":99,"keys":[],"routes":[],"rows":[],"last_used":{}})";
+    std::string error;
+    write(folder / "keys.json", newer);
+    ApiKeyStore keys(folder / "keys.json");
+    check(keys.create("a", {}, error).second.empty() && error.find("newer version") != std::string::npos, "newer keys");
+    write(folder / "routes.json", newer);
+    ModelRouteStore routes(folder / "routes.json");
+    check(!routes.save({"a", {"b"}, RouteMode::Order}, "", error) && error.find("newer version") != std::string::npos,
+          "newer routes");
+    write(folder / "usage.json", newer);
+    {
+        UsageStore usage(folder / "usage.json");
+        UsageAmount amount;
+        amount.requests = 1;
+        usage.record("a", "m", amount);
+        check(usage.today("a").requests == 1 && usage.flush(), "usage still counts");
+    }
+    for (const char* name : {"keys.json", "routes.json", "usage.json"}) {
+        check(read(folder / name) == newer, std::string("newer file is kept: ") + name);
+    }
+}
 }  // namespace
 
 int main() {
     const auto folder = fs::temp_directory_path() / ("snapllm-backup-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     set_key_file("");
-    for (const char* name : {"servers", "from", "to"}) fs::create_directories(folder / name);
+    for (const char* name : {"servers", "from", "to", "copies", "newer"}) fs::create_directories(folder / name);
     check_encryption();
     check_servers_file(folder / "servers");
     check_backup(folder / "from", folder / "to");
+    check_copies(folder / "copies");
+    check_saved_data(folder / "saved");
+    check_newer_files(folder / "newer");
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     std::cout << failures << " failures\n";

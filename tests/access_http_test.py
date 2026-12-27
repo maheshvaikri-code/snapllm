@@ -1431,6 +1431,46 @@ def check_key_sharing(binary, home):
             server.stop()
 
 
+def check_upgrades(binary, home):
+    """The files of earlier versions work, and are copied before this version uses them."""
+    saved = pathlib.Path(__file__).resolve().parent / "saved_data"
+    for name in ("1.18.1", "next"):
+        folder = home / ("saved-" + name)
+        shutil.copytree(saved / name, folder)
+        for path in folder.iterdir():
+            path.chmod(0o600)  # Git does not keep this
+        before = {p.name: p.read_bytes() for p in folder.glob("*.json")}
+        settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+        for start in range(2):
+            server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+            try:
+                check(server.call("GET", "/api/v1/config", key=ADMIN)[1]["timeout_seconds"] == 45,
+                      "earlier settings are used", name)
+                if name == "next":
+                    key = "snapllm_e9fac6f51800847a188ea8352058164a8f9d6de0fe31c4ff331979031b0a1075"
+                    check(server.call("GET", "/v1/models", key=key)[0] == 200, "earlier keys work")
+                    check(server.call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"][0]["name"] == "gpu",
+                          "earlier servers are there")
+            finally:
+                server.stop()
+            copies = [p for p in folder.iterdir() if p.name.startswith("before-")]
+            check(len(copies) == 1 and before == {p.name: p.read_bytes() for p in copies[0].iterdir()},
+                  "one exact copy of the earlier files", (name, start, [p.name for p in copies]))
+        check(b"[Upgrade]" in (folder / "server.log").read_bytes(), "the log names the copies")
+
+    # After going back from a newer version, nothing of it is lost
+    (folder / "routes.json").write_text('{"version": 99}')
+    (folder / "usage.json").write_text('{"version": 99}')
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        status, reply, _ = server.call("POST", "/api/v1/routes", {"name": "a", "models": ["b"]}, ADMIN)
+        check(status >= 400 and "newer version" in json.dumps(reply), "a newer file is explained", (status, reply))
+    finally:
+        server.stop()
+    check((folder / "routes.json").read_text() == (folder / "usage.json").read_text() == '{"version": 99}',
+          "newer files are kept")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -1451,6 +1491,7 @@ def main():
         finally:
             server.stop()
         check_key_sharing(binary, home)
+        check_upgrades(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)

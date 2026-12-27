@@ -25,7 +25,6 @@ namespace {
 using json = nlohmann::json;
 
 constexpr int kPlainVersion = 1;
-constexpr int kVersion = 2;
 constexpr size_t kMaxNameBytes = 64;
 
 std::string key_context(const RemoteServer& server) { return "server-api-key\n" + server.url; }

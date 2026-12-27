@@ -551,9 +551,8 @@ some of `settings`, `keys`, `routes`, `servers`, `sign_on` and `usage`.
   file. To undo a restore, stop SnapLLM and copy them back. Delete the folder when you no
   longer need it.
 
-Make a backup before you update SnapLLM. An older version may not be able to read files
-that a newer one has written: to go back, install the old version and restore the backup
-that you made with it.
+Before you update SnapLLM or go back to an older version, read
+[Upgrading and going back](docs/UPGRADING.md).
 
 ## Several Chats at the Same Time
 

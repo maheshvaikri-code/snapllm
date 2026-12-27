@@ -25,6 +25,8 @@ constexpr const char* kFormat = "snapllm-backup";
 constexpr int kVersion = 1;
 constexpr size_t kSaltBytes = 16;
 constexpr const char* kPendingFolder = "restore-pending";
+constexpr const char* kVersionFile = "last_version.json";
+constexpr size_t kKeepCopies = 5;
 constexpr const char* kPlanFile = "plan.json";      // Written last: without it there is nothing to restore
 
 struct Failure : std::runtime_error {
@@ -42,7 +44,7 @@ bool is_part(const std::string& name) {
 std::string read_file(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
     std::string text{std::istreambuf_iterator<char>(input), {}};
-    if (!input.is_open() || input.bad()) throw Failure(path.filename().string() + " could not be read");
+    if (!input.is_open() || input.bad() || !fs::is_regular_file(path)) throw Failure(path.filename().string() + " could not be read");
     return text;
 }
 
@@ -313,6 +315,73 @@ Applied apply_restore(const fs::path& config_file) {
         applied.error = failure.what();
     }
     return applied;
+}
+
+namespace {
+
+/// The time in the name "before-<version>-<date>-<time>", or nothing for other folders.
+std::string time_of_copy(const std::string& name) {
+    const std::string start = "before-";
+    if (name.compare(0, start.size(), start) != 0 || name.size() <= start.size() ||
+        name[start.size()] < '0' || name[start.size()] > '9') {
+        return {};
+    }
+    const auto end = name.find('-', start.size());
+    return end == std::string::npos ? std::string() : name.substr(end + 1);
+}
+
+void remove_old_copies(const fs::path& folder) {
+    std::vector<std::pair<std::string, fs::path>> copies;
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        const std::string time = time_of_copy(entry.path().filename().string());
+        if (!time.empty() && entry.is_directory() && !entry.is_symlink()) copies.emplace_back(time, entry.path());
+    }
+    std::sort(copies.rbegin(), copies.rend());
+    for (size_t i = kKeepCopies; i < copies.size(); ++i) fs::remove_all(copies[i].second);
+}
+
+}  // namespace
+
+Copies copy_before_new_version(const fs::path& config_file, const std::string& version) {
+    Copies copies;
+    const fs::path folder = config_file.parent_path();
+    const fs::path version_file = folder / kVersionFile;
+    std::error_code ignored;
+    try {
+        if (fs::exists(version_file)) {
+            const json last = json::parse(read_file(version_file), nullptr, false);
+            if (last.is_object() && last.contains("last_started") && last["last_started"].is_string()) {
+                copies.last_version = last["last_started"].get<std::string>();
+            }
+        }
+        if (copies.last_version == version) return copies;
+        const fs::path partial = folder / "copying-settings";
+        fs::remove_all(partial);
+        bool any = false;
+        for (const auto& name : kParts) {
+            const std::string file = file_name(std::string(name), config_file);
+            if (!fs::exists(folder / file)) continue;
+            const std::string text = read_file(folder / file);
+            // Development versions stored these keys readable. A copy would outlive the encryption.
+            const json content = json::parse(text, nullptr, false);
+            if (name == "servers" && content.is_object() && content.value("version", json()) == json(1)) continue;
+            write_file(partial / file, text);
+            any = true;
+        }
+        if (any) {
+            const std::string name = "before-" + version + "-" + timestamp();
+            fs::path target = folder / name;
+            for (int i = 2; fs::exists(target); ++i) target = folder / (name + "-" + std::to_string(i));
+            fs::rename(partial, target);
+            copies.folder = target;
+        }
+        write_file(version_file, json{{"last_started", version}}.dump() + "\n");
+        remove_old_copies(folder);
+    } catch (const std::exception& failure) {
+        copies.error = failure.what();
+        fs::remove_all(folder / "copying-settings", ignored);
+    }
+    return copies;
 }
 
 }  // namespace snapllm::backup

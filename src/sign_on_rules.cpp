@@ -17,7 +17,6 @@ namespace {
 
 using json = nlohmann::json;
 
-constexpr int kVersion = 1;
 constexpr size_t kMaxTokenBytes = 256 * 1024;
 constexpr size_t kMaxEntries = 200;
 constexpr int64_t kClockDifference = 120;    // Clocks are never exactly the same
