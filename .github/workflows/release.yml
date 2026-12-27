@@ -64,6 +64,8 @@ jobs:
         run: npm --prefix desktop-app ci
       - name: Dependency audit
         run: npm --prefix desktop-app run audit
+      - name: Check the list of bundled software
+        run: node scripts/third_party.mjs --check
       - name: Unit tests
         run: npm --prefix desktop-app test -- --run
       - name: Lint
@@ -176,7 +178,7 @@ jobs:
 
           # Docs
           Copy-Item "README.md" "$dir\" -ErrorAction SilentlyContinue
-          Copy-Item "LICENSE" "$dir\" -ErrorAction SilentlyContinue
+          Copy-Item "LICENSE", "THIRD_PARTY_LICENSES.txt" "$dir\" -ErrorAction Stop
           Copy-Item "QUICKSTART.md" "$dir\" -ErrorAction SilentlyContinue
           Copy-Item "docs\*.md" "$dir\docs\" -ErrorAction SilentlyContinue
 
@@ -293,7 +295,7 @@ jobs:
 
           # Docs
           cp README.md "${DIR}/" 2>/dev/null || true
-          cp LICENSE "${DIR}/" 2>/dev/null || true
+          cp LICENSE THIRD_PARTY_LICENSES.txt "${DIR}/"
           cp QUICKSTART.md "${DIR}/" 2>/dev/null || true
           cp docs/*.md "${DIR}/docs/" 2>/dev/null || true
 
@@ -408,7 +410,7 @@ jobs:
 
           # Docs
           cp README.md "${DIR}/" 2>/dev/null || true
-          cp LICENSE "${DIR}/" 2>/dev/null || true
+          cp LICENSE THIRD_PARTY_LICENSES.txt "${DIR}/"
           cp QUICKSTART.md "${DIR}/" 2>/dev/null || true
           cp docs/*.md "${DIR}/docs/" 2>/dev/null || true
 
@@ -470,11 +472,17 @@ jobs:
     needs: [validate-release, build-windows, build-linux, build-macos]
     permissions:
       contents: write
+      # To sign the statement about where the downloads come from
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
+      - name: Extract version
+        id: version
+        run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release
@@ -487,8 +495,35 @@ jobs:
         with:
           name: macos-release
           path: artifacts/
-      - name: List artifacts
-        run: ls -lhR artifacts/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: List the contents and the checksums
+        run: |
+          node scripts/third_party.mjs --sbom "snapllm-${RELEASE_TAG#v}-sbom.cdx.json"
+          cd artifacts
+          sha256sum snapllm-* > ../downloads.sha256
+          mv ../snapllm-*-sbom.cdx.json .
+          sha256sum snapllm-* > SHA256SUMS
+          cat SHA256SUMS
+      # Anyone can then check that a download was built here, from which commit
+      - name: Sign where the downloads come from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: artifacts/SHA256SUMS
+      - name: Sign what the downloads contain
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: downloads.sha256
+          sbom-path: artifacts/snapllm-${{ steps.version.outputs.VERSION }}-sbom.cdx.json
+      - name: Check the signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in artifacts/snapllm-*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

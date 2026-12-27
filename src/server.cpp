@@ -1218,8 +1218,9 @@ bool SnapLLMServer::start() {
     }
 
     // Auto-open browser for Web UI after server starts. After a restart from
-    // Settings the user already has it open.
-    if (!config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED")) {
+    // Settings the user already has it open. A server for others has no browser.
+    if (!config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED") &&
+        security::is_loopback_host(config_.host)) {
         std::string url = "http://" + config_.host + ":" + std::to_string(config_.port) + "/";
         std::thread([url]() {
             // Brief delay to let the server socket bind

@@ -76,6 +76,7 @@ copy "%BUILD_DIR%\bin\cudart64_12.dll" "%RELEASE_DIR%\bin\" > nul 2>&1
 echo [4/6] Copying documentation...
 copy "README.md" "%RELEASE_DIR%\" > nul
 copy "LICENSE" "%RELEASE_DIR%\" > nul
+copy "THIRD_PARTY_LICENSES.txt" "%RELEASE_DIR%\" > nul
 copy "QUICKSTART.md" "%RELEASE_DIR%\" > nul 2>&1
 copy "docs\*.md" "%RELEASE_DIR%\docs\" > nul 2>&1
 echo [INFO] Copying web UI...

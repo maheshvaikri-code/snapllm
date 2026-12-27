@@ -115,6 +115,7 @@ until an admin allows them.
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
 | **Encryption** (new) | Keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
 
 ### Supported Models
@@ -336,7 +337,7 @@ cmake --build build_cpu -j 6
 
 #### Web UI
 
-The downloads and Docker images include the web UI. If you build from source, build it
+The downloads include the web UI, and so do Docker images after 1.18.0. If you build from source, build it
 too, and name its folder when you start the server:
 
 ```bash
@@ -398,6 +399,21 @@ the CPU only and are much slower. The download needs an Apple Silicon Mac with
 macOS 14 or later (before 1.18.0: macOS 26). It is not signed by Apple; see
 [Opening it on a Mac](QUICKSTART.md#opening-it-on-a-mac).
 
+### Verify a download
+
+From the first release after 1.18.0, each release has a file `SHA256SUMS`, a list of
+everything inside (`snapllm-<version>-sbom.cdx.json`, in the CycloneDX format), and a signed
+statement that GitHub built the files from this repository. Check it with the
+[GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify snapllm-<version>-linux-x64-cpu.tar.gz --repo maheshvaikri-code/snapllm
+gh attestation verify oci://docker.io/maheshvaikri/snapllm:<version> --repo maheshvaikri-code/snapllm
+```
+
+This proves where a file comes from, not that it has no faults. It does not replace a
+signature by Apple or Microsoft, so macOS and Windows may still show a warning.
+
 ### Docker
 
 The Compose service binds inside its container on `0.0.0.0`, publishes only to
@@ -409,7 +425,7 @@ export SNAPLLM_API_KEY='replace-with-a-random-value-at-least-32-characters'
 docker compose up --build
 ```
 
-Enter this key in the web UI at `http://localhost:9780`. Without `SNAPLLM_API_KEY`, SnapLLM
+Enter this key in the web UI at `http://localhost:6930`. Without `SNAPLLM_API_KEY`, SnapLLM
 generates a key, and the web UI on your own computer gets it by itself.
 
 This builds the CPU image and mounts `./models`. To use another folder, set
@@ -427,7 +443,9 @@ Tagged releases publish a CPU image to Docker Hub as
 `docker-publish` GitHub environment. Configure repository secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, then create a release tag. The
 published image listens on `0.0.0.0:6930` inside the container and includes a
-health check for `/health`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
+health check for `/health`. Images after 1.18.0 also contain the web UI. To open it under
+another address than `http://localhost:6930`, set `SNAPLLM_CORS_ORIGINS` to that address, for
+example `https://ai.example.com`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
 and requires NVIDIA Container Toolkit plus `--gpus all`; the unqualified image
 is CPU-only.
 

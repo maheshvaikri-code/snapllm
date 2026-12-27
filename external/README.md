@@ -8,6 +8,10 @@
 | `stb` | nothings/stb | None |
 | `monocypher` | [Monocypher 4.0.3](https://monocypher.org), `src/monocypher.{c,h}` of the release archive (SHA-512 `40904ada5c7ee4f7…fb880f8965`) | None |
 
+Each library also has an entry in `libraries.json`. After an update, change it there and run
+`node scripts/third_party.mjs --write`, which updates `THIRD_PARTY_LICENSES.txt`. This is
+also needed after changing the packages of the web UI. CI checks it.
+
 To update llama.cpp, replace the folder with these paths from upstream:
 `CMakeLists.txt LICENSE AUTHORS README.md licenses cmake ggml include src vendor tools/mtmd`,
 without `vendor/cpp-httplib` and the mtmd tests. Add it with `git add -f`,
