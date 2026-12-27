@@ -575,6 +575,9 @@ Finished conversations stay in memory until the room is needed, so a follow-up o
 the new message. A conversation is reused only by the API key that started it. Without
 API keys, or with the admin key, all chats count as the same person's.
 
+The same question can now and then get a slightly different reply, even with `temperature`
+0, because results are rounded differently depending on what is computed together.
+
 Images, ingested contexts, `/api/v1/generate`, batches and vision run one at a time, or as
 many as `max_active_inferences` allows. All chats with a model together count as one.
 

@@ -197,6 +197,11 @@ std::string words(const std::string& word, size_t count) {
 void check_parallel_chats(snapllm::ModelManager& models) {
     const auto bridge = models.get_bridge();
     bridge->set_chat_limits(4, 1);
+    // Chats that are computed together are rounded a little differently. With fp8, that can
+    // grow enough to change a reply of this random model, whose best words are nearly equal.
+    // With fp16 it stays tiny, so another reply means that chats got mixed up.
+    const auto precision = bridge->cache_precision();
+    bridge->set_cache_precision(snapllm::CachePrecision::FP16);
     const auto ask = [&](const std::string& owner, const std::string& question) {
         Chat chat;
         chat.owner = owner;
@@ -221,6 +226,8 @@ void check_parallel_chats(snapllm::ModelManager& models) {
         expect(!alone[i].text.empty() && together[i].text == alone[i].text,
                "chat " + std::to_string(i) + " gets the same reply as alone");
     }
+    bridge->release_chat_sessions();
+    bridge->set_cache_precision(precision);
 
     // Two chats with the same long instructions do not push each other out
     bridge->release_chat_sessions();
