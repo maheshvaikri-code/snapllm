@@ -389,9 +389,11 @@ npm run dev
 
 When adding/modifying endpoints, update:
 
-1. `README.md` API Reference section
-2. `CLAUDE.md` API Endpoints section
-3. Any relevant example files
+1. `docs/openapi.json`; `python3 tests/openapi_check.py` finds missing paths, and
+   `tests/access_http_test.py` finds fields and errors that differ
+2. `README.md` API Reference section
+3. `CLAUDE.md` API Endpoints section
+4. Any relevant example files
 
 ---
 

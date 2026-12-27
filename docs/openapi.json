@@ -1,0 +1,4447 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SnapLLM",
+    "version": "1.18.1",
+    "summary": "One address for local models, other servers and cloud providers",
+    "description": "Most apps need only the endpoints under Chat, which work like those of OpenAI and Anthropic.\n\nSend an API key as `Authorization: Bearer <key>` or `X-API-Key: <key>`. `x-roles` lists the roles that may use an endpoint; endpoints without it need no key. Programs on the same computer need no key unless one is set.\n\nEvery reply has an `X-Request-Id`, which also stands next to errors in the server log.",
+    "license": {"name": "MIT", "identifier": "MIT"}
+  },
+  "servers": [
+    {"url": "/", "description": "The server that this file comes from"},
+    {"url": "http://localhost:6930", "description": "The default address"}
+  ],
+  "security": [{"bearer": []}, {"apiKey": []}, {"session": []}],
+  "tags": [
+    {"name": "Chat", "description": "Use models"},
+    {"name": "Images", "description": "Create and describe images"},
+    {"name": "Models", "description": "Load and unload models"},
+    {"name": "Contexts", "description": "Documents that a model has read"},
+    {"name": "Routes", "description": "Names that stand for several models"},
+    {"name": "Servers", "description": "Other servers and cloud providers"},
+    {"name": "Access", "description": "API keys and sign-in"},
+    {"name": "Monitoring", "description": "Usage, load and changes"},
+    {"name": "Settings", "description": "Settings, backup and restart"},
+    {"name": "Status", "description": "Whether the server runs"}
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Status"],
+        "operationId": "health",
+        "summary": "Whether the server runs",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "tags": ["Status"],
+        "operationId": "healthAlias",
+        "summary": "Same as `/health`",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api": {
+      "get": {
+        "tags": ["Status"],
+        "operationId": "apiInfo",
+        "summary": "Name and version",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["name", "version", "status", "description", "endpoints"],
+                  "properties": {
+                    "name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "status": {"type": "string"},
+                    "description": {"type": "string"},
+                    "endpoints": {"type": "object", "additionalProperties": {"type": "string"}}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "tags": ["Status"],
+        "operationId": "openApi",
+        "summary": "This description",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": ["Chat"],
+        "operationId": "listModelsOpenAi",
+        "summary": "Models and routes that the key may use, in the format of OpenAI",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OpenAIModels"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "createChatCompletion",
+        "summary": "Chat, in the format of OpenAI",
+        "description": "If the model is a route and its first model fails, the next one answers.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ChatRequest"},
+              "example": {
+                "model": "my-model",
+                "messages": [{"role": "user", "content": "What is the capital of Austria?"}]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/ChatCompletion"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/ChatCompletionChunk"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "createMessage",
+        "summary": "Chat, in the format of Anthropic",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/MessagesRequest"},
+              "example": {
+                "model": "my-model",
+                "max_tokens": 500,
+                "messages": [{"role": "user", "content": "What is the capital of Austria?"}]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Message"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/MessagesEvent"}
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid; the message says why",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "401": {
+            "description": "The API key is missing or wrong",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "403": {
+            "description": "The role or the limits of the API key do not allow this",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "422": {
+            "description": "No loaded model fits the request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "429": {
+            "description": "A limit is reached; `Retry-After` says how many seconds to wait",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "502": {
+            "description": "A connected server failed",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "529": {
+            "description": "All models are busy (the status that the Anthropic API uses)",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/generate": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "generate",
+        "summary": "Continue a text with a local model",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/GenerateRequest"},
+              "example": {"prompt": "Once upon a time", "max_tokens": 100}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Generated"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/generate/batch": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "generateBatch",
+        "summary": "Answer several prompts at once",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/BatchRequest"},
+              "example": {"prompts": ["Hello", "Good evening"], "max_tokens": 50}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BatchResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/vision/generate": {
+      "post": {
+        "tags": ["Images"],
+        "operationId": "describeImage",
+        "summary": "Ask a vision model about images",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VisionRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VisionAnswer"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/diffusion/generate": {
+      "post": {
+        "tags": ["Images"],
+        "operationId": "createImage",
+        "summary": "Create an image",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ImageRequest"},
+              "example": {"prompt": "A lighthouse at dawn", "width": 512, "height": 512}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GeneratedImage"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/images/{filename}": {
+      "get": {
+        "tags": ["Images"],
+        "operationId": "getImage",
+        "summary": "A created image",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "filename", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "The image", "content": {"image/png": {}}},
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "413": {"$ref": "#/components/responses/413"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/diffusion/video": {
+      "post": {
+        "tags": ["Images"],
+        "operationId": "createVideo",
+        "summary": "Not available yet",
+        "description": "Always answers 501.",
+        "x-roles": ["admin"],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/videos/{video_id}/{filename}": {
+      "get": {
+        "tags": ["Images"],
+        "operationId": "getVideoFrame",
+        "summary": "One frame of a created video",
+        "x-roles": ["admin"],
+        "parameters": [
+          {"name": "video_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "filename", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The image", "content": {"image/png": {}}},
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "413": {"$ref": "#/components/responses/413"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "listModels",
+        "summary": "Loaded models",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {"type": "string"},
+            "description": "`llm`, `diffusion` or `vision`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Models"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/load": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "loadModel",
+        "summary": "Load a model file",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/LoadModel"},
+              "example": {"model_id": "my-model", "file_path": "/models/my-model.gguf"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Loaded",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LoadedModel"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/switch": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "switchModel",
+        "summary": "Choose the active model",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ModelName"},
+              "example": {"model_id": "my-model"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "message", "model", "switch_time_ms"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "message": {"type": "string"},
+                    "model": {"type": "string"},
+                    "switch_time_ms": {"type": "number"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/unload": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "unloadModel",
+        "summary": "Take a model out of memory",
+        "description": "The file is kept.",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ModelName"},
+              "example": {"model_id": "my-model"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UnloadedModel"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/{model_id}": {
+      "delete": {
+        "tags": ["Models"],
+        "operationId": "unloadModelByName",
+        "summary": "Take a model out of memory",
+        "description": "The file is kept.",
+        "x-roles": ["operator", "admin"],
+        "parameters": [{"name": "model_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UnloadedModel"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/scan": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "scanModels",
+        "summary": "Model files in a folder",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {"type": "string", "description": "The folder for models if left out"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelScan"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "413": {"$ref": "#/components/responses/413"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/cache/stats": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "cacheStats",
+        "summary": "Counters of the model cache",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CacheStats"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/models/cache/clear": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "clearCache",
+        "summary": "Not available yet",
+        "description": "Always answers 501.",
+        "x-roles": ["admin"],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts": {
+      "get": {
+        "tags": ["Contexts"],
+        "operationId": "listContexts",
+        "summary": "Ingested documents",
+        "x-roles": ["admin"],
+        "parameters": [
+          {"name": "tier", "in": "query", "schema": {"$ref": "#/components/schemas/Tier"}},
+          {
+            "name": "model_id",
+            "in": "query",
+            "schema": {"type": "string"},
+            "description": "Ignored if `tier` is set"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Contexts"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/ingest": {
+      "post": {
+        "tags": ["Contexts"],
+        "operationId": "ingestContext",
+        "summary": "Let a model read a document once, to ask about it many times",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/IngestRequest"},
+              "example": {"name": "Manual", "content": "The full text of the document"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The same text was read before",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IngestedContext"}}}
+          },
+          "201": {
+            "description": "Read and stored",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IngestedContext"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/stats": {
+      "get": {
+        "tags": ["Contexts"],
+        "operationId": "contextStats",
+        "summary": "How much memory contexts and chats use",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ContextStats"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}": {
+      "get": {
+        "tags": ["Contexts"],
+        "operationId": "getContext",
+        "summary": "Details of a context",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "context_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Context"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Contexts"],
+        "operationId": "deleteContext",
+        "summary": "Delete a context",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "context_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "message", "remaining_contexts"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "message": {"type": "string"},
+                    "remaining_contexts": {"type": "integer"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/query": {
+      "post": {
+        "tags": ["Contexts"],
+        "operationId": "queryContext",
+        "summary": "Ask about a document",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "context_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ContextQuery"},
+              "example": {"query": "What is it about?"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/ContextAnswer"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/ContextEvent"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/promote": {
+      "post": {
+        "tags": ["Contexts"],
+        "operationId": "promoteContext",
+        "summary": "Load a context into memory",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "context_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {"tier": {"type": "string", "enum": ["hot", "warm"], "default": "hot"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MovedContext"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/demote": {
+      "post": {
+        "tags": ["Contexts"],
+        "operationId": "demoteContext",
+        "summary": "Take a context out of memory",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "context_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {"tier": {"type": "string", "enum": ["warm", "cold"], "default": "cold"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MovedContext"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/routes": {
+      "get": {
+        "tags": ["Routes"],
+        "operationId": "listRoutes",
+        "summary": "Names that stand for a list of models",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Routes"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Routes"],
+        "operationId": "saveRoute",
+        "summary": "Create or change a route",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RouteSettings"},
+              "example": {"name": "fast", "models": ["my-model", "gpu-box/llama"], "mode": "overflow"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "name"],
+                  "properties": {"status": {"const": "success"}, "name": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/routes/{name}": {
+      "delete": {
+        "tags": ["Routes"],
+        "operationId": "deleteRoute",
+        "summary": "Delete a route",
+        "description": "The name may contain slashes.",
+        "x-roles": ["operator", "admin"],
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "name"],
+                  "properties": {"status": {"const": "success"}, "name": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/servers": {
+      "get": {
+        "tags": ["Servers"],
+        "operationId": "listServers",
+        "summary": "Connected servers and cloud providers",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "servers", "https_supported"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "servers": {"type": "array", "items": {"$ref": "#/components/schemas/Server"}},
+                    "https_supported": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Servers"],
+        "operationId": "saveServer",
+        "summary": "Connect or change a server",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ServerSettings"},
+              "example": {"name": "gpu-box", "url": "http://192.168.1.20:8000/v1"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "server"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "server": {"$ref": "#/components/schemas/Server"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/servers/{name}/check": {
+      "post": {
+        "tags": ["Servers"],
+        "operationId": "checkServer",
+        "summary": "Ask a server for its models now",
+        "x-roles": ["operator", "admin"],
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "server"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "server": {"$ref": "#/components/schemas/Server"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/servers/{name}": {
+      "delete": {
+        "tags": ["Servers"],
+        "operationId": "deleteServer",
+        "summary": "Disconnect a server",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "name"],
+                  "properties": {"status": {"const": "success"}, "name": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/keys": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "listKeys",
+        "summary": "API keys, without their secrets",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "keys", "key_required", "server_date"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "keys": {"type": "array", "items": {"$ref": "#/components/schemas/ApiKey"}},
+                    "key_required": {
+                      "type": "boolean",
+                      "description": "False: programs on this computer need no key"
+                    },
+                    "server_date": {"type": "string", "format": "date"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "createKey",
+        "summary": "Create an API key",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"allOf": [{"$ref": "#/components/schemas/KeySettings"}, {"required": ["name"]}]},
+              "example": {"name": "Ana", "tokens_per_day": 100000}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key", "key"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "api_key": {"type": "string", "description": "The secret. It is shown only this once."},
+                    "key": {"$ref": "#/components/schemas/ApiKey"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/keys/{id}": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "updateKey",
+        "summary": "Change an API key",
+        "description": "Fields that are left out stay as they are.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/KeySettings"},
+              "example": {"enabled": false}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "key"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "key": {"$ref": "#/components/schemas/ApiKey"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Access"],
+        "operationId": "deleteKey",
+        "summary": "Delete an API key",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id"],
+                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "me",
+        "summary": "Who the API key or session belongs to",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id", "name", "signed_in", "role"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "signed_in": {"type": "boolean"},
+                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/key": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "replaceAdminKey",
+        "summary": "Replace the admin key",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "api_key": {
+                    "type": "string",
+                    "description": "Left out: a random one",
+                    "minLength": 32,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key"],
+                  "properties": {"status": {"const": "success"}, "api_key": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/bootstrap": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "bootstrapKey",
+        "summary": "The generated key, for the web UI in Docker Compose",
+        "description": "Refused unless the Compose file allows it and the request comes from this computer.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key"],
+                  "properties": {"status": {"const": "success"}, "api_key": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/methods": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "signInMethods",
+        "summary": "Whether people can sign in with a company account",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "single_sign_on"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "single_sign_on": {
+                      "oneOf": [
+                        {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+                        {"type": "null"}
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "signIn",
+        "summary": "Start signing in",
+        "security": [],
+        "parameters": [
+          {
+            "name": "moved",
+            "in": "query",
+            "schema": {"type": "string"},
+            "description": "Set by the server itself"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the login provider",
+            "headers": {"Location": {"schema": {"type": "string"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/callback": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "signInCallback",
+        "summary": "The login provider sends the browser back here",
+        "security": [],
+        "parameters": [
+          {"name": "code", "in": "query", "schema": {"type": "string"}},
+          {"name": "state", "in": "query", "schema": {"type": "string"}},
+          {"name": "iss", "in": "query", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "302": {"description": "To the web UI", "headers": {"Location": {"schema": {"type": "string"}}}},
+          "400": {"$ref": "#/components/responses/400"},
+          "403": {"$ref": "#/components/responses/403"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "signOut",
+        "summary": "Sign out",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {"status": {"const": "success"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/sign-on": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getSignOn",
+        "summary": "Settings of single sign-on",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SignOn"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveSignOn",
+        "summary": "Change single sign-on",
+        "description": "Signs everybody out.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SignOnSettings"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "problem": {
+                      "type": ["string", "null"],
+                      "description": "Why the login provider cannot be used right now"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/people": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "listPeople",
+        "summary": "People who have signed in",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "people"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "people": {"type": "array", "items": {"$ref": "#/components/schemas/Person"}}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/people/{id}": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "blockPerson",
+        "summary": "Block or unblock a person",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["blocked"],
+                "properties": {"blocked": {"type": "boolean"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "person"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "person": {"$ref": "#/components/schemas/Person"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/usage": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "usage",
+        "summary": "Requests, tokens and cost per day, key and model",
+        "description": "Keys with the role `user` see only their own usage.",
+        "x-roles": ["user", "viewer", "operator", "admin"],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 400, "default": 30},
+            "description": "The last days, including today"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {"type": "string", "format": "date"},
+            "description": "Instead of `days`"
+          },
+          {"name": "to", "in": "query", "schema": {"type": "string", "format": "date"}},
+          {"name": "key_id", "in": "query", "schema": {"type": "string"}},
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {"type": "string", "enum": ["json", "csv"], "default": "json"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Usage"}},
+              "text/csv": {"schema": {"type": "string"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/server/metrics": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "serverMetrics",
+        "summary": "Load and speed since the start",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServerMetrics"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "prometheusMetrics",
+        "summary": "Counters for Prometheus",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {"description": "Done", "content": {"text/plain": {"schema": {"type": "string"}}}},
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "auditLog",
+        "summary": "Who changed what, and wrong API keys",
+        "x-roles": ["viewer", "operator", "admin"],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "entries"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "entries": {
+                      "type": "array",
+                      "description": "The newest first",
+                      "items": {"$ref": "#/components/schemas/AuditEntry"}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/config": {
+      "get": {
+        "tags": ["Settings"],
+        "operationId": "getSettings",
+        "summary": "Settings and state of the server",
+        "x-roles": ["operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Settings"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "updateSettings",
+        "summary": "Change settings",
+        "description": "Some settings wait for a restart; the reply names them.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SettingsUpdate"},
+              "example": {"parallel_chats": 4}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "updated_fields",
+                    "restart_required",
+                    "restart_required_fields",
+                    "config_path"
+                  ],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "updated_fields": {"type": "array", "items": {"type": "string"}},
+                    "restart_required": {"type": "boolean"},
+                    "restart_required_fields": {"type": "array", "items": {"type": "string"}},
+                    "config_path": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/config/recommendations": {
+      "get": {
+        "tags": ["Settings"],
+        "operationId": "recommendations",
+        "summary": "Settings that fit this computer",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "recommended_ram_budget_mb",
+                    "recommended_strategy",
+                    "total_ram_gb",
+                    "max_concurrent_models"
+                  ],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "recommended_ram_budget_mb": {"type": "integer"},
+                    "recommended_strategy": {"type": "string"},
+                    "total_ram_gb": {"type": "number"},
+                    "max_concurrent_models": {"type": "integer"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/server/restart": {
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "restart",
+        "summary": "Restart the server",
+        "x-roles": ["admin"],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "202": {
+            "description": "Restarting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "instance_id", "host", "port"],
+                  "properties": {
+                    "status": {"type": "string"},
+                    "instance_id": {
+                      "type": "string",
+                      "description": "Of the server that stops; wait until it changes"
+                    },
+                    "host": {"type": "string"},
+                    "port": {"type": "integer"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/backup": {
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "createBackup",
+        "summary": "Encrypted backup of settings, keys, routes, servers and usage",
+        "description": "Without the passphrase nobody can open the backup.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["passphrase"],
+                "properties": {
+                  "passphrase": {
+                    "type": "string",
+                    "description": "At least 12 characters",
+                    "maxLength": 1024,
+                    "minLength": 12
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BackupFile"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/backup/check": {
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "checkBackup",
+        "summary": "What is in a backup",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["backup", "passphrase"],
+                "properties": {
+                  "backup": {"type": "string", "description": "The backup file as text"},
+                  "passphrase": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BackupContents"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/backup/restore": {
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "restoreBackup",
+        "summary": "Restore a backup at the next start",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["backup", "passphrase"],
+                "properties": {
+                  "backup": {"type": "string", "description": "The backup file as text"},
+                  "passphrase": {"type": "string"},
+                  "parts": {
+                    "type": "array",
+                    "description": "All if left out",
+                    "items": {"$ref": "#/components/schemas/BackupPart"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "parts", "restart_required"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "parts": {"type": "array", "items": {"$ref": "#/components/schemas/BackupPart"}},
+                    "restart_required": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {"type": "http", "scheme": "bearer"},
+      "apiKey": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "snapllm_session",
+        "description": "After signing in with a company account; `__Host-snapllm_session` over https"
+      }
+    },
+    "responses": {
+      "400": {
+        "description": "The request is not valid; the message says why",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "401": {
+        "description": "The API key is missing or wrong",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "403": {
+        "description": "The role or the limits of the API key do not allow this",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "404": {
+        "description": "Not found",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "409": {
+        "description": "Not possible in the current state; the message says why",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "413": {
+        "description": "Too large",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "422": {
+        "description": "No loaded model fits the request",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "429": {
+        "description": "A limit is reached; `Retry-After` says how many seconds to wait",
+        "headers": {"Retry-After": {"schema": {"type": "integer"}}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "500": {
+        "description": "The server failed; its log has the details under the `X-Request-Id`",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "501": {
+        "description": "Not supported by this server",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "502": {
+        "description": "A connected server failed",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "503": {
+        "description": "All models are busy, or a connected server cannot be reached",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["message", "type", "code"],
+            "properties": {
+              "message": {"type": "string", "description": "What went wrong, in plain words"},
+              "type": {
+                "type": "string",
+                "description": "For programs, for example `invalid_request_error`, `authentication_error`, `permission_error`, `rate_limit_error` or `not_found`"
+              },
+              "code": {"type": "integer", "description": "The HTTP status"}
+            }
+          }
+        }
+      },
+      "MessagesError": {
+        "type": "object",
+        "description": "Error in the format of the Anthropic API",
+        "required": ["error"],
+        "properties": {
+          "type": {"const": "error"},
+          "error": {
+            "type": "object",
+            "required": ["type", "message"],
+            "properties": {
+              "type": {"type": "string"},
+              "message": {"type": "string"},
+              "code": {"type": "integer", "description": "Only for errors that all endpoints share"}
+            }
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status", "version", "timestamp"],
+        "properties": {
+          "status": {"const": "ok"},
+          "version": {"type": "string"},
+          "timestamp": {"type": "string", "format": "date-time"}
+        }
+      },
+      "TextContent": {
+        "oneOf": [
+          {"type": "string"},
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type", "text"],
+              "properties": {"type": {"const": "text"}, "text": {"type": "string"}}
+            }
+          }
+        ],
+        "description": "Text, or a list of text parts"
+      },
+      "ToolCall": {
+        "type": "object",
+        "required": ["id", "type", "function"],
+        "properties": {
+          "id": {"type": "string"},
+          "type": {"const": "function"},
+          "function": {
+            "type": "object",
+            "required": ["name", "arguments"],
+            "properties": {
+              "name": {"type": "string"},
+              "arguments": {"type": "string", "description": "JSON text"}
+            }
+          }
+        }
+      },
+      "ChatMessage": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "`system`, `developer`, `user`, `assistant` or `tool`",
+            "default": "user"
+          },
+          "content": {
+            "oneOf": [{"$ref": "#/components/schemas/TextContent"}, {"type": "null"}],
+            "description": "May only be left out if there are `tool_calls`"
+          },
+          "tool_calls": {
+            "type": "array",
+            "description": "Calls that the assistant made",
+            "items": {
+              "type": "object",
+              "required": ["function"],
+              "properties": {
+                "id": {"type": "string"},
+                "type": {"const": "function"},
+                "function": {
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "arguments": {
+                      "type": ["string", "object"],
+                      "description": "A JSON object, or the text of one"
+                    }
+                  }
+                }
+              }
+            },
+            "maxItems": 64
+          },
+          "tool_call_id": {
+            "type": "string",
+            "description": "With the role `tool`: the call that this is the result of"
+          }
+        }
+      },
+      "ChatRequest": {
+        "type": "object",
+        "required": ["messages"],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/ChatMessage"},
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "model": {
+            "type": "string",
+            "description": "Name of a model or route. Without it, the active model answers."
+          },
+          "stream": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "Send the answer piece by piece as server-sent events"
+          },
+          "max_tokens": {
+            "type": ["integer", "null"],
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 2000
+          },
+          "max_completion_tokens": {
+            "type": ["integer", "null"],
+            "description": "Newer name of `max_tokens`; it counts if both are sent",
+            "minimum": 1,
+            "maximum": 32768
+          },
+          "stop": {
+            "type": ["string", "array", "null"],
+            "items": {"type": "string"},
+            "maxItems": 64,
+            "description": "The answer ends before the first of these texts"
+          },
+          "temperature": {
+            "type": "number",
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0.8
+          },
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 40},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10, "default": 1.1},
+          "tools": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["function"],
+              "properties": {
+                "type": {"const": "function"},
+                "function": {
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "description": {"type": ["string", "null"]},
+                    "parameters": {"type": ["object", "null"], "description": "JSON schema of the arguments"}
+                  }
+                }
+              }
+            },
+            "maxItems": 64,
+            "description": "Functions that the model may ask for"
+          },
+          "tool_choice": {
+            "oneOf": [
+              {"enum": ["auto", "none", "required", null]},
+              {
+                "type": "object",
+                "required": ["function"],
+                "properties": {
+                  "type": {"const": "function"},
+                  "function": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {"name": {"type": "string"}}
+                  }
+                }
+              }
+            ],
+            "default": "auto"
+          },
+          "parallel_tool_calls": {"type": ["boolean", "null"], "default": true},
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Settings for the chat template of the model",
+            "properties": {
+              "enable_thinking": {
+                "type": "boolean",
+                "description": "Set to false so that reasoning models answer directly",
+                "default": true
+              }
+            }
+          },
+          "use_context_cache": {
+            "type": "boolean",
+            "description": "Continue from the conversation that is still in memory",
+            "default": true
+          },
+          "context_compaction": {
+            "type": "boolean",
+            "description": "Shorten a conversation that gets too long; the setting of the server counts if left out"
+          },
+          "routing": {
+            "type": "object",
+            "description": "Choose a model by task",
+            "properties": {
+              "task": {"type": "string", "description": "Prefer a loaded model whose name matches"},
+              "modality": {"type": "string", "default": "text"}
+            }
+          }
+        }
+      },
+      "ChatUsage": {
+        "type": "object",
+        "required": [
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens",
+          "tokens_per_second",
+          "prefill_ms",
+          "latency_ms",
+          "context_tokens"
+        ],
+        "properties": {
+          "prompt_tokens": {"type": "integer"},
+          "completion_tokens": {"type": "integer"},
+          "total_tokens": {"type": "integer"},
+          "tokens_per_second": {"type": "number"},
+          "prefill_ms": {"type": "number", "description": "Time for reading the prompt"},
+          "latency_ms": {"type": "number"},
+          "context_tokens": {"type": "integer", "description": "Prompt tokens that were still in memory"}
+        }
+      },
+      "ChatCompletion": {
+        "type": "object",
+        "required": ["id", "object", "created", "model", "choices", "usage", "cache_hit", "speedup", "x_mcb"],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "chat.completion"},
+          "created": {"type": "integer", "description": "Unix time"},
+          "model": {"type": "string", "description": "The model that answered"},
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "message", "finish_reason"],
+              "properties": {
+                "index": {"type": "integer"},
+                "message": {
+                  "type": "object",
+                  "required": ["role", "content"],
+                  "properties": {
+                    "role": {"const": "assistant"},
+                    "content": {
+                      "type": ["string", "null"],
+                      "description": "Null if there are only tool calls"
+                    },
+                    "reasoning_content": {
+                      "type": "string",
+                      "description": "What a reasoning model thought before it answered"
+                    },
+                    "tool_calls": {"type": "array", "items": {"$ref": "#/components/schemas/ToolCall"}}
+                  }
+                },
+                "finish_reason": {"type": "string", "enum": ["stop", "length", "tool_calls"]}
+              }
+            }
+          },
+          "usage": {"$ref": "#/components/schemas/ChatUsage"},
+          "cache_hit": {"type": "boolean"},
+          "speedup": {"type": "string"},
+          "x_mcb": {
+            "type": "object",
+            "description": "Kept for older clients",
+            "required": ["cache_hit", "context_id"],
+            "properties": {"cache_hit": {"type": "boolean"}, "context_id": {"type": "string"}}
+          }
+        }
+      },
+      "ChatCompletionChunk": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id", "object", "created", "model", "choices", "x_mcb_cache_hit"],
+            "properties": {
+              "id": {"type": "string"},
+              "object": {"const": "chat.completion.chunk"},
+              "created": {"type": "integer", "description": "Unix time"},
+              "model": {"type": "string"},
+              "choices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["index", "delta", "finish_reason"],
+                  "properties": {
+                    "index": {"type": "integer"},
+                    "delta": {
+                      "type": "object",
+                      "properties": {
+                        "role": {"const": "assistant"},
+                        "content": {"type": "string"},
+                        "reasoning_content": {"type": "string"},
+                        "tool_calls": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["index", "id", "type", "function"],
+                            "properties": {
+                              "index": {"type": "integer"},
+                              "id": {"type": "string"},
+                              "type": {"const": "function"},
+                              "function": {
+                                "type": "object",
+                                "required": ["name", "arguments"],
+                                "properties": {
+                                  "name": {"type": "string"},
+                                  "arguments": {"type": "string", "description": "JSON text"}
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "finish_reason": {"enum": ["stop", "length", "tool_calls", null]}
+                  }
+                }
+              },
+              "x_mcb_cache_hit": {"type": "boolean"},
+              "usage": {"$ref": "#/components/schemas/ChatUsage"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["error"],
+            "properties": {
+              "error": {
+                "type": "object",
+                "required": ["message", "type"],
+                "properties": {"message": {"type": "string"}, "type": {"type": "string"}}
+              }
+            }
+          }
+        ],
+        "description": "One event of a streamed answer. The last chunk has `usage`; after it, `data: [DONE]` follows. An error that happens after the start is sent as an event."
+      },
+      "MessagesRequest": {
+        "type": "object",
+        "required": ["messages"],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["content"],
+              "properties": {
+                "role": {"type": "string", "enum": ["user", "assistant"], "default": "user"},
+                "content": {
+                  "oneOf": [
+                    {"type": "string"},
+                    {"type": "array", "items": {"$ref": "#/components/schemas/ContentBlockInput"}}
+                  ]
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "model": {"type": "string", "description": "Name of a model or route"},
+          "max_tokens": {
+            "type": "integer",
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 4096
+          },
+          "system": {"$ref": "#/components/schemas/TextContent"},
+          "stream": {"type": "boolean", "default": false},
+          "stop_sequences": {
+            "type": ["string", "array", "null"],
+            "items": {"type": "string"},
+            "maxItems": 64
+          },
+          "temperature": {
+            "type": "number",
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 1.0
+          },
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.999},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 0},
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "description": {"type": "string"},
+                "input_schema": {"type": "object", "description": "JSON schema of the input"}
+              }
+            },
+            "maxItems": 64
+          },
+          "thinking": {
+            "type": "object",
+            "properties": {
+              "type": {"type": "string", "description": "`enabled` asks the model to think first"},
+              "budget_tokens": {"type": "integer", "minimum": 100, "maximum": 32000, "default": 1024}
+            }
+          }
+        }
+      },
+      "ContentBlockInput": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "`text`, `tool_use` or `tool_result`. Images are refused; use `/api/v1/vision/generate`."
+          },
+          "text": {"type": "string"},
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "input": {"type": "object"},
+          "tool_use_id": {"type": "string"},
+          "content": {"$ref": "#/components/schemas/TextContent"},
+          "is_error": {"type": "boolean"}
+        }
+      },
+      "ContentBlock": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "text"],
+            "properties": {"type": {"const": "text"}, "text": {"type": "string"}}
+          },
+          {
+            "type": "object",
+            "required": ["type", "thinking", "signature"],
+            "properties": {
+              "type": {"const": "thinking"},
+              "thinking": {"type": "string"},
+              "signature": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "id", "name", "input"],
+            "properties": {
+              "type": {"const": "tool_use"},
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "input": {"type": "object", "additionalProperties": true}
+            }
+          }
+        ]
+      },
+      "Message": {
+        "type": "object",
+        "required": ["id", "type", "role", "content", "model", "stop_reason", "stop_sequence", "usage"],
+        "properties": {
+          "id": {"type": "string"},
+          "type": {"const": "message"},
+          "role": {"const": "assistant"},
+          "content": {"type": "array", "items": {"$ref": "#/components/schemas/ContentBlock"}},
+          "model": {"type": "string"},
+          "stop_reason": {"enum": ["end_turn", "max_tokens", "stop_sequence", "tool_use", null]},
+          "stop_sequence": {"type": ["string", "null"]},
+          "usage": {
+            "type": "object",
+            "required": ["input_tokens", "output_tokens"],
+            "properties": {"input_tokens": {"type": "integer"}, "output_tokens": {"type": "integer"}}
+          }
+        }
+      },
+      "MessagesEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "message"],
+            "properties": {
+              "type": {"const": "message_start"},
+              "message": {"$ref": "#/components/schemas/Message"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "index", "content_block"],
+            "properties": {
+              "type": {"const": "content_block_start"},
+              "index": {"type": "integer"},
+              "content_block": {"$ref": "#/components/schemas/ContentBlock"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "index", "delta"],
+            "properties": {
+              "type": {"const": "content_block_delta"},
+              "index": {"type": "integer"},
+              "delta": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["type", "text"],
+                    "properties": {"type": {"const": "text_delta"}, "text": {"type": "string"}}
+                  },
+                  {
+                    "type": "object",
+                    "required": ["type", "thinking"],
+                    "properties": {"type": {"const": "thinking_delta"}, "thinking": {"type": "string"}}
+                  },
+                  {
+                    "type": "object",
+                    "required": ["type", "partial_json"],
+                    "properties": {"type": {"const": "input_json_delta"}, "partial_json": {"type": "string"}}
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "index"],
+            "properties": {"type": {"const": "content_block_stop"}, "index": {"type": "integer"}}
+          },
+          {
+            "type": "object",
+            "required": ["type", "delta", "usage"],
+            "properties": {
+              "type": {"const": "message_delta"},
+              "delta": {
+                "type": "object",
+                "required": ["stop_reason", "stop_sequence"],
+                "properties": {
+                  "stop_reason": {"type": "string"},
+                  "stop_sequence": {"type": ["string", "null"]}
+                }
+              },
+              "usage": {
+                "type": "object",
+                "required": ["output_tokens"],
+                "properties": {"input_tokens": {"type": "integer"}, "output_tokens": {"type": "integer"}}
+              }
+            }
+          },
+          {"type": "object", "required": ["type"], "properties": {"type": {"const": "message_stop"}}},
+          {
+            "type": "object",
+            "required": ["type", "error"],
+            "properties": {
+              "type": {"const": "error"},
+              "error": {
+                "type": "object",
+                "required": ["type", "message"],
+                "properties": {"type": {"type": "string"}, "message": {"type": "string"}}
+              }
+            }
+          }
+        ],
+        "description": "One event of a streamed answer; the name of the event is its `type`"
+      },
+      "OpenAIModels": {
+        "type": "object",
+        "required": ["object", "data"],
+        "properties": {
+          "object": {"const": "list"},
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "object", "created", "owned_by"],
+              "properties": {
+                "id": {"type": "string"},
+                "object": {"const": "model"},
+                "created": {"type": "integer", "description": "Unix time"},
+                "owned_by": {"type": "string", "enum": ["snapllm", "snapllm-route"]}
+              }
+            }
+          }
+        }
+      },
+      "Models": {
+        "type": "object",
+        "required": ["status", "models", "count", "current_model"],
+        "properties": {
+          "status": {"const": "success"},
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "type", "active", "status", "engine", "device"],
+              "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "type": {"type": "string", "enum": ["llm", "diffusion", "vision"]},
+                "active": {"type": "boolean", "description": "Answers if a request names no model"},
+                "throughput_toks": {"type": "number", "description": "Tokens per second of the last answer"},
+                "status": {"const": "loaded"},
+                "engine": {"type": "string"},
+                "device": {"type": "string", "enum": ["cpu", "gpu", "remote"]},
+                "server": {"type": "string", "description": "The connected server that has the model"}
+              }
+            }
+          },
+          "count": {"type": "integer"},
+          "current_model": {"type": ["string", "null"]}
+        }
+      },
+      "LoadModel": {
+        "type": "object",
+        "properties": {
+          "model_id": {"type": "string", "description": "Name for the model"},
+          "name": {"type": "string", "description": "Same as `model_id`"},
+          "file_path": {
+            "type": "string",
+            "description": "Model file; it must be in the folder for models or in the workspace"
+          },
+          "path": {"type": "string", "description": "Same as `file_path`"},
+          "model_type": {
+            "type": "string",
+            "enum": ["auto", "llm", "text", "diffusion", "sd", "vision", "vl", "video"],
+            "default": "auto"
+          },
+          "strategy": {"type": "string", "enum": ["auto", "cpu", "gpu"], "default": "auto"},
+          "n_gpu_layers": {"type": "integer", "minimum": -1, "maximum": 999},
+          "mmproj_path": {"type": "string", "description": "Projector file of a vision model"},
+          "vision_projector": {"type": "string", "description": "Same as `mmproj_path`"},
+          "use_gpu": {"type": "boolean", "description": "For vision models"},
+          "vae_path": {"type": "string", "description": "For image models with several files"},
+          "t5xxl_path": {"type": "string"},
+          "clip_l_path": {"type": "string"},
+          "clip_g_path": {"type": "string"},
+          "clip_vision_path": {"type": "string"},
+          "high_noise_model_path": {"type": "string"},
+          "offload_to_cpu": {"type": "boolean", "default": true},
+          "cache_only": {"type": "boolean", "description": "Not supported; must be false", "default": false}
+        },
+        "anyOf": [
+          {"required": ["model_id", "file_path"]},
+          {"required": ["name", "path"]},
+          {"required": ["model_id", "path"]},
+          {"required": ["name", "file_path"]}
+        ]
+      },
+      "LoadedModel": {
+        "type": "object",
+        "required": [
+          "status",
+          "message",
+          "model",
+          "model_type",
+          "load_time_ms",
+          "cache_only",
+          "strategy",
+          "n_gpu_layers",
+          "active"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "message": {"type": "string"},
+          "model": {"type": "string"},
+          "model_type": {"type": "string"},
+          "load_time_ms": {"type": "number"},
+          "cache_only": {"type": "boolean"},
+          "strategy": {"type": "string", "enum": ["auto", "cpu", "gpu"]},
+          "n_gpu_layers": {"type": "integer"},
+          "active": {"type": "boolean"}
+        }
+      },
+      "ModelName": {
+        "type": "object",
+        "properties": {
+          "model_id": {"type": "string"},
+          "name": {"type": "string", "description": "Same as `model_id`"}
+        },
+        "anyOf": [{"required": ["model_id"]}, {"required": ["name"]}]
+      },
+      "UnloadedModel": {
+        "type": "object",
+        "required": ["status", "message", "model_type", "current_model"],
+        "properties": {
+          "status": {"const": "success"},
+          "message": {"type": "string"},
+          "model_type": {"type": "string"},
+          "current_model": {"type": "string", "description": "Empty if no model is left"}
+        }
+      },
+      "ModelScan": {
+        "type": "object",
+        "required": ["status", "path", "count", "models", "total_memory_bytes"],
+        "properties": {
+          "status": {"const": "success"},
+          "path": {"type": "string"},
+          "count": {"type": "integer"},
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "filename", "name", "size_bytes", "size_gb", "quantization"],
+              "properties": {
+                "path": {"type": "string"},
+                "filename": {"type": "string"},
+                "name": {"type": "string"},
+                "size_bytes": {"type": "integer"},
+                "size_gb": {"type": "number"},
+                "quantization": {"type": "string", "description": "Guessed from the file name"}
+              }
+            }
+          },
+          "total_memory_bytes": {"type": "integer", "description": "Memory of this computer"}
+        }
+      },
+      "CacheStats": {
+        "type": "object",
+        "required": ["status", "models", "total_memory_mb", "summary"],
+        "properties": {
+          "status": {"const": "success"},
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "model_id",
+                "is_current",
+                "cache_hits",
+                "cache_misses",
+                "cache_hit_rate",
+                "processing_hits",
+                "processing_misses",
+                "processing_hit_rate",
+                "generation_hits",
+                "generation_misses",
+                "generation_hit_rate",
+                "total_reads",
+                "total_writes",
+                "bytes_read",
+                "bytes_written",
+                "workspace_total_mb",
+                "workspace_used_mb",
+                "workspace_utilization",
+                "tensor_cache_used_mb",
+                "tensor_cache_budget_mb",
+                "tensor_cache_utilization",
+                "cached_tensor_count",
+                "fragmentation",
+                "estimated_speedup",
+                "memory_usage_mb"
+              ],
+              "properties": {
+                "model_id": {"type": "string"},
+                "is_current": {"type": "boolean"},
+                "cache_hits": {"type": "integer"},
+                "cache_misses": {"type": "integer"},
+                "cache_hit_rate": {"type": "number"},
+                "processing_hits": {"type": "integer"},
+                "processing_misses": {"type": "integer"},
+                "processing_hit_rate": {"type": "number"},
+                "generation_hits": {"type": "integer"},
+                "generation_misses": {"type": "integer"},
+                "generation_hit_rate": {"type": "number"},
+                "total_reads": {"type": "integer"},
+                "total_writes": {"type": "integer"},
+                "bytes_read": {"type": "integer"},
+                "bytes_written": {"type": "integer"},
+                "workspace_total_mb": {"type": "integer"},
+                "workspace_used_mb": {"type": "integer"},
+                "workspace_utilization": {"type": "number"},
+                "tensor_cache_used_mb": {"type": "integer"},
+                "tensor_cache_budget_mb": {"type": "integer"},
+                "tensor_cache_utilization": {"type": "number"},
+                "tensor_cache_hit_rate": {"type": "number"},
+                "cached_tensor_count": {"type": "integer"},
+                "fragmentation": {"type": "number"},
+                "estimated_speedup": {"type": "number"},
+                "memory_usage_mb": {"type": "integer"}
+              }
+            }
+          },
+          "total_memory_mb": {"type": "integer"},
+          "summary": {
+            "type": "object",
+            "required": [
+              "total_models",
+              "current_model",
+              "total_memory_mb",
+              "total_cache_hits",
+              "total_cache_misses",
+              "global_hit_rate",
+              "total_reads",
+              "total_writes",
+              "total_bytes_read_mb",
+              "total_bytes_written_mb",
+              "average_speedup"
+            ],
+            "properties": {
+              "total_models": {"type": "integer"},
+              "current_model": {"type": "string"},
+              "total_memory_mb": {"type": "integer"},
+              "total_cache_hits": {"type": "integer"},
+              "total_cache_misses": {"type": "integer"},
+              "global_hit_rate": {"type": "number"},
+              "total_reads": {"type": "integer"},
+              "total_writes": {"type": "integer"},
+              "total_bytes_read_mb": {"type": "integer"},
+              "total_bytes_written_mb": {"type": "integer"},
+              "average_speedup": {"type": "number", "description": "Estimated"}
+            }
+          }
+        }
+      },
+      "GenerateRequest": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": {"type": "string", "minLength": 1},
+          "model": {"type": "string", "description": "Name of a local model or route"},
+          "max_tokens": {
+            "type": "integer",
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 512
+          },
+          "temperature": {
+            "type": "number",
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0.8
+          },
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 40},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10, "default": 1.1}
+        }
+      },
+      "Generated": {
+        "type": "object",
+        "required": [
+          "status",
+          "prompt",
+          "generated_text",
+          "model",
+          "max_tokens",
+          "generation_time_s",
+          "tokens_per_second"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "prompt": {"type": "string"},
+          "generated_text": {"type": "string"},
+          "model": {"type": "string"},
+          "max_tokens": {"type": "integer"},
+          "generation_time_s": {"type": "number"},
+          "tokens_per_second": {"type": "number"}
+        }
+      },
+      "BatchRequest": {
+        "type": "object",
+        "properties": {
+          "prompts": {
+            "type": "array",
+            "description": "Simple form",
+            "items": {"type": "string", "minLength": 1},
+            "maxItems": 64
+          },
+          "items": {
+            "type": "array",
+            "description": "With settings per entry; each needs `prompt` or `messages`",
+            "items": {
+              "type": "object",
+              "properties": {
+                "prompt": {"type": "string"},
+                "messages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["content"],
+                    "properties": {
+                      "role": {"type": "string", "default": "user"},
+                      "content": {"type": "string"}
+                    }
+                  }
+                },
+                "system_prompt": {"type": "string"},
+                "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32768},
+                "temperature": {
+                  "type": "number",
+                  "description": "How freely the model chooses words",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+                "top_k": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10}
+              }
+            },
+            "maxItems": 64
+          },
+          "model": {"type": "string"},
+          "max_tokens": {
+            "type": "integer",
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 512
+          },
+          "temperature": {
+            "type": "number",
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0.8
+          },
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 40},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10, "default": 1.1}
+        },
+        "anyOf": [{"required": ["prompts"]}, {"required": ["items"]}]
+      },
+      "BatchResult": {
+        "type": "object",
+        "required": [
+          "status",
+          "results",
+          "model",
+          "total_prompts",
+          "successful",
+          "total_time_s",
+          "avg_time_per_prompt_s",
+          "parallel_sequences"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "generated_text", "tokens_generated", "latency_ms", "success"],
+              "properties": {
+                "index": {"type": "integer"},
+                "generated_text": {"type": "string"},
+                "tokens_generated": {"type": "integer"},
+                "latency_ms": {"type": "number"},
+                "success": {"type": "boolean"},
+                "error": {"type": "string"},
+                "prompt": {"type": "string"}
+              }
+            }
+          },
+          "model": {"type": "string"},
+          "total_prompts": {"type": "integer"},
+          "successful": {"type": "integer"},
+          "total_time_s": {"type": "number"},
+          "avg_time_per_prompt_s": {"type": "number"},
+          "parallel_sequences": {"type": "integer"}
+        }
+      },
+      "ImageRequest": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": {"type": "string", "minLength": 1},
+          "negative_prompt": {"type": "string", "description": "What the image should not show"},
+          "model": {"type": "string"},
+          "width": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 512},
+          "height": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 512},
+          "steps": {"type": "integer", "minimum": 1, "maximum": 150, "default": 20},
+          "cfg_scale": {
+            "type": "number",
+            "description": "How closely the image follows the prompt",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 7
+          },
+          "seed": {"type": "integer", "description": "-1 chooses one", "default": -1}
+        }
+      },
+      "GeneratedImage": {
+        "type": "object",
+        "required": [
+          "status",
+          "images",
+          "image_url",
+          "prompt",
+          "model",
+          "generation_time_s",
+          "seed",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "images": {"type": "array", "items": {"type": "string", "format": "uri"}},
+          "image_url": {"type": "string", "description": "Path of the image on this server"},
+          "prompt": {"type": "string"},
+          "model": {"type": "string"},
+          "generation_time_s": {"type": "number"},
+          "seed": {"type": "integer"},
+          "width": {"type": "integer"},
+          "height": {"type": "integer"}
+        }
+      },
+      "VisionRequest": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": {"type": "string", "minLength": 1},
+          "images": {
+            "type": "array",
+            "description": "PNG, JPG or WebP",
+            "items": {"type": "string", "contentEncoding": "base64"},
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "image": {"type": "string", "description": "A single image", "contentEncoding": "base64"},
+          "model": {"type": "string"},
+          "max_tokens": {
+            "type": "integer",
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 512
+          },
+          "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10}
+        },
+        "anyOf": [{"required": ["images"]}, {"required": ["image"]}]
+      },
+      "VisionAnswer": {
+        "type": "object",
+        "required": ["status", "response", "model", "generation_time_s", "tokens_per_second"],
+        "properties": {
+          "status": {"const": "success"},
+          "response": {"type": "string"},
+          "model": {"type": "string"},
+          "generation_time_s": {"type": "number"},
+          "tokens_per_second": {"type": "number"}
+        }
+      },
+      "IngestRequest": {
+        "type": "object",
+        "required": ["content"],
+        "properties": {
+          "content": {"type": "string", "description": "The document", "minLength": 1},
+          "model_id": {"type": "string", "description": "The active model if left out"},
+          "model": {"type": "string", "description": "Same as `model_id`"},
+          "name": {"type": "string", "maxLength": 255},
+          "source": {"type": "string"},
+          "priority": {"type": "string", "enum": ["low", "normal", "high"], "default": "normal"},
+          "dtype": {"type": "string", "enum": ["fp16", "fp32", "bf16", "int8"], "default": "fp16"},
+          "ttl_seconds": {
+            "type": "integer",
+            "description": "Delete it after this time; 0 keeps it",
+            "minimum": 0,
+            "maximum": 31536000,
+            "default": 0
+          },
+          "compress": {"type": "boolean", "default": false}
+        }
+      },
+      "IngestedContext": {
+        "type": "object",
+        "required": [
+          "status",
+          "context_id",
+          "model_id",
+          "token_count",
+          "storage_size_mb",
+          "name",
+          "tier",
+          "reused",
+          "saved",
+          "ingest_time_ms",
+          "message"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "context_id": {"type": "string"},
+          "model_id": {"type": "string"},
+          "token_count": {"type": "integer"},
+          "storage_size_mb": {"type": "number"},
+          "name": {"type": "string"},
+          "tier": {"$ref": "#/components/schemas/Tier"},
+          "reused": {"type": "boolean", "description": "The same text was ingested before"},
+          "saved": {"type": "boolean", "description": "Whether it is on disk"},
+          "ingest_time_ms": {"type": "number"},
+          "message": {"type": "string"}
+        }
+      },
+      "Tier": {
+        "type": "string",
+        "description": "`hot` and `warm` are in memory, `cold` is only on disk",
+        "enum": ["hot", "warm", "cold"]
+      },
+      "Contexts": {
+        "type": "object",
+        "required": ["status", "contexts", "count", "total_memory_mb"],
+        "properties": {
+          "status": {"const": "success"},
+          "contexts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "context_id",
+                "model_id",
+                "name",
+                "token_count",
+                "memory_mb",
+                "storage_size_mb",
+                "tier",
+                "saved",
+                "access_count",
+                "status"
+              ],
+              "properties": {
+                "context_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "name": {"type": "string"},
+                "token_count": {"type": "integer"},
+                "memory_mb": {"type": "number"},
+                "storage_size_mb": {"type": "number"},
+                "tier": {"$ref": "#/components/schemas/Tier"},
+                "saved": {"type": "boolean"},
+                "access_count": {"type": "integer"},
+                "status": {"type": "string", "enum": ["ready", "on_disk", "loading"]}
+              }
+            }
+          },
+          "count": {"type": "integer"},
+          "total_memory_mb": {"type": "number"}
+        }
+      },
+      "Context": {
+        "type": "object",
+        "required": ["status", "context"],
+        "properties": {
+          "status": {"const": "success"},
+          "context": {
+            "type": "object",
+            "required": [
+              "context_id",
+              "model_id",
+              "name",
+              "source",
+              "token_count",
+              "storage_size_mb",
+              "tier",
+              "priority",
+              "ttl_seconds",
+              "is_compressed",
+              "saved",
+              "shape",
+              "access_count",
+              "is_loaded",
+              "state"
+            ],
+            "properties": {
+              "context_id": {"type": "string"},
+              "model_id": {"type": "string"},
+              "name": {"type": "string"},
+              "source": {"type": "string"},
+              "token_count": {"type": "integer"},
+              "storage_size_mb": {"type": "number"},
+              "tier": {"$ref": "#/components/schemas/Tier"},
+              "priority": {"type": "string"},
+              "ttl_seconds": {"type": "integer"},
+              "is_compressed": {"type": "boolean"},
+              "saved": {"type": "boolean"},
+              "shape": {
+                "type": "object",
+                "required": ["num_layers", "num_heads", "head_dim", "sequence_length"],
+                "properties": {
+                  "num_layers": {"type": "integer"},
+                  "num_heads": {"type": "integer"},
+                  "head_dim": {"type": "integer"},
+                  "sequence_length": {"type": "integer"}
+                }
+              },
+              "access_count": {"type": "integer"},
+              "is_loaded": {"type": "boolean"},
+              "state": {"type": "string", "enum": ["ready", "loading", "unloaded"]}
+            }
+          }
+        }
+      },
+      "ContextStats": {
+        "type": "object",
+        "required": ["status", "stats", "tiering_summary", "chat_sessions"],
+        "properties": {
+          "status": {"const": "success"},
+          "stats": {
+            "type": "object",
+            "required": [
+              "total_contexts",
+              "hot_contexts",
+              "warm_contexts",
+              "cold_contexts",
+              "total_memory_mb",
+              "hot_memory_mb",
+              "warm_memory_mb",
+              "cold_memory_mb",
+              "queries_total",
+              "cache_hits",
+              "cache_misses",
+              "hit_rate",
+              "avg_query_latency_ms"
+            ],
+            "properties": {
+              "total_contexts": {"type": "integer"},
+              "hot_contexts": {"type": "integer"},
+              "warm_contexts": {"type": "integer"},
+              "cold_contexts": {"type": "integer"},
+              "total_memory_mb": {"type": "number"},
+              "hot_memory_mb": {"type": "number"},
+              "warm_memory_mb": {"type": "number"},
+              "cold_memory_mb": {"type": "number"},
+              "queries_total": {"type": "integer"},
+              "cache_hits": {"type": "integer"},
+              "cache_misses": {"type": "integer"},
+              "hit_rate": {"type": "number"},
+              "avg_query_latency_ms": {"type": "number"}
+            }
+          },
+          "tiering_summary": {
+            "type": "object",
+            "required": ["hot_tier", "warm_tier", "cold_tier"],
+            "properties": {
+              "hot_tier": {
+                "type": "object",
+                "required": ["description", "contexts", "memory_mb"],
+                "properties": {
+                  "description": {"type": "string"},
+                  "contexts": {"type": "integer"},
+                  "memory_mb": {"type": "number"}
+                }
+              },
+              "warm_tier": {
+                "type": "object",
+                "required": ["description", "contexts", "memory_mb"],
+                "properties": {
+                  "description": {"type": "string"},
+                  "contexts": {"type": "integer"},
+                  "memory_mb": {"type": "number"}
+                }
+              },
+              "cold_tier": {
+                "type": "object",
+                "required": ["description", "contexts", "memory_mb"],
+                "properties": {
+                  "description": {"type": "string"},
+                  "contexts": {"type": "integer"},
+                  "memory_mb": {"type": "number"}
+                }
+              }
+            }
+          },
+          "chat_sessions": {
+            "type": "array",
+            "description": "Conversations that are still in memory",
+            "items": {
+              "type": "object",
+              "required": ["model_id", "token_count", "context_size", "in_use"],
+              "properties": {
+                "model_id": {"type": "string"},
+                "token_count": {"type": "integer"},
+                "context_size": {"type": "integer"},
+                "in_use": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      },
+      "ContextQuery": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "minLength": 1},
+          "prompt": {"type": "string", "description": "Same as `query`"},
+          "max_tokens": {
+            "type": "integer",
+            "description": "The answer ends after this many tokens",
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 1024
+          },
+          "temperature": {
+            "type": "number",
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0.7
+          },
+          "top_p": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95},
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 40},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10, "default": 1.1},
+          "stream": {"type": "boolean", "default": false},
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Settings for the chat template of the model",
+            "properties": {
+              "enable_thinking": {
+                "type": "boolean",
+                "description": "Set to false so that reasoning models answer directly",
+                "default": true
+              }
+            }
+          }
+        },
+        "anyOf": [{"required": ["query"]}, {"required": ["prompt"]}]
+      },
+      "ContextAnswer": {
+        "type": "object",
+        "required": [
+          "status",
+          "context_id",
+          "response",
+          "finish_reason",
+          "cut_off_by",
+          "cache_hit",
+          "usage",
+          "latency_ms",
+          "total_time_ms",
+          "speedup"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "context_id": {"type": "string"},
+          "response": {"type": "string"},
+          "finish_reason": {"type": "string", "enum": ["stop", "length"]},
+          "cut_off_by": {"type": ["string", "null"], "description": "What ended the answer early"},
+          "cache_hit": {"type": "boolean"},
+          "usage": {
+            "type": "object",
+            "required": ["context_tokens", "query_tokens", "generated_tokens", "total_tokens"],
+            "properties": {
+              "context_tokens": {"type": "integer"},
+              "query_tokens": {"type": "integer"},
+              "generated_tokens": {"type": "integer"},
+              "total_tokens": {"type": "integer"}
+            }
+          },
+          "latency_ms": {"type": "number"},
+          "total_time_ms": {"type": "number"},
+          "speedup": {"type": "string"}
+        }
+      },
+      "ContextEvent": {
+        "oneOf": [
+          {"type": "object", "required": ["content"], "properties": {"content": {"type": "string"}}},
+          {"$ref": "#/components/schemas/ContextAnswer"},
+          {"$ref": "#/components/schemas/Error"}
+        ],
+        "description": "One event of a streamed answer: pieces of text, then the full result, then `data: [DONE]`"
+      },
+      "MovedContext": {
+        "type": "object",
+        "required": ["status", "message", "context_id", "current_tier"],
+        "properties": {
+          "status": {"const": "success"},
+          "message": {"type": "string"},
+          "context_id": {"type": "string"},
+          "current_tier": {"$ref": "#/components/schemas/Tier"},
+          "memory_mb": {"type": "number"},
+          "is_loaded": {"type": "boolean"}
+        }
+      },
+      "KeyLimits": {
+        "type": "object",
+        "required": [
+          "role",
+          "allowed_models",
+          "requests_per_minute",
+          "tokens_per_day",
+          "tokens_per_month",
+          "allow_cloud",
+          "cost_per_month"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
+            "enum": ["user", "viewer", "operator", "admin"]
+          },
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": "number",
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "UsageAmount": {
+        "type": "object",
+        "required": [
+          "requests",
+          "input_tokens",
+          "cached_tokens",
+          "output_tokens",
+          "total_tokens",
+          "latency_ms",
+          "cost"
+        ],
+        "properties": {
+          "requests": {"type": "integer"},
+          "input_tokens": {"type": "integer"},
+          "cached_tokens": {"type": "integer", "description": "Input tokens that were still in memory"},
+          "output_tokens": {"type": "integer"},
+          "total_tokens": {"type": "integer"},
+          "latency_ms": {"type": "number"},
+          "cost": {"type": "number", "description": "US dollars"}
+        }
+      },
+      "KeySettings": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 100},
+          "enabled": {"type": "boolean"},
+          "role": {
+            "type": "string",
+            "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
+            "enum": ["user", "viewer", "operator", "admin"]
+          },
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": ["number", "null"],
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "ApiKey": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "created_at",
+          "enabled",
+          "last_used_at",
+          "today",
+          "this_month",
+          "role",
+          "allowed_models",
+          "requests_per_minute",
+          "tokens_per_day",
+          "tokens_per_month",
+          "allow_cloud",
+          "cost_per_month"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "hint": {"type": "string", "description": "The last characters of the key"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "enabled": {"type": "boolean"},
+          "last_used_at": {"type": ["integer", "null"], "description": "Unix time"},
+          "today": {"$ref": "#/components/schemas/UsageAmount"},
+          "this_month": {"$ref": "#/components/schemas/UsageAmount"},
+          "role": {
+            "type": "string",
+            "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
+            "enum": ["user", "viewer", "operator", "admin"]
+          },
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": "number",
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "Usage": {
+        "type": "object",
+        "required": ["status", "from", "to", "server_date", "total", "rows"],
+        "properties": {
+          "status": {"const": "success"},
+          "from": {"type": "string", "format": "date"},
+          "to": {"type": "string", "format": "date"},
+          "server_date": {"type": "string", "format": "date"},
+          "total": {"$ref": "#/components/schemas/UsageAmount"},
+          "rows": {
+            "type": "array",
+            "description": "One row per day, key and model",
+            "items": {
+              "type": "object",
+              "required": [
+                "date",
+                "key_id",
+                "key_name",
+                "model",
+                "requests",
+                "input_tokens",
+                "cached_tokens",
+                "output_tokens",
+                "total_tokens",
+                "latency_ms",
+                "cost"
+              ],
+              "properties": {
+                "date": {"type": "string", "format": "date"},
+                "key_id": {"type": "string"},
+                "key_name": {"type": "string"},
+                "model": {"type": "string"},
+                "requests": {"type": "integer"},
+                "input_tokens": {"type": "integer"},
+                "cached_tokens": {"type": "integer"},
+                "output_tokens": {"type": "integer"},
+                "total_tokens": {"type": "integer"},
+                "latency_ms": {"type": "number"},
+                "cost": {"type": "number"}
+              }
+            }
+          },
+          "limits": {
+            "$ref": "#/components/schemas/KeyLimits",
+            "description": "Not for the admin key; the same goes for `today` and `this_month`"
+          },
+          "today": {"$ref": "#/components/schemas/UsageAmount"},
+          "this_month": {"$ref": "#/components/schemas/UsageAmount"}
+        }
+      },
+      "RouteSettings": {
+        "type": "object",
+        "required": ["name", "models"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name that apps use like a model. It may end in `*` to match every name that starts like it.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "models": {
+            "type": "array",
+            "description": "Models, the first choice first",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "mode": {
+            "type": "string",
+            "description": "`order`: the first model that works. `overflow`: skip servers that are full. `share`: spread chats over all.",
+            "enum": ["order", "overflow", "share"],
+            "default": "order"
+          },
+          "previous_name": {"type": "string", "description": "Set it to rename a route"}
+        }
+      },
+      "Routes": {
+        "type": "object",
+        "required": ["status", "routes"],
+        "properties": {
+          "status": {"const": "success"},
+          "routes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "models", "mode", "active_model"],
+              "properties": {
+                "name": {"type": "string"},
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "loaded"],
+                    "properties": {"name": {"type": "string"}, "loaded": {"type": "boolean"}}
+                  }
+                },
+                "mode": {"type": "string", "enum": ["order", "overflow", "share"]},
+                "active_model": {
+                  "type": ["string", "null"],
+                  "description": "The model that would answer now"
+                }
+              }
+            }
+          }
+        }
+      },
+      "CloudModel": {
+        "type": "object",
+        "required": ["name", "input_price", "cached_price", "output_price"],
+        "properties": {
+          "name": {"type": "string"},
+          "input_price": {
+            "type": "number",
+            "description": "US dollars per million tokens",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "cached_price": {
+            "type": "number",
+            "description": "The same as `input_price` if left out",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "output_price": {"type": "number", "minimum": 0, "maximum": 100000}
+        }
+      },
+      "ServerSettings": {
+        "type": "object",
+        "required": ["name", "url"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 64},
+          "url": {"type": "string", "description": "Address, for example `http://192.168.1.20:8000/v1`"},
+          "api_key": {
+            "type": ["string", "null"],
+            "description": "Left out: the stored key is kept as long as the address is the same"
+          },
+          "enabled": {"type": ["boolean", "null"], "default": true},
+          "parallel": {
+            "type": ["integer", "null"],
+            "description": "Chats that it can work on at the same time",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 8
+          },
+          "previous_name": {"type": ["string", "null"], "description": "Set it to rename a server"},
+          "cloud": {
+            "type": ["boolean", "null"],
+            "description": "A provider that costs money",
+            "default": false
+          },
+          "cloud_models": {
+            "type": "array",
+            "description": "Models of a provider that may be used",
+            "items": {
+              "type": "object",
+              "required": ["name", "input_price", "output_price"],
+              "properties": {
+                "name": {"type": "string"},
+                "input_price": {
+                  "type": ["number", "null"],
+                  "description": "US dollars per million tokens",
+                  "minimum": 0,
+                  "maximum": 100000
+                },
+                "cached_price": {
+                  "type": ["number", "null"],
+                  "description": "The same as `input_price` if left out",
+                  "minimum": 0,
+                  "maximum": 100000
+                },
+                "output_price": {"type": ["number", "null"], "minimum": 0, "maximum": 100000}
+              }
+            },
+            "maxItems": 200
+          },
+          "monthly_budget": {
+            "type": ["number", "null"],
+            "description": "US dollars per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "Server": {
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "enabled",
+          "parallel",
+          "active_chats",
+          "paused_seconds",
+          "pause_reason",
+          "has_api_key",
+          "state",
+          "error",
+          "models",
+          "latency_ms",
+          "checked_at",
+          "cloud"
+        ],
+        "properties": {
+          "name": {"type": "string"},
+          "url": {"type": "string"},
+          "enabled": {"type": "boolean"},
+          "parallel": {"type": "integer"},
+          "active_chats": {"type": "integer"},
+          "paused_seconds": {"type": "integer", "description": "Routes avoid it for this long"},
+          "pause_reason": {"type": ["string", "null"]},
+          "has_api_key": {"type": "boolean"},
+          "state": {"type": "string", "enum": ["online", "offline", "checking", "off"]},
+          "error": {"type": ["string", "null"]},
+          "models": {"type": "array", "description": "Names as `server/model`", "items": {"type": "string"}},
+          "latency_ms": {"type": "number"},
+          "checked_at": {"type": ["integer", "null"], "description": "Unix time"},
+          "cloud": {"type": "boolean"},
+          "cloud_models": {"type": "array", "items": {"$ref": "#/components/schemas/CloudModel"}},
+          "offered_models": {
+            "type": "array",
+            "description": "All models of the provider",
+            "items": {"$ref": "#/components/schemas/CloudModel"}
+          },
+          "monthly_budget": {"type": "number"},
+          "spent_this_month": {"type": "number", "description": "Calculated from the prices, in US dollars"}
+        }
+      },
+      "SettingsFields": {
+        "type": "object",
+        "required": [
+          "host",
+          "port",
+          "workspace_root",
+          "default_models_path",
+          "cors_enabled",
+          "timeout_seconds",
+          "max_concurrent_requests",
+          "max_active_inferences",
+          "parallel_chats",
+          "chat_memory",
+          "max_models",
+          "default_ram_budget_mb",
+          "default_strategy",
+          "enable_gpu",
+          "cache_precision",
+          "chat_context_size",
+          "context_compaction",
+          "cloud_providers",
+          "compaction_percent"
+        ],
+        "properties": {
+          "host": {"type": "string", "description": "Address that the server listens on"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "workspace_root": {"type": "string", "description": "Folder for caches, contexts and images"},
+          "default_models_path": {"type": "string", "description": "Folder with model files"},
+          "cors_enabled": {"type": "boolean"},
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "How long a request may take, including waiting",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "max_concurrent_requests": {"type": "integer", "minimum": 1, "maximum": 128},
+          "max_active_inferences": {
+            "type": "integer",
+            "description": "Requests that local models work on at the same time; at most `max_concurrent_requests`",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "parallel_chats": {
+            "type": "integer",
+            "description": "Chats that share one model at the same time",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "chat_memory": {
+            "type": "integer",
+            "description": "Conversations that stay in memory per model",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "max_models": {"type": "integer", "minimum": 1, "maximum": 64},
+          "default_ram_budget_mb": {"type": "integer", "minimum": 512, "maximum": 1048576},
+          "default_strategy": {
+            "type": "string",
+            "enum": ["balanced", "conservative", "aggressive", "performance"]
+          },
+          "enable_gpu": {"type": "boolean"},
+          "cache_precision": {
+            "type": "string",
+            "description": "Precision of the cache on disk; fp4 is the smallest",
+            "enum": ["fp16", "fp8", "fp4"]
+          },
+          "chat_context_size": {
+            "type": "integer",
+            "description": "Tokens that a conversation may have",
+            "minimum": 2048,
+            "maximum": 32768
+          },
+          "context_compaction": {
+            "type": "boolean",
+            "description": "Shorten long conversations instead of refusing them"
+          },
+          "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
+          "compaction_percent": {
+            "type": "integer",
+            "description": "How full a conversation is when it gets shortened",
+            "minimum": 50,
+            "maximum": 90
+          }
+        }
+      },
+      "SettingsUpdate": {
+        "type": "object",
+        "description": "Only the fields to change",
+        "properties": {
+          "host": {"type": "string", "description": "Address that the server listens on"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "workspace_root": {"type": "string", "description": "Folder for caches, contexts and images"},
+          "default_models_path": {"type": "string", "description": "Folder with model files"},
+          "cors_enabled": {"type": "boolean"},
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "How long a request may take, including waiting",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "max_concurrent_requests": {"type": "integer", "minimum": 1, "maximum": 128},
+          "max_active_inferences": {
+            "type": "integer",
+            "description": "Requests that local models work on at the same time; at most `max_concurrent_requests`",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "parallel_chats": {
+            "type": "integer",
+            "description": "Chats that share one model at the same time",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "chat_memory": {
+            "type": "integer",
+            "description": "Conversations that stay in memory per model",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "max_models": {"type": "integer", "minimum": 1, "maximum": 64},
+          "default_ram_budget_mb": {"type": "integer", "minimum": 512, "maximum": 1048576},
+          "default_strategy": {
+            "type": "string",
+            "enum": ["balanced", "conservative", "aggressive", "performance"]
+          },
+          "enable_gpu": {"type": "boolean"},
+          "cache_precision": {
+            "type": "string",
+            "description": "Precision of the cache on disk; fp4 is the smallest",
+            "enum": ["fp16", "fp8", "fp4"]
+          },
+          "chat_context_size": {
+            "type": "integer",
+            "description": "Tokens that a conversation may have",
+            "minimum": 2048,
+            "maximum": 32768
+          },
+          "context_compaction": {
+            "type": "boolean",
+            "description": "Shorten long conversations instead of refusing them"
+          },
+          "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
+          "compaction_percent": {
+            "type": "integer",
+            "description": "How full a conversation is when it gets shortened",
+            "minimum": 50,
+            "maximum": 90
+          },
+          "server": {
+            "type": "object",
+            "description": "The same fields may be grouped here",
+            "additionalProperties": true
+          },
+          "workspace": {
+            "type": "object",
+            "description": "The same fields may be grouped here",
+            "additionalProperties": true
+          },
+          "runtime": {
+            "type": "object",
+            "description": "The same fields may be grouped here",
+            "additionalProperties": true
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "required": [
+          "host",
+          "port",
+          "workspace_root",
+          "default_models_path",
+          "cors_enabled",
+          "timeout_seconds",
+          "max_concurrent_requests",
+          "max_active_inferences",
+          "parallel_chats",
+          "chat_memory",
+          "max_models",
+          "default_ram_budget_mb",
+          "default_strategy",
+          "enable_gpu",
+          "cache_precision",
+          "chat_context_size",
+          "context_compaction",
+          "cloud_providers",
+          "compaction_percent",
+          "status",
+          "config_path",
+          "instance_id",
+          "saved",
+          "restart_required_fields",
+          "restart_supported",
+          "launch_managed_fields",
+          "auth",
+          "scheduler",
+          "features"
+        ],
+        "properties": {
+          "host": {"type": "string", "description": "Address that the server listens on"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "workspace_root": {"type": "string", "description": "Folder for caches, contexts and images"},
+          "default_models_path": {"type": "string", "description": "Folder with model files"},
+          "cors_enabled": {"type": "boolean"},
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "How long a request may take, including waiting",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "max_concurrent_requests": {"type": "integer", "minimum": 1, "maximum": 128},
+          "max_active_inferences": {
+            "type": "integer",
+            "description": "Requests that local models work on at the same time; at most `max_concurrent_requests`",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "parallel_chats": {
+            "type": "integer",
+            "description": "Chats that share one model at the same time",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "chat_memory": {
+            "type": "integer",
+            "description": "Conversations that stay in memory per model",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "max_models": {"type": "integer", "minimum": 1, "maximum": 64},
+          "default_ram_budget_mb": {"type": "integer", "minimum": 512, "maximum": 1048576},
+          "default_strategy": {
+            "type": "string",
+            "enum": ["balanced", "conservative", "aggressive", "performance"]
+          },
+          "enable_gpu": {"type": "boolean"},
+          "cache_precision": {
+            "type": "string",
+            "description": "Precision of the cache on disk; fp4 is the smallest",
+            "enum": ["fp16", "fp8", "fp4"]
+          },
+          "chat_context_size": {
+            "type": "integer",
+            "description": "Tokens that a conversation may have",
+            "minimum": 2048,
+            "maximum": 32768
+          },
+          "context_compaction": {
+            "type": "boolean",
+            "description": "Shorten long conversations instead of refusing them"
+          },
+          "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
+          "compaction_percent": {
+            "type": "integer",
+            "description": "How full a conversation is when it gets shortened",
+            "minimum": 50,
+            "maximum": 90
+          },
+          "status": {"const": "success"},
+          "config_path": {"type": "string"},
+          "instance_id": {"type": "string", "description": "Changes with every start"},
+          "saved": {
+            "$ref": "#/components/schemas/SettingsFields",
+            "description": "Stored values, of which some may wait for a restart"
+          },
+          "restart_required_fields": {"type": "array", "items": {"type": "string"}},
+          "restart_supported": {"type": "boolean"},
+          "launch_managed_fields": {
+            "type": "array",
+            "description": "Set by the command that starts the server",
+            "items": {"type": "string"}
+          },
+          "auth": {
+            "type": "object",
+            "required": ["required", "source"],
+            "properties": {
+              "required": {"type": "boolean"},
+              "source": {"type": "string", "enum": ["none", "environment", "generated"]}
+            }
+          },
+          "scheduler": {
+            "type": "object",
+            "required": [
+              "max_active_inferences",
+              "active_inferences",
+              "active_chats",
+              "waiting_inferences",
+              "queue_limit"
+            ],
+            "properties": {
+              "max_active_inferences": {"type": "integer"},
+              "active_inferences": {"type": "integer"},
+              "active_chats": {"type": "integer"},
+              "waiting_inferences": {"type": "integer"},
+              "queue_limit": {"type": "integer"}
+            }
+          },
+          "features": {
+            "type": "object",
+            "required": ["llm", "diffusion", "vision", "video"],
+            "properties": {
+              "llm": {"type": "boolean"},
+              "diffusion": {"type": "boolean"},
+              "vision": {"type": "boolean"},
+              "video": {"type": "boolean"}
+            }
+          }
+        }
+      },
+      "SignOnSettings": {
+        "type": "object",
+        "description": "Only the fields to change. `role` and the limits count for everybody without a rule.",
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "name": {"type": "string", "description": "Text on the sign-in button"},
+          "issuer": {"type": "string", "description": "Address of the login provider"},
+          "client_id": {"type": "string"},
+          "public_url": {"type": "string", "description": "Address under which people open SnapLLM"},
+          "scopes": {"type": "string"},
+          "groups_claim": {"type": "string", "description": "Field of the login that has the groups"},
+          "allowed": {
+            "type": "array",
+            "description": "Email domains or addresses that may sign in",
+            "items": {"type": "string"}
+          },
+          "rules": {
+            "type": "array",
+            "description": "Roles for groups or people",
+            "items": {
+              "type": "object",
+              "required": ["match", "role"],
+              "properties": {
+                "match": {"type": "string", "description": "Group, email domain or address"},
+                "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+              }
+            }
+          },
+          "session_hours": {"type": "integer", "minimum": 1, "maximum": 720},
+          "client_secret": {"type": "string", "description": "Never returned"},
+          "role": {
+            "type": "string",
+            "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
+            "enum": ["user", "viewer", "operator", "admin"]
+          },
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": ["number", "null"],
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "SignOn": {
+        "type": "object",
+        "required": ["status", "settings", "configured", "https_supported", "key_required"],
+        "properties": {
+          "status": {"const": "success"},
+          "settings": {
+            "type": "object",
+            "required": [
+              "enabled",
+              "name",
+              "issuer",
+              "client_id",
+              "public_url",
+              "scopes",
+              "groups_claim",
+              "allowed",
+              "rules",
+              "session_hours",
+              "has_client_secret",
+              "role",
+              "allowed_models",
+              "requests_per_minute",
+              "tokens_per_day",
+              "tokens_per_month",
+              "allow_cloud",
+              "cost_per_month"
+            ],
+            "properties": {
+              "enabled": {"type": "boolean"},
+              "name": {"type": "string", "description": "Text on the sign-in button"},
+              "issuer": {"type": "string", "description": "Address of the login provider"},
+              "client_id": {"type": "string"},
+              "public_url": {"type": "string", "description": "Address under which people open SnapLLM"},
+              "scopes": {"type": "string"},
+              "groups_claim": {"type": "string", "description": "Field of the login that has the groups"},
+              "allowed": {
+                "type": "array",
+                "description": "Email domains or addresses that may sign in",
+                "items": {"type": "string"}
+              },
+              "rules": {
+                "type": "array",
+                "description": "Roles for groups or people",
+                "items": {
+                  "type": "object",
+                  "required": ["match", "role"],
+                  "properties": {
+                    "match": {"type": "string", "description": "Group, email domain or address"},
+                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+                  }
+                }
+              },
+              "session_hours": {"type": "integer", "minimum": 1, "maximum": 720},
+              "has_client_secret": {"type": "boolean"},
+              "role": {
+                "type": "string",
+                "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
+                "enum": ["user", "viewer", "operator", "admin"]
+              },
+              "allowed_models": {
+                "type": "array",
+                "description": "Only these models and routes; empty means all",
+                "items": {"type": "string", "maxLength": 4096},
+                "maxItems": 200
+              },
+              "requests_per_minute": {
+                "type": "integer",
+                "description": "0 means no limit",
+                "minimum": 0,
+                "maximum": 100000
+              },
+              "tokens_per_day": {
+                "type": "integer",
+                "description": "0 means no limit",
+                "minimum": 0,
+                "maximum": 1000000000000
+              },
+              "tokens_per_month": {
+                "type": "integer",
+                "description": "0 means no limit",
+                "minimum": 0,
+                "maximum": 1000000000000
+              },
+              "allow_cloud": {
+                "type": "boolean",
+                "description": "Whether cloud providers may be used, which cost money"
+              },
+              "cost_per_month": {
+                "type": "number",
+                "description": "US dollars for cloud providers per month; 0 means no limit",
+                "minimum": 0,
+                "maximum": 1000000000
+              }
+            }
+          },
+          "configured": {"type": "boolean"},
+          "https_supported": {"type": "boolean"},
+          "key_required": {"type": "boolean"}
+        }
+      },
+      "Person": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "role",
+          "last_sign_in",
+          "blocked",
+          "tokens_this_month",
+          "cost_this_month"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "email": {"type": "string"},
+          "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
+          "last_sign_in": {"type": "integer", "description": "Unix time"},
+          "blocked": {"type": "boolean"},
+          "tokens_this_month": {"type": "integer"},
+          "cost_this_month": {"type": "number", "description": "US dollars"}
+        }
+      },
+      "ServerMetrics": {
+        "type": "object",
+        "required": [
+          "status",
+          "total_requests",
+          "total_tokens_generated",
+          "total_errors",
+          "uptime_seconds",
+          "scheduler",
+          "models"
+        ],
+        "properties": {
+          "status": {"const": "success"},
+          "total_requests": {"type": "integer"},
+          "total_tokens_generated": {"type": "integer"},
+          "total_errors": {"type": "integer"},
+          "uptime_seconds": {"type": "integer"},
+          "scheduler": {
+            "type": "object",
+            "required": [
+              "active_inferences",
+              "active_chats",
+              "max_active_inferences",
+              "waiting_inferences",
+              "admission"
+            ],
+            "properties": {
+              "active_inferences": {"type": "integer"},
+              "active_chats": {"type": "integer"},
+              "max_active_inferences": {"type": "integer"},
+              "waiting_inferences": {"type": "integer"},
+              "admission": {"type": "string"}
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "model_name",
+                "tokens_per_second",
+                "avg_latency_ms",
+                "requests",
+                "tokens_generated",
+                "in_flight"
+              ],
+              "properties": {
+                "model_name": {"type": "string"},
+                "tokens_per_second": {"type": "number"},
+                "avg_latency_ms": {"type": "number"},
+                "requests": {"type": "integer"},
+                "tokens_generated": {"type": "integer"},
+                "in_flight": {"type": "integer"}
+              }
+            }
+          }
+        }
+      },
+      "AuditEntry": {
+        "type": "object",
+        "required": ["time", "action", "target", "actor", "actor_name", "address", "request_id", "status"],
+        "properties": {
+          "time": {"type": "string", "format": "date-time"},
+          "action": {"type": "string", "description": "For example `key.create`"},
+          "target": {"type": "string"},
+          "actor": {"type": "string", "description": "Id of the key or person"},
+          "actor_name": {"type": "string"},
+          "address": {"type": "string"},
+          "request_id": {"type": "string"},
+          "status": {"type": "integer", "description": "HTTP status of the reply"}
+        }
+      },
+      "BackupFile": {
+        "type": "object",
+        "required": ["format", "version", "key", "data"],
+        "properties": {
+          "format": {"type": "string"},
+          "version": {"type": "integer"},
+          "key": {
+            "type": "object",
+            "required": ["algorithm", "memory_kib", "passes", "salt"],
+            "properties": {
+              "algorithm": {"type": "string"},
+              "memory_kib": {"type": "integer"},
+              "passes": {"type": "integer"},
+              "salt": {"type": "string"}
+            }
+          },
+          "data": {"type": "string", "description": "Encrypted"}
+        }
+      },
+      "BackupContents": {
+        "type": "object",
+        "required": ["status", "created_at", "snapllm_version", "parts"],
+        "properties": {
+          "status": {"const": "success"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "snapllm_version": {"type": "string"},
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "count"],
+              "properties": {
+                "name": {"$ref": "#/components/schemas/BackupPart"},
+                "count": {"type": ["integer", "null"], "description": "Entries, where that makes sense"}
+              }
+            }
+          }
+        }
+      },
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage"]}
+    }
+  }
+}

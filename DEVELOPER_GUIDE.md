@@ -78,6 +78,19 @@ http://localhost:6930
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
 | Native | `/api/v1/*` | Direct REST calls |
 
+### API Description (OpenAPI)
+
+[docs/openapi.json](docs/openapi.json) is an OpenAPI 3.1 description of all endpoints. The build puts
+it into the program, and `GET /api/v1/openapi.json` returns it without a key: it holds no
+settings or names of your server. Two fields go beyond the standard:
+
+- `x-roles`: the roles of API keys that may use an endpoint.
+- `x-event-schema`: what each event of a streamed reply looks like.
+
+`tests/openapi_check.py` keeps it in line with the server. It compares the paths with the source
+code. During `tests/access_http_test.py` it also compares every request and reply, and tries every
+endpoint with every role. A field, status or path that is missing in the file fails the test.
+
 ### Using with Claude Code CLI
 
 ```bash

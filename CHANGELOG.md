@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a description of the whole API as an OpenAPI 3.1 file, `docs/openapi.json`. The server
+  returns it at `/api/v1/openapi.json`, for Postman, client generators and similar tools. Tests
+  compare it with every request and reply, so it stays correct.
+- Fix wrong notes on the API page of the web UI, such as the default length of answers.
 - Make the web UI accessible: every page can be used with the keyboard alone, dialogs keep the
   keyboard inside and return it, fields and buttons have names for screen readers, and text has
   enough contrast in both themes. Less motion is shown if the system asks for it. Automatic

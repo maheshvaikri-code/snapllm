@@ -29,6 +29,8 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import openapi_check
+
 ADMIN = "a" * 40
 failures = 0
 
@@ -38,6 +40,15 @@ def check(condition, name, detail=""):
     if not condition:
         failures += 1
         print(f"FAIL {name} {str(detail)[:400]}")
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None  # The redirect itself is the reply
+
+
+opener = urllib.request.build_opener(NoRedirects)
+documented = openapi_check.Checker(lambda problem: check(False, "docs/openapi.json", problem))
 
 
 class Server:
@@ -75,14 +86,16 @@ class Server:
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}", data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=120) as reply:
+            with opener.open(request, timeout=120) as reply:
                 status, text, sent = reply.status, reply.read().decode(), reply.headers
         except urllib.error.HTTPError as error:
             status, text, sent = error.code, error.read().decode(), error.headers
         try:
-            return status, json.loads(text), sent
+            reply = json.loads(text)
         except ValueError:
-            return status, text, sent
+            reply = text
+        documented.saw(method, path, body, status, sent.get("Content-Type"), reply)
+        return status, reply, sent
 
     def stop(self):
         self.process.terminate()
@@ -1261,7 +1274,9 @@ def check_sign_on(server):
         reply = connection.getresponse()
         text = reply.read().decode()
         connection.close()
-        return reply.status, reply.headers, json.loads(text) if text.startswith("{") else text
+        content = json.loads(text) if text.startswith("{") else text
+        documented.saw(method, path, body, reply.status, reply.headers.get("Content-Type"), content)
+        return reply.status, reply.headers, content
 
     def cookie_of(headers, name):
         for line in headers.get_all("Set-Cookie") or []:
@@ -1419,6 +1434,10 @@ def check_key_sharing(binary, home):
             status, reply, _ = server.call("GET", path)
             admin = (folder / "api_key").read_text().strip()
             check(status == 200 and reply["api_key"] == admin, "Compose shares a generated key", status)
+            status, reply, _ = server.call("POST", "/api/v1/auth/key", {}, admin)
+            check(status == 200 and reply["api_key"] != admin, "a new admin key", status)
+            check(server.call("GET", "/api/v1/keys", key=admin)[0] == 401, "the old admin key stops working")
+            admin = reply["api_key"]
             for more in ({"Host": "snapllm.example.com"}, {"X-Forwarded-For": "203.0.113.5"},
                          {"X-Real-IP": "203.0.113.5"}, {"Forwarded": "for=203.0.113.5"}, {"Via": "1.1 proxy"}):
                 check(server.call("GET", path, more=more)[0] == 403, "no key for others", more)
@@ -1445,6 +1464,65 @@ def check_first_start(binary, home):
               scan["total_memory_bytes"] > 1 << 28, "a scan has sizes and the memory", scan)
     finally:
         server.stop()
+
+
+def check_documented_roles(server):
+    """`x-roles` in docs/openapi.json is what the server allows."""
+    call = server.call
+    status, served, _ = call("GET", "/api/v1/openapi.json")
+    check(status == 200 and served == documented.spec.doc, "the server returns docs/openapi.json", status)
+    for problem in openapi_check.source_problems():
+        check(False, "docs/openapi.json", problem)
+    keys = {role: call("POST", "/api/v1/keys", {"name": "Documented " + role, "role": role}, ADMIN)[1]
+            for role in ("user", "viewer", "operator")}
+    for (method, path), (_, operation) in documented.spec.operations.items():
+        target = re.sub(r"{\w+}", "none.png", path)
+        roles = operation.get("x-roles")
+        check((call(method, target, {} if method == "POST" else None)[0] == 401) == bool(roles),
+              "x-roles: whether a key is needed", (method, path))
+        for role, made in keys.items() if roles else ():
+            status, reply, _ = call(method, target, {} if method == "POST" else None, made["api_key"])
+            refused = status == 403 and "does not allow this" in reply["error"]["message"]
+            check(refused != (role in roles), "x-roles", (method, path, role, status, reply))
+    for made in keys.values():
+        call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+
+
+def check_contexts(server):
+    """A document that is read once, asked about, moved and deleted. Also the smaller endpoints."""
+    def call(method, path, body=None):
+        return server.call(method, path, body, ADMIN)[:2]
+
+    for path in ("/api", "/v1/health", "/api/v1/config/recommendations", "/api/v1/models/cache/stats",
+                 "/api/v1/server/metrics", "/api/v1/contexts/stats"):
+        check(call("GET", path)[0] == 200, path)
+    for path in ("/api/v1/diffusion/video", "/api/v1/models/cache/clear"):
+        check(call("POST", path, {})[0] == 501, path)
+    check(call("POST", "/api/v1/models/switch", {"model_id": "small"})[0] == 200, "switch the model")
+    check(call("POST", "/api/v1/models/switch", {"model_id": "none"})[0] == 404, "switch to an unknown model")
+
+    document = {"content": "a", "name": "Dog", "model_id": "small"}
+    status, made = call("POST", "/api/v1/contexts/ingest", document)
+    check(status == 201 and made["token_count"] > 0, "ingest", made)
+    status, again = call("POST", "/api/v1/contexts/ingest", document)
+    check(status == 200 and again["reused"] and again["context_id"] == made["context_id"], "ingest again", again)
+    path = "/api/v1/contexts/" + made["context_id"]
+    check([c["context_id"] for c in call("GET", "/api/v1/contexts?tier=hot")[1]["contexts"]] == [made["context_id"]],
+          "list of contexts")
+    check(call("GET", path)[1]["context"]["name"] == "Dog", "details of a context")
+    ask = {"query": "a", "max_tokens": 5}
+    status, answer = call("POST", path + "/query", ask)
+    check(status == 200 and answer["usage"]["generated_tokens"] > 0, "ask about a context", answer)
+    status, events = call("POST", path + "/query", {**ask, "stream": True})
+    check(status == 200 and events.rstrip().endswith("data: [DONE]"), "streamed answer about a context", events)
+    check(call("POST", path + "/query", {})[0] == 400, "a question is needed")
+    check(call("POST", path + "/demote", {"tier": "cold"})[1].get("current_tier") == "cold", "to disk")
+    check(call("POST", path + "/demote", {"tier": "warm"})[0] == 400, "already colder")
+    check(call("POST", path + "/promote", {"tier": "hot"})[1].get("is_loaded", True), "back into memory")
+    check(call("DELETE", path)[0] == 200 and call("GET", path)[0] == 404, "delete a context")
+    for method, end in (("DELETE", ""), ("POST", "/query"), ("POST", "/promote"), ("POST", "/demote")):
+        check(call(method, path + end, ask if method == "POST" else None)[0] == 404, "deleted context " + end)
+    check(call("DELETE", "/api/v1/models/small")[0] == 200, "unload by name")
 
 
 def check_upgrades(binary, home):
@@ -1500,6 +1578,7 @@ def main():
             check_routes(server)
             check_hardening(server)
             check_roles(server)
+            check_documented_roles(server)
             if model:
                 local = workspace / "models" / "small.gguf"
                 shutil.copyfile(model, local)
@@ -1539,6 +1618,7 @@ def main():
                 check_parallel_chats(server)
                 check_routed_replies(server, local)
                 check_connected_snapllm(server, binary, home)
+                check_contexts(server)
             finally:
                 server.stop()
 
@@ -1567,6 +1647,12 @@ def main():
                 check(after["instance_id"] != before["instance_id"], "back after a restart")
         finally:
             server.stop()
+        if model:
+            # Image and vision models are too large for this test
+            documented.check_unanswered({
+                ("GET", "/api/v1/images/{filename}"), ("GET", "/api/v1/videos/{video_id}/{filename}"),
+                ("POST", "/api/v1/diffusion/generate"), ("POST", "/api/v1/vision/generate"),
+                ("POST", "/api/v1/diffusion/video"), ("POST", "/api/v1/models/cache/clear")})  # Not available yet
     finally:
         if failures:
             print("Server log:", home / "server.log")

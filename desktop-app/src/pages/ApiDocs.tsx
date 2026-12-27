@@ -359,7 +359,10 @@ data: [DONE]`,
           <h1 className="text-3xl font-bold text-gray-900 dark:text-white">API Reference</h1>
         </div>
         <p className="text-gray-600 dark:text-gray-300">
-          Complete API documentation for SnapLLM multi-model serving platform
+          Examples for the most used endpoints. The{' '}
+          <a href={`${serverUrl}/api/v1/openapi.json`} target="_blank" rel="noreferrer"
+            className="text-indigo-600 dark:text-indigo-400 underline">OpenAPI file</a>{' '}
+          describes all of them. Import its address into Postman or Insomnia, or generate a client from it.
         </p>
       </div>
 
@@ -474,7 +477,7 @@ data: [DONE]`,
             <span className="text-indigo-600 font-bold">•</span>
             <span>
               <strong>OpenAI SDK Compatible:</strong> Use the OpenAI Python/JavaScript SDK by
-              setting <code className="bg-white px-2 py-1 rounded">base_url="{serverUrl}"</code>
+              setting <code className="bg-white px-2 py-1 rounded">base_url="{serverUrl}/v1"</code>
             </span>
           </li>
           <li className="flex items-start gap-2">
@@ -494,15 +497,16 @@ data: [DONE]`,
           <li className="flex items-start gap-2">
             <span className="text-indigo-600 font-bold">•</span>
             <span>
-              <strong>Caching Strategies:</strong> Choose "minimal", "balanced", "aggressive", or "full"
-              based on your memory constraints
+              <strong>Where a model runs:</strong> When loading, set{' '}
+              <code className="bg-white px-2 py-1 rounded">strategy</code> to "auto", "cpu" or "gpu"
             </span>
           </li>
           <li className="flex items-start gap-2">
             <span className="text-indigo-600 font-bold">•</span>
             <span>
-              <strong>Max Tokens:</strong> Default is 100 tokens if not specified. For longer responses,
-              set <code className="bg-white px-2 py-1 rounded">max_tokens: 512</code> or higher (up to 8192)
+              <strong>Max Tokens:</strong> Chats end after 2,000 tokens if not specified. Set{' '}
+              <code className="bg-white px-2 py-1 rounded">max_tokens</code> for shorter or longer
+              answers (up to 32,768)
             </span>
           </li>
         </ul>

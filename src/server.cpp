@@ -7,6 +7,7 @@
  */
 
 #include "http_library.h"  // First: it sets up the Windows socket headers
+#include "openapi.h"
 
 #ifdef _WIN32
 #include <shellapi.h>
@@ -1775,6 +1776,12 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, false)) return;
         handle_health(req, res);
+    });
+
+    // Needs no key, so that tools can import it from its address; it is the same for everyone
+    svr_->Get("/api/v1/openapi.json", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, false)) return;
+        res.set_content(reinterpret_cast<const char*>(kOpenApi), kOpenApiSize, MIMETYPE_JSON);
     });
 
     // Config and recommendations endpoints for Settings page

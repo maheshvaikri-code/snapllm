@@ -41,6 +41,7 @@ const versionedText = {
   'package_release.bat': [`set "VERSION=${expected}"`],
   'package_release.sh': [`VERSION="\${1:-${expected}}"`],
   'QUICKSTART.md': [`SnapLLM HTTP Server v${expected}`],
+  'docs/openapi.json': [`"version": "${expected}"`],
   'docs/API.ison': [`version ${expected}`, `version "${expected}"`],
 };
 

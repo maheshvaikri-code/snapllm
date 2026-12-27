@@ -1,5 +1,6 @@
 # SnapLLM HTTP Server API Documentation
 # ISON Format - Token-Efficient API Reference
+# Complete, with all fields: docs/openapi.json, or GET /api/v1/openapi.json
 
 api.info
 name SnapLLM

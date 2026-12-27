@@ -101,6 +101,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
+| **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
 | **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
 | **Sharing load** (new) | A route spreads chats over several servers and keeps each conversation where it is in memory |
@@ -581,6 +582,14 @@ The key above is the admin key. Give people and apps their own keys on the
 [Named API Keys and Usage](DEVELOPER_GUIDE.md#named-api-keys-and-usage).
 
 ### Endpoints Overview
+
+[docs/openapi.json](docs/openapi.json) describes every endpoint with its fields, limits, errors
+and the roles that may use it (new). A running server returns it at `/api/v1/openapi.json`, without
+a key, so tools such as Postman can import it from there. To generate a typed client:
+
+```bash
+npx openapi-typescript http://localhost:6930/api/v1/openapi.json -o snapllm.ts
+```
 
 #### Health & Status
 
