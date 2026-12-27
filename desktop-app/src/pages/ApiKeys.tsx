@@ -9,11 +9,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
-  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listModels, listRoutes, updateApiKey,
+  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, updateApiKey,
   type ApiKeySettings, type NamedApiKey, type Role,
 } from '../lib/api';
 import { ROLES, roleTitle } from '../lib/roles';
+import { NO_LIMITS, draftOf, isValid, limitsOf } from '../lib/limits';
 import { compactNumber, dollars } from '../lib/usage';
+import LimitFields from '../components/LimitFields';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
 } from '../components/ui';
@@ -214,23 +216,6 @@ function Meter({ label, used, limit, money }: { label: string; used: number; lim
 // Create and edit
 // ----------------------------------------------------------------------------
 
-const LIMITS = [
-  { field: 'requests_per_minute', label: 'Requests per minute', maximum: 100_000 },
-  { field: 'tokens_per_day', label: 'Tokens per day', maximum: 1_000_000_000_000 },
-  { field: 'tokens_per_month', label: 'Tokens per month', maximum: 1_000_000_000_000 },
-] as const;
-
-type LimitField = (typeof LIMITS)[number]['field'];
-
-const limitError = (text: string, maximum: number): string | undefined => {
-  if (text.trim() === '') return undefined;
-  return /^\d+$/.test(text.trim()) && Number(text) <= maximum
-    ? undefined : `Enter a whole number up to ${maximum.toLocaleString()}`;
-};
-
-/** Empty means no limit */
-const isAmount = (text: string): boolean => /^(\d{1,9}(\.\d{1,2})?)?$/.test(text.trim());
-
 function KeyForm({ apiKey, onClose, onSaved }: {
   apiKey: NamedApiKey | null;
   onClose: () => void;
@@ -239,39 +224,14 @@ function KeyForm({ apiKey, onClose, onSaved }: {
   const [name, setName] = useState(apiKey?.name ?? '');
   const [role, setRole] = useState<Role>(apiKey?.role ?? 'user');
   const limited = usesModels(role);
-  const [onlySome, setOnlySome] = useState((apiKey?.allowed_models.length ?? 0) > 0);
-  const [allowed, setAllowed] = useState<string[]>(apiKey?.allowed_models ?? []);
-  const [otherModel, setOtherModel] = useState('');
-  const [limits, setLimits] = useState<Record<LimitField, string>>(() => {
-    const text = (value?: number) => (value ? String(value) : '');
-    return {
-      requests_per_minute: text(apiKey?.requests_per_minute),
-      tokens_per_day: text(apiKey?.tokens_per_day),
-      tokens_per_month: text(apiKey?.tokens_per_month),
-    };
-  });
-
-  const [allowCloud, setAllowCloud] = useState(apiKey?.allow_cloud ?? false);
-  const [budget, setBudget] = useState(apiKey?.cost_per_month ? String(apiKey.cost_per_month) : '');
-  const budgetError = isAmount(budget) ? undefined : 'Enter an amount such as 20 or 7.50';
-
-  const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
-  const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
-  const { data: routes } = useQuery({ queryKey: ['routes'], queryFn: listRoutes });
-  const routeNames = (routes ?? []).map((route) => route.name);
-  const choices = [...new Set([...routeNames, ...loaded, ...allowed])];
+  const [draft, setDraft] = useState(() => draftOf(apiKey));
 
   const save = useMutation({
     mutationFn: async () => {
       const settings: ApiKeySettings = {
         name: name.trim(),
         role,
-        allowed_models: limited && onlySome ? allowed : [],
-        requests_per_minute: limited ? Number(limits.requests_per_minute) : 0,
-        tokens_per_day: limited ? Number(limits.tokens_per_day) : 0,
-        tokens_per_month: limited ? Number(limits.tokens_per_month) : 0,
-        allow_cloud: limited && allowCloud,
-        cost_per_month: limited && allowCloud ? Number(budget) : 0,
+        ...(limited ? limitsOf(draft) : NO_LIMITS),
       };
       if (!apiKey) return (await createApiKey(settings)).api_key;
       await updateApiKey(apiKey.id, settings);
@@ -280,14 +240,7 @@ function KeyForm({ apiKey, onClose, onSaved }: {
     onSuccess: (secret) => onSaved(secret, name.trim()),
   });
 
-  const addModel = () => {
-    const model = otherModel.trim();
-    if (model && !allowed.includes(model)) setAllowed([...allowed, model]);
-    setOtherModel('');
-  };
-  const invalid = !name.trim() || (limited && (
-    (allowCloud && budgetError !== undefined) || (onlySome && allowed.length === 0) ||
-    LIMITS.some(({ field, maximum }) => limitError(limits[field], maximum))));
+  const invalid = !name.trim() || (limited && !isValid(draft));
 
   return (
     <Modal
@@ -330,80 +283,7 @@ function KeyForm({ apiKey, onClose, onSaved }: {
           ))}
         </fieldset>
 
-        {limited && <>
-        <fieldset className="space-y-2">
-          <legend className="label">Models</legend>
-          {[false, true].map((some) => (
-            <label key={String(some)} className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-              <input type="radio" name="models" checked={onlySome === some} onChange={() => setOnlySome(some)} />
-              {some ? 'Only these' : 'All models'}
-            </label>
-          ))}
-          {onlySome && (
-            <div className="pl-6 space-y-2">
-              {choices.map((model) => (
-                <label key={model} className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-                  <input
-                    type="checkbox"
-                    checked={allowed.includes(model)}
-                    onChange={(e) => setAllowed(e.target.checked
-                      ? [...allowed, model] : allowed.filter((name) => name !== model))}
-                  />
-                  <span className="break-all">{model}</span>
-                  {routeNames.includes(model) && <Badge>Route</Badge>}
-                </label>
-              ))}
-              <div className="flex gap-2">
-                <Input
-                  aria-label="Name of another model"
-                  placeholder="Name of a model that is not loaded"
-                  value={otherModel}
-                  onChange={(e) => setOtherModel(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addModel(); } }}
-                />
-                <Button type="button" variant="secondary" onClick={addModel} disabled={!otherModel.trim()}>Add</Button>
-              </div>
-            </div>
-          )}
-        </fieldset>
-
-        <div className="space-y-3">
-          <Toggle
-            checked={allowCloud}
-            onChange={setAllowCloud}
-            label="Allow cloud providers"
-            description="When off, chats with this key never go to a provider on the internet."
-          />
-          {allowCloud && (
-            <Input
-              label="Cloud budget per month (US dollars)"
-              inputMode="decimal"
-              value={budget}
-              onChange={(e) => setBudget(e.target.value)}
-              error={budgetError}
-              hint="Empty means no limit."
-            />
-          )}
-        </div>
-
-        <fieldset className="space-y-3">
-          <legend className="label">Limits (empty means no limit)</legend>
-          {LIMITS.map(({ field, label, maximum }) => (
-            <Input
-              key={field}
-              label={label}
-              inputMode="numeric"
-              value={limits[field]}
-              onChange={(e) => setLimits({ ...limits, [field]: e.target.value })}
-              error={limitError(limits[field], maximum)}
-            />
-          ))}
-          <p className="text-sm text-surface-500">
-            Tokens are input plus output. A reply that is being written when a limit is reached
-            is still finished.
-          </p>
-        </fieldset>
-        </>}
+        {limited && <LimitFields draft={draft} onChange={setDraft} subject="chats with this key" />}
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
       </form>
     </Modal>

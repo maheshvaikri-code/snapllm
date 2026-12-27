@@ -4,6 +4,7 @@
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
+#include "snapllm/sign_on_rules.h"
 
 #include "monocypher/monocypher.h"
 #include "nlohmann/json.hpp"
@@ -193,7 +194,7 @@ void check_servers_file(const fs::path& folder) {
 void check_backup(const fs::path& from, const fs::path& to) {
     const std::string passphrase = "correct horse battery";
     const fs::path config = from / "config.json";
-    const std::vector<std::string> all = {"keys", "routes", "servers", "settings", "usage"};
+    const std::vector<std::string> all = {"keys", "routes", "servers", "settings", "sign_on", "usage"};
     std::string error, secret;
     encryption::SecretBox secrets(from), target_secrets(to);
     write(config, R"({"schema_version":1,"server":{"host":"0.0.0.0","port":1234,"timeout_seconds":99},)"
@@ -206,6 +207,15 @@ void check_backup(const fs::path& from, const fs::path& to) {
         UsageStore(from / "usage.json").record("key_1", "a", {1, 2, 0, 3, 4.0});
         write(from / "servers.json", *servers_file::write(
             {make_server("gpu", "http://localhost:8000", "server-secret")}, secrets, error));
+        sign_on::Content sign_on;
+        sign_on.settings.name = "Company";
+        sign_on.settings.issuer = "https://login.example.com";
+        sign_on.settings.client_id = "snapllm";
+        sign_on.settings.client_secret = "client-secret";
+        sign_on.settings.public_url = "https://snapllm.example.com";
+        sign_on.settings.allowed = {"example.com"};
+        sign_on.people = {{"person_1", "Eve", "eve@example.com", Role::User, 5, true}};
+        write(from / "sign_on.json", *sign_on::write(sign_on, secrets, error));
     }
 
     check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");
@@ -229,7 +239,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(opened && error.empty() && opened->created_at > 0, "open");
     if (!opened) return;
     check(opened->count("keys") == 1u && opened->count("routes") == 1u && opened->count("usage") == 1u &&
-          opened->count("servers") == 1u && !opened->count("settings"), "counts");
+          opened->count("servers") == 1u && opened->count("sign_on") == 1u && !opened->count("settings"), "counts");
 
     // Another computer with settings of its own
     const fs::path target = to / "config.json";
@@ -261,6 +271,9 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(read(from / "encryption_key") != read(to / "encryption_key"), "each computer has its own key");
     check(servers_file::read(read(to / "servers.json"), target_secrets).servers.at(0).api_key == "server-secret",
           "keys of servers work");
+    const auto sign_on = sign_on::read(read(to / "sign_on.json"), target_secrets);
+    check(read(to / "sign_on.json").find("client-secret") == std::string::npos &&
+          sign_on.settings.client_secret == "client-secret" && sign_on.people.at(0).blocked, "sign-on works");
 
     // Content that this version cannot read must not replace anything
     for (const std::string& part : all) {
@@ -277,6 +290,9 @@ void check_backup(const fs::path& from, const fs::path& to) {
     fs::remove(from / "routes.json");
     fs::remove(from / "encryption_key");
     encryption::SecretBox lost(from);
+    check(!backup::create(config, lost, passphrase, error) && error.find("client secret") != std::string::npos,
+          "lost key of sign-on");
+    fs::remove(from / "sign_on.json");
     check(!backup::create(config, lost, passphrase, error) && error.find("'gpu'") != std::string::npos, "lost key");
 }
 }  // namespace

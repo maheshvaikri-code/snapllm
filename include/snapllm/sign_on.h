@@ -1,0 +1,98 @@
+/**
+ * @file sign_on.h
+ * @brief Signing in to the web UI with a company account (OpenID Connect)
+ *
+ * Works with Google, Microsoft Entra, Okta, Keycloak and others. The browser is sent to
+ * the provider and comes back with a code; SnapLLM exchanges it for the identity of the
+ * person and gives the browser a session cookie. Sessions are kept in memory only.
+ */
+
+#pragma once
+
+#include "snapllm/sign_on_rules.h"
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace snapllm::sign_on {
+
+class SignOn {
+public:
+    /// `secrets` encrypts the client secret in the file and must outlive this object.
+    SignOn(std::filesystem::path path, encryption::SecretBox& secrets);
+
+    Settings settings() const;
+    bool enabled() const;
+    /// Replaces the settings and signs everyone out. Without `secret` the saved one stays,
+    /// but only for the same provider and client.
+    bool save(Settings settings, const std::optional<std::string>& secret, std::string& error);
+    /// Asks the provider for its addresses. Returns what is wrong, or an empty text.
+    std::string check_provider();
+
+    std::vector<Person> people() const;
+    std::optional<Person> person(const std::string& id) const;
+    /// Blocking ends the sessions of the person at once.
+    bool set_blocked(const std::string& id, bool blocked, std::string& error);
+
+    struct Start {
+        std::string location;           ///< Where to send the browser; empty on failure
+        std::string state;              ///< For a cookie, until it comes back
+        std::string error;
+    };
+    Start start();
+
+    enum class Outcome { SignedIn, NotAllowed, Blocked, Expired, Failed };
+    struct Result {
+        Outcome outcome = Outcome::Failed;
+        std::string session;            ///< For the cookie
+        Person person;                  ///< Also of someone who may not sign in
+        std::string error;              ///< For the log of the server
+    };
+    /// `state` and `issuer` are from the address that the browser came back with,
+    /// `saved_state` from its cookie.
+    Result finish(const std::string& code, const std::string& state, const std::string& issuer,
+                  const std::string& saved_state);
+
+    /// Who a session belongs to, with the limits of today's settings.
+    std::optional<Caller> find(const std::string& session) const;
+    void sign_out(const std::string& session);
+
+private:
+    using Clock = std::chrono::steady_clock;
+    struct Session {
+        std::string person;
+        Role role = Role::User;
+        Clock::time_point created;
+        Clock::time_point expires;
+    };
+    struct Provider {
+        std::string issuer;
+        std::string authorize;
+        std::string token;
+        std::string userinfo;           ///< Can be empty
+        bool secret_in_body = false;
+        Clock::time_point fetched;
+    };
+
+    std::optional<Provider> provider(const Settings& settings, bool fresh, std::string& error);
+    bool store(const Content& content, std::string& error);
+    void end_sessions(const std::string& person);
+
+    std::filesystem::path path_;
+    encryption::SecretBox& secrets_;
+    encryption::Key state_key_;         ///< New at each start
+    mutable std::mutex mutex_;
+    Content content_;
+    uint64_t revision_ = 0;             ///< Changes with the settings
+    bool damaged_ = false;              ///< Do not overwrite a file that could not be read
+    std::optional<Provider> provider_;
+    std::unordered_map<std::string, Session> sessions_;  ///< By the hash of the cookie
+    std::atomic<int> busy_{0};
+};
+
+}  // namespace snapllm::sign_on

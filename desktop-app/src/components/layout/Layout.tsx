@@ -8,8 +8,9 @@ import { clsx } from 'clsx';
 import { Toaster } from 'react-hot-toast';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { useModels, useHealth } from '../../hooks/useApi';
-import { canOpen, useMe } from '../../lib/roles';
+import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
 import RoleGate from '../RoleGate';
+import SignIn from '../SignIn';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { CommandPalette } from '../CommandPalette';
@@ -26,6 +27,7 @@ export const Layout: React.FC = () => {
   const { setModels, setActiveModel } = useModelStore();
   const { setIsConnected } = useMetricsStore();
   const me = useMe();
+  const provider = useSignInNeeded();
   const { pathname } = useLocation();
   // Settings can be opened by everyone, but only admins can read them
   const allowed = canOpen(me?.role, pathname) && (pathname !== '/settings' || !me || me.role === 'admin');
@@ -147,7 +149,7 @@ export const Layout: React.FC = () => {
 
         {/* Page Content */}
         <main className="page">
-          {allowed ? <Outlet /> : pathname === '/' ? <Navigate to="/chat" replace /> : me && <RoleGate me={me} />}
+          {provider ? <SignIn provider={provider} /> : allowed ? <Outlet /> : pathname === '/' ? <Navigate to="/chat" replace /> : me && <RoleGate me={me} />}
         </main>
       </div>
 

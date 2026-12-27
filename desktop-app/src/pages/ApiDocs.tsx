@@ -270,7 +270,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/backup',
-      description: 'Encrypted backup of settings, API keys, routes, servers and usage (admin key needed). The reply is the backup file. The passphrase must have at least 12 characters. POST /api/v1/backup/check shows what is in a backup; POST /api/v1/backup/restore restores it at the next start of the server. Both take backup (the text of the file) and passphrase; restore also takes parts.',
+      description: 'Encrypted backup of settings, API keys, single sign-on, routes, servers and usage (admin key needed). The reply is the backup file. The passphrase must have at least 12 characters. POST /api/v1/backup/check shows what is in a backup; POST /api/v1/backup/restore restores it at the next start of the server. Both take backup (the text of the file) and passphrase; restore also takes parts.',
       requestBody: JSON.stringify({ passphrase: 'several random words' }, null, 2),
       responseBody: JSON.stringify({
         format: 'snapllm-backup', version: 1,
@@ -296,6 +296,20 @@ data: [DONE]`,
         }],
       }, null, 2),
       curlExample: `curl "${serverUrl}/api/v1/usage?days=30" \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY"`,
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/people',
+      description: 'People who have signed in with their company account. Needs an admin. Block one with POST /api/v1/people/{id} and {"blocked": true}.',
+      responseBody: JSON.stringify({
+        status: 'success',
+        people: [{
+          id: 'person_4c1f…', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1769764364,
+          blocked: false, tokens_this_month: 5400, cost_this_month: 0,
+        }],
+      }, null, 2),
+      curlExample: `curl ${serverUrl}/api/v1/people \\
   -H "Authorization: Bearer $SNAPLLM_API_KEY"`,
     },
     {

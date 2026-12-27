@@ -762,6 +762,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
     remote_->set_cloud_allowed(config_.cloud_providers);
+    sign_on_ = std::make_unique<sign_on::SignOn>(access_dir / "sign_on.json", *secrets_);
 
     // Initialize context manager (vPID L2)
     context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
@@ -1309,6 +1310,10 @@ void SnapLLMServer::setup_middleware() {
 Caller SnapLLMServer::identify(const httplib::Request& req) const {
     const std::string authorization = req.get_header_value("Authorization");
     const std::string x_api_key = req.get_header_value("X-API-Key");
+    // A browser adds the cookie by itself, so a key that was sent on purpose counts first
+    if (authorization.empty() && x_api_key.empty()) {
+        if (auto person = signed_in(req)) return *person;
+    }
     const std::string admin_key = current_api_key();
     Caller admin;
     admin.role = Caller::Role::Admin;
@@ -1352,7 +1357,8 @@ bool SnapLLMServer::authorize_request(
 
     const std::string origin = req.get_header_value("Origin");
     if (!origin.empty()) {
-        if (!security::is_browser_origin_allowed(origin, config_.allowed_origins)) {
+        if (!security::is_browser_origin_allowed(origin, config_.allowed_origins) &&
+            !(sign_on_->enabled() && origin == sign_on_->settings().public_url)) {
             send_error(res, "Browser origin is not allowed", "forbidden", 403);
             return false;
         }
@@ -1383,8 +1389,9 @@ bool SnapLLMServer::authorize_request(
     }
     current_key_id = caller.key_id;
     if (!role_allows(caller.role, req.method, req.path)) {
-        send_error(res, std::string("The role of this API key (") + role_name(caller.role) + ") does not allow this",
-                   "permission_error", 403);
+        const bool person = sign_on_->person(caller.key_id).has_value();
+        send_error(res, std::string(person ? "Your role (" : "The role of this API key (") + role_name(caller.role) +
+                            ") does not allow this", "permission_error", 403);
         return false;
     }
     if (caller.role != Role::Admin && is_model_endpoint(req.method, req.path)) {
@@ -1413,6 +1420,18 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/api/v1/auth/key") {
         handle_api_key_update(req, res);
+        return true;
+    }
+    if (path == "/api/v1/auth/logout") {
+        handle_sign_out(req, res);
+        return true;
+    }
+    if (path == "/api/v1/sign-on") {
+        handle_sign_on_save(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/people/", 0) == 0) {
+        handle_person_update(req, res, path.substr(std::string("/api/v1/people/").size()));
         return true;
     }
     if (path == "/api/v1/routes") {
@@ -1554,6 +1573,9 @@ struct AuditedRequest {
 constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/config", "config.update"},
     {"POST", "/api/v1/auth/key", "admin_key.replace"},
+    {"POST", "/api/v1/auth/logout", "sign_out"},
+    {"POST", "/api/v1/sign-on", "sign_on.save"},
+    {"POST", "/api/v1/people/", "person.update"},
     {"POST", "/api/v1/server/restart", "server.restart"},
     {"POST", "/api/v1/keys", "key.create"},
     {"POST", "/api/v1/keys/", "key.update"},
@@ -1623,6 +1645,11 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
             if (req.method == "POST") target += audit_role(json::parse(req.body, nullptr, false));
+        }
+        if (path == "/api/v1/people/") {
+            if (const auto person = sign_on_->person(target)) {
+                target += " " + person->label() + (person->blocked ? " (blocked)" : " (not blocked)");
+            }
         }
         audit_log_->add({{}, known.action, target, current_key_id, req.remote_addr,
                          res.get_header_value("X-Request-Id"), res.status});
@@ -1799,6 +1826,21 @@ void SnapLLMServer::setup_routes() {
             return;
         }
         send_json(res, json{{"status", "success"}, {"api_key", api_key}}.dump());
+    });
+    svr_->Get("/api/v1/auth/methods", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, false)) handle_auth_methods(req, res);
+    });
+    svr_->Get("/api/v1/auth/login", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, false)) handle_sign_in(req, res);
+    });
+    svr_->Get("/api/v1/auth/callback", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, false)) handle_sign_in_callback(req, res);
+    });
+    svr_->Get("/api/v1/sign-on", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, true)) handle_sign_on_get(req, res);
+    });
+    svr_->Get("/api/v1/people", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, true)) handle_people_list(req, res);
     });
     svr_->Get("/api/v1/config/recommendations", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;

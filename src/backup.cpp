@@ -4,6 +4,7 @@
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
+#include "snapllm/sign_on_rules.h"
 #include "snapllm/version.h"
 
 #include "nlohmann/json.hpp"
@@ -114,6 +115,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "sign_on") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = sign_on::write(sign_on::read(content, secrets), secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     write_file(file, content);
     const bool valid = part == "keys" ? !ApiKeyStore(file).damaged()
                      : part == "routes" ? !ModelRouteStore(file).damaged()
@@ -132,7 +144,7 @@ std::optional<size_t> Backup::count(const std::string& part) const {
     const auto found = parts.find(part);
     if (found == parts.end() || part == "settings") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
-    const char* list = part == "usage" ? "rows" : part.c_str();
+    const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part.c_str();
     if (!content.is_object() || !content.contains(list) || !content[list].is_array()) return std::nullopt;
     if (part != "keys") return content[list].size();
     return static_cast<size_t>(std::count_if(content[list].begin(), content[list].end(), [](const json& key) {
@@ -163,6 +175,13 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = servers_file::write_plain(servers);
             }
+            if (part == "sign_on") {
+                const auto sign_on = sign_on::read(content, secrets);
+                if (!sign_on.settings.unreadable_secret.empty()) {
+                    throw Failure("The client secret of single sign-on cannot be decrypted. Enter it again first.");
+                }
+                content = sign_on::write_plain(sign_on);
+            }
             const json parsed = json::parse(content, nullptr, false);
             if (!parsed.is_object()) throw Failure(file.filename().string() + " is damaged");
             parts[part] = parsed;
@@ -184,7 +203,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json is damaged";  // The only other thing that throws
+        error = "servers.json or sign_on.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }

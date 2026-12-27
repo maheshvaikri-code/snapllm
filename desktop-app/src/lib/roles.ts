@@ -1,7 +1,8 @@
 // What people see depends on the role of their key. The server decides what they may do.
 
 import { useQuery } from '@tanstack/react-query';
-import { getMe, type Role } from './api';
+import type { AxiosError } from 'axios';
+import { canSignIn, getMe, getSignOnName, type Me, type Role } from './api';
 import { useMetricsStore } from '../store';
 
 export const ROLES: Array<{ value: Role; title: string; text: string }> = [
@@ -30,16 +31,30 @@ const PAGES: Record<string, Role[]> = {
   '/audit': ['viewer', 'operator'],
   '/contexts': [],
   '/keys': [],
+  '/sign-on': [],
 };
 
 /** Everything is shown until the role is known. */
 export const canOpen = (role: Role | undefined, path: string): boolean =>
   role === undefined || role === 'admin' || !(path in PAGES) || PAGES[path].includes(role);
 
-export const useMe = () => {
+const useIdentity = () => {
   const isConnected = useMetricsStore((state) => state.isConnected);
-  const { data } = useQuery({
+  const { data, error } = useQuery({
     queryKey: ['me'], queryFn: getMe, enabled: isConnected, retry: false, refetchInterval: 60000,
   });
-  return data;
+  // After a session has ended, the last answer is still there
+  const unknown = (error as AxiosError | null)?.response?.status === 401;
+  return { me: unknown ? undefined : data, unknown };
+};
+
+export const useMe = (): Me | undefined => useIdentity().me;
+
+/** The name of the login provider while somebody has to sign in */
+export const useSignInNeeded = (): string | undefined => {
+  const { unknown } = useIdentity();
+  const { data } = useQuery({
+    queryKey: ['signOnName'], queryFn: getSignOnName, enabled: unknown && canSignIn(), retry: false,
+  });
+  return unknown ? data ?? undefined : undefined;
 };

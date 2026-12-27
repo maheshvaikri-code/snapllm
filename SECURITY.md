@@ -39,6 +39,13 @@ SnapLLM is local-first and listens on loopback by default.
   lowest one that works. What a role does not include is refused. Only admins can change
   settings, keys and connected servers. An admin key can do everything the server's own
   admin key can.
+- With single sign-on, the login provider decides who somebody is, and an admin decides who
+  may sign in and with which role. Only confirmed email addresses count. SnapLLM uses the
+  authorization code flow with PKCE. It relies on the `https://` connection to the provider
+  instead of checking the signature of the ID token.
+- Sessions are kept in memory only and end after 8 hours by default. The session cookie
+  cannot be read by scripts and is not sent from other sites. A role that was taken away at
+  the provider counts from the next sign-in; block the person to end access at once.
 - `/api/v1/metrics` needs a key too. It contains names of models and servers, but no
   prompts and no names of API keys.
 - Changes to the server and wrong API keys are recorded in `audit.log` next to the
@@ -52,12 +59,12 @@ SnapLLM is local-first and listens on loopback by default.
   Named API keys need a permission of their own to use them, and
   `X-SnapLLM-Local-Only: 1` keeps a single request in the network. A model server in the
   network that forwards chats to the internet by itself cannot be detected.
-- API keys of other servers are encrypted in `servers.json` next to the config file and
-  are never returned or logged. The encryption key is in `encryption_key` in the same
+- API keys of other servers in `servers.json`, and the client secret for single sign-on in
+  `sign_on.json`, are encrypted next to the config file and are never returned or logged. The encryption key is in `encryption_key` in the same
   folder, readable by the owner only, so someone who can read the whole folder can decrypt
   them. Set `SNAPLLM_ENCRYPTION_KEY_FILE` to keep it elsewhere.
 - Backups are encrypted with a passphrase (Argon2id and XChaCha20-Poly1305). They contain
-  the API keys of other servers, so choose a passphrase that cannot be guessed.
+  the API keys of other servers and the client secret for single sign-on, so choose a passphrase that cannot be guessed.
 - Browser access uses exact Origin allowlisting. Configure additional trusted
   origins with `--cors-origin` or `SNAPLLM_CORS_ORIGINS`; do not expose an
   untrusted origin.

@@ -7,7 +7,10 @@ Starts its own servers with a temporary home folder. Without a model only the
 access rules are checked; with a small chat model also the token accounting.
 """
 
+import base64
 import csv
+import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -22,6 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -1177,6 +1181,222 @@ def check_accounting(server, model):
     return after["rows"], cy
 
 
+class LoginProvider:
+    """Stands in for Google, Entra or Keycloak. `claims` is who signs in next."""
+
+    CLIENT = ("snapllm", "client-secret+/")
+
+    def __init__(self):
+        owner = self
+        self.claims, self.userinfo, self.codes, self.fail, self.on_token = {}, None, {}, False, None
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == "/realm/.well-known/openid-configuration":
+                    return self.answer(500 if owner.fail else 200, {
+                        "issuer": owner.issuer, "authorization_endpoint": owner.issuer + "/authorize?p=1",
+                        "token_endpoint": owner.issuer + "/token?p=1", "userinfo_endpoint": owner.issuer + "/me"})
+                if self.path == "/realm/me" and self.headers["Authorization"] == "Bearer access":
+                    return self.answer(200 if owner.userinfo else 500, owner.userinfo or {})
+                self.answer(404, {})
+
+            def do_POST(self):
+                form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+                if owner.on_token:
+                    owner.on_token()
+                name, secret = (urllib.parse.quote(part, safe="") for part in owner.CLIENT)
+                basic = "Basic " + base64.b64encode(f"{name}:{secret}".encode()).decode()
+                asked = owner.codes.pop(form.get("code"), None)  # Works once
+                challenge = base64.urlsafe_b64encode(
+                    hashlib.sha256(form.get("code_verifier", "").encode()).digest()).decode().rstrip("=")
+                if (self.path != "/realm/token?p=1" or self.headers["Authorization"] != basic or not asked or
+                        challenge != asked["code_challenge"] or form["redirect_uri"] != asked["redirect_uri"]):
+                    return self.answer(400, {"error": "invalid_grant"})
+                claims = {"iss": owner.issuer, "aud": owner.CLIENT[0], "exp": time.time() + 60,
+                          "nonce": asked["nonce"], **owner.claims}
+                body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+                self.answer(200, {"id_token": f"e30.{body}.x", "access_token": "access"})
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.issuer = f"http://127.0.0.1:{self.http.server_address[1]}/realm"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def authorize(self, location):
+        """What the provider does after the person has signed in: a code for the way back."""
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(location).query))
+        code = "code-" + os.urandom(8).hex()
+        self.codes[code] = asked
+        return code, asked
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def check_sign_on(server):
+    home = f"http://127.0.0.1:{server.port}"
+    provider = LoginProvider()
+
+    def browser(method, path, cookies=None, origin=None, body=None, host=None, key=None):
+        """Like a browser, but without following redirects. Returns status, headers and body."""
+        connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+        headers = {"Content-Type": "application/json"}
+        for name, value in (("Cookie", cookies), ("Origin", origin), ("Host", host),
+                            ("Authorization", key and "Bearer " + key)):
+            if value:
+                headers[name] = value
+        connection.request(method, path, None if body is None else json.dumps(body), headers)
+        reply = connection.getresponse()
+        text = reply.read().decode()
+        connection.close()
+        return reply.status, reply.headers, json.loads(text) if text.startswith("{") else text
+
+    def cookie_of(headers, name):
+        for line in headers.get_all("Set-Cookie") or []:
+            if line.startswith(name + "="):
+                return line.split(";")[0], line
+        return None, None
+
+    def begin():
+        status, headers, _ = browser("GET", "/api/v1/auth/login")
+        state, _ = cookie_of(headers, "snapllm_sign_in")
+        return headers["Location"], state
+
+    def sign_in(**claims):
+        """Returns where the browser ends up, and the session cookie if there is one."""
+        provider.claims = {"sub": "1", "email": "ana@example.com", "email_verified": True, **claims}
+        location, state = begin()
+        code, asked = provider.authorize(location)
+        _, headers, _ = browser("GET", f"/api/v1/auth/callback?code={code}&state={asked['state']}", state)
+        return headers["Location"], cookie_of(headers, "snapllm_session")[0]
+
+    try:
+        check(browser("GET", "/api/v1/auth/methods")[2]["single_sign_on"] is None, "off at first")
+        check(browser("GET", "/api/v1/auth/login")[1]["Location"] == "/?sign_in=failed", "off: no sign-in")
+        settings = {"enabled": True, "name": "Company", "issuer": provider.issuer, "client_id": provider.CLIENT[0],
+                    "client_secret": provider.CLIENT[1], "public_url": home, "allowed": ["example.com"],
+                    "rules": [{"match": "admins", "role": "admin"}], "role": "user", "requests_per_minute": 2}
+        for change in ({"allowed": [], "rules": []}, {"public_url": "http://10.0.0.1"}, {"issuer": "http://10.0.0.1"},
+                       {"rules": [{"match": "x"}]}, {"rules": "x"}, {"role": "admin"}, {"session_hours": 0},
+                       {"allowed": "example.com"}, {"client_id": 5}):
+            check(server.call("POST", "/api/v1/sign-on", {**settings, **change}, ADMIN)[0] == 400, "refused", change)
+        _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Operator", "role": "operator"}, ADMIN)
+        for method, path in (("GET", "/api/v1/sign-on"), ("POST", "/api/v1/sign-on"), ("GET", "/api/v1/people"),
+                             ("POST", "/api/v1/people/x")):
+            check(server.call(method, path, settings, made["api_key"])[0] == 403, "only for admins", path)
+            check(server.call(method, path, settings)[0] == 401, "needs a key", path)
+        status, reply, _ = server.call("POST", "/api/v1/sign-on", {**settings, "issuer": provider.issuer + "/"}, ADMIN)
+        check(status == 200 and "calls itself" in (reply["problem"] or ""), "other name of the provider", reply)
+        status, reply, _ = server.call("POST", "/api/v1/sign-on", settings, ADMIN)
+        check(status == 200 and reply["problem"] is None, "save", reply)
+        saved = server.call("GET", "/api/v1/sign-on", key=ADMIN)[1]
+        check(saved["settings"]["has_client_secret"] and "client-secret" not in json.dumps(saved), "secret not shown", saved)
+        check(browser("GET", "/api/v1/auth/methods")[2]["single_sign_on"] == {"name": "Company"}, "methods")
+
+        # The way to the provider
+        location, state = begin()
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(location).query))
+        check(location.startswith(provider.issuer + "/authorize?p=1&") and asked["code_challenge_method"] == "S256" and
+              asked["redirect_uri"] == home + "/api/v1/auth/callback" and len(asked["state"]) == 43, "request", location)
+        _, headers, _ = browser("GET", "/api/v1/auth/login")
+        line = cookie_of(headers, "snapllm_sign_in")[1]
+        check("HttpOnly" in line and "SameSite=Lax" in line and asked["nonce"] not in line, "state cookie", line)
+        moved = browser("GET", "/api/v1/auth/login", host=f"localhost:{server.port}")[1]["Location"]
+        check(moved == home + "/api/v1/auth/login?moved=1", "moves to the public address", moved)
+
+        # And back
+        provider.claims = {"sub": "1", "name": "Ana Silva", "email": "ana@example.com", "email_verified": True}
+        code, asked = provider.authorize(location)
+        way_back = f"/api/v1/auth/callback?code={code}&state={asked['state']}"
+        for cookies, path in ((None, way_back), (state + "x", way_back), ("snapllm_sign_in=" + "A" * 200, way_back),
+                              (begin()[1], way_back), (state, way_back[:-1])):
+            check(browser("GET", path, cookies)[1]["Location"] == "/?sign_in=expired", "another browser", cookies)
+        check(browser("GET", way_back + "&iss=https://evil.example", state)[1]["Location"] == "/?sign_in=failed", "mix-up")
+        status, headers, _ = browser("GET", way_back, state)
+        session, line = cookie_of(headers, "snapllm_session")
+        check(status == 302 and headers["Location"] == "/" and session, "signed in", headers.items())
+        check("HttpOnly" in line and "SameSite=Strict" in line and "Max-Age=28800" in line, "session cookie", line)
+        check(cookie_of(headers, "snapllm_sign_in")[1].count("Max-Age=0"), "state is removed")
+        check(browser("GET", way_back, state)[1]["Location"] == "/?sign_in=failed", "a code works once")
+
+        # What the person may do
+        me = browser("GET", "/api/v1/me", session)[2]
+        check(me["name"] == "ana@example.com" and me["role"] == "user" and me["signed_in"] is True, "me", me)
+        check(browser("GET", "/api/v1/me", session + "x")[0] == 401, "wrong session")
+        check(browser("GET", "/api/v1/config", session)[0] == 403, "role is checked")
+        check(browser("GET", "/api/v1/config", session, key=ADMIN)[0] == 200, "a key counts before the cookie")
+        check(browser("GET", "/api/v1/me", session, key="b" * 40)[0] == 401, "a wrong key is not saved by the cookie")
+        chat = {"model": "none", "messages": [{"role": "user", "content": "x"}]}
+        check(browser("POST", "/v1/chat/completions", session, None, chat)[0] == 401, "change without its origin")
+        check(browser("POST", "/v1/chat/completions", session, "https://evil.example", chat)[0] == 403, "other site")
+        statuses = [browser("POST", "/v1/chat/completions", session, home, chat)[0] for _ in range(3)]
+        check(statuses[0] not in (401, 403, 429) and statuses[2] == 429, "limits of people", statuses)
+
+        # What the provider says is checked
+        for claims in ({"nonce": "other"}, {"aud": "other"}, {"iss": "http://127.0.0.1:1"}, {"exp": 5}, {"sub": None}):
+            check(sign_in(**claims) == ("/?sign_in=failed", None), "bad token", claims)
+        check(sign_in(email_verified=False) == ("/?sign_in=not_allowed", None), "address not verified")
+        check(sign_in(sub="2", email="eve@example.org") == ("/?sign_in=not_allowed", None), "not allowed")
+        provider.userinfo = {"sub": "other", "groups": ["admins"]}
+        check(sign_in() == ("/?sign_in=failed", None), "userinfo of another person")
+        provider.userinfo = {"sub": "3", "groups": ["admins"]}
+        target, admin = sign_in(sub="3", email="boss@example.com")
+        check(target == "/" and browser("GET", "/api/v1/keys", admin)[0] == 200, "admin through a group")
+        provider.userinfo = None
+
+        people = browser("GET", "/api/v1/people", admin)[2]["people"]
+        check([(p["email"], p["role"]) for p in people] == [("ana@example.com", "user"), ("boss@example.com", "admin")],
+              "people", people)
+        ana = people[0]["id"]
+        check(browser("POST", "/api/v1/people/" + ana, admin, home, {"blocked": "yes"})[0] == 400, "blocked is a boolean")
+        check(browser("POST", "/api/v1/people/person_x", admin, home, {"blocked": True})[0] == 404, "unknown person")
+        check(browser("POST", "/api/v1/people/" + ana, admin, home, {"blocked": True})[0] == 200, "block")
+        check(browser("GET", "/api/v1/me", session)[0] == 401, "blocking ends the session")
+        check(sign_in() == ("/?sign_in=blocked", None), "blocked")
+        browser("POST", "/api/v1/people/" + ana, admin, home, {"blocked": False})
+        target, session = sign_in()
+        check(target == "/", "not blocked any more")
+
+        entries = browser("GET", "/api/v1/audit?limit=20", admin)[2]["entries"]
+        got = [(e["action"], e["target"], e["actor_name"], e["status"]) for e in entries]
+        for entry in (("sign_in", "role user", "ana@example.com", 200), ("sign_in", "eve@example.org", "", 403),
+                      ("person.update", ana + " ana@example.com (blocked)", "boss@example.com", 200),
+                      ("sign_in", "ana@example.com", "", 403)):
+            check(entry in got, "audit log", (entry, got))
+
+        # Signing out, and changed settings
+        check(browser("POST", "/api/v1/auth/logout", session, home, {})[0] == 200, "sign out")
+        check(browser("GET", "/api/v1/me", session)[0] == 401, "signed out")
+        provider.on_token = lambda: server.call("POST", "/api/v1/sign-on", {"session_hours": 2}, ADMIN)
+        check(sign_in()[0] == "/?sign_in=expired", "settings changed while signing in")
+        provider.on_token = None
+        check(browser("GET", "/api/v1/me", admin)[0] == 401, "new settings sign everyone out")
+        check(sign_in()[0] == "/", "the secret is kept")
+        server.call("POST", "/api/v1/sign-on", {"client_id": "other"}, ADMIN)
+        check(not server.call("GET", "/api/v1/sign-on", key=ADMIN)[1]["settings"]["has_client_secret"],
+              "the secret is not sent for another client")
+        server.call("POST", "/api/v1/sign-on", settings, ADMIN)
+        provider.fail = True
+        _, session = sign_in()
+        check(session is not None, "known addresses are used while the provider has a problem")
+        server.call("POST", "/api/v1/sign-on", {"enabled": False}, ADMIN)
+        check(browser("GET", "/api/v1/me", session)[0] == 401, "off: sessions end")
+        server.call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+    finally:
+        provider.stop()
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -1203,14 +1423,16 @@ def main():
             check_servers(server)
             check_sharing(server)
             check_cloud(server)
+            check_sign_on(server)
             check_backup(server, other_home)
         finally:
             server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
-              b"box-secret" not in stored and b"cloud-secret" not in stored, "no secrets or prompts on disk")
+              b"box-secret" not in stored and b"cloud-secret" not in stored and
+              b"client-secret" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json", "servers.json", "audit.log", "encryption_key"):
+            for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:
