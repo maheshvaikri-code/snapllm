@@ -72,9 +72,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     // Navigation
     { id: 'nav-dashboard', title: 'Go to Dashboard', icon: LayoutDashboard, category: 'Navigation', action: () => { navigate('/'); onClose(); } },
     { id: 'nav-chat', title: 'Go to Chat', icon: MessageSquare, category: 'Navigation', shortcut: '⌘1', action: () => { navigate('/chat'); onClose(); } },
-    { id: 'nav-images', title: 'Go to Image Studio', icon: Image, category: 'Navigation', shortcut: '⌘2', action: () => { navigate('/images'); onClose(); } },
+    { id: 'nav-images', title: 'Go to Images', icon: Image, category: 'Navigation', shortcut: '⌘2', action: () => { navigate('/images'); onClose(); } },
     { id: 'nav-vision', title: 'Go to Vision', icon: Eye, category: 'Navigation', action: () => { navigate('/vision'); onClose(); } },
-    { id: 'nav-models', title: 'Go to Model Hub', icon: Boxes, category: 'Navigation', shortcut: '⌘M', action: () => { navigate('/models'); onClose(); } },
+    { id: 'nav-models', title: 'Go to Models', icon: Boxes, category: 'Navigation', shortcut: '⌘M', action: () => { navigate('/models'); onClose(); } },
     { id: 'nav-compare', title: 'Go to A/B Compare', icon: GitCompare, category: 'Navigation', action: () => { navigate('/compare'); onClose(); } },
     { id: 'nav-switch', title: 'Go to Quick Switch', icon: Zap, category: 'Navigation', action: () => { navigate('/switch'); onClose(); } },
     { id: 'nav-routes', title: 'Go to Routes', icon: Waypoints, category: 'Navigation', keywords: ['fallback', 'alias', 'claude'], action: () => { navigate('/routes'); onClose(); } },

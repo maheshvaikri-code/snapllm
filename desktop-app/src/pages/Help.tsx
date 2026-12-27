@@ -1,415 +1,147 @@
 // ============================================================================
-// SnapLLM - Help & Documentation
-// Guides, API Reference, and Support
+// SnapLLM - Help
 // ============================================================================
 
-import React, { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
-import { clsx } from 'clsx';
-import {
-  HelpCircle,
-  Code2,
-  MessageSquare,
-  ExternalLink,
-  Search,
-  ChevronRight,
-  Zap,
-  Cpu,
-  Database,
-  Image as ImageIcon,
-  Eye,
-  Bot,
-  Workflow,
-  Github,
-  BookOpen,
-  Lightbulb,
-  Rocket,
-} from 'lucide-react';
-import { Card } from '../components/ui';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Card, SearchInput } from '../components/ui';
 
-// ============================================================================
-// Types
-// ============================================================================
-
-interface HelpArticle {
-  id: string;
+interface Topic {
   title: string;
-  description: string;
-  category: string;
-  icon: React.ComponentType<{ className?: string }>;
-  content: string[];
+  lines: string[];
+  /** Where to do it */
+  link?: { path: string; label: string };
 }
 
-interface QuickLink {
-  title: string;
-  description: string;
-  icon: React.ComponentType<{ className?: string }>;
-  url: string;
-}
-
-// ============================================================================
-// Content
-// ============================================================================
-
-const GETTING_STARTED: HelpArticle[] = [
+const TOPICS: Array<{ title: string; topics: Topic[] }> = [
   {
-    id: '1',
-    title: 'Quick Start Guide',
-    description: 'Get up and running in a few minutes.',
-    category: 'basics',
-    icon: Rocket,
-    content: [
-      'Open the Dashboard. Without a model, it suggests one that fits this computer.',
-      'Move the downloaded file into the folder shown there.',
-      'Click "Load and chat".',
+    title: 'First steps',
+    topics: [
+      {
+        title: 'Get a first model',
+        lines: [
+          'The Dashboard suggests a model that fits this computer while none is loaded.',
+          'Move the downloaded file into the folder shown there and choose "Load and chat".',
+          'SnapLLM does not download models by itself.',
+        ],
+        link: { path: '/', label: 'Open the Dashboard' },
+      },
+      {
+        title: 'Load more models',
+        lines: [
+          'The Models page lists the files in the models folder. Several models can be loaded at once.',
+          'Unloading a model frees its memory. The file stays.',
+        ],
+        link: { path: '/models', label: 'Open Models' },
+      },
+      {
+        title: 'Connect an app',
+        lines: [
+          'Apps made for OpenAI use this server\'s address followed by /v1. Apps made for Anthropic use the address itself.',
+          'Create a separate API key for each app, so that you can limit it or switch it off.',
+        ],
+        link: { path: '/docs/api', label: 'Open API Docs' },
+      },
     ],
   },
   {
-    id: '2',
-    title: 'Loading Your First Model',
-    description: 'Load and switch models locally.',
-    category: 'models',
-    icon: Cpu,
-    content: [
-      'Put GGUF files into the models folder. The Models page shows where it is, and Settings can change it.',
-      'Use Models > Load Model to select a file and set optional paths.',
-      'Several models can be loaded at once. Choose one in Chat, or name it in each API request.',
+    title: 'Everyday use',
+    topics: [
+      {
+        title: 'Create images',
+        lines: ['Images need an image model such as Stable Diffusion. Chat models cannot create pictures.'],
+        link: { path: '/images', label: 'Open Images' },
+      },
+      {
+        title: 'Ask about pictures',
+        lines: ['A vision model has two files: the model and its projector, whose name usually contains mmproj. Choose both when you load it.'],
+        link: { path: '/vision', label: 'Open Vision' },
+      },
+      {
+        title: 'Ask about a long text',
+        lines: ['Add the text under Contexts. The model reads it once; every question after that starts faster.'],
+        link: { path: '/contexts', label: 'Open Contexts' },
+      },
     ],
   },
   {
-    id: '3',
-    title: 'Chat Interface Basics',
-    description: 'Use the chat UI and streaming responses.',
-    category: 'chat',
-    icon: MessageSquare,
-    content: [
-      'Select a loaded model to enable the input box.',
-      'Adjust temperature, top_p, and max tokens in settings.',
-      'Use streaming to see tokens live and measure throughput.',
+    title: 'For teams',
+    topics: [
+      {
+        title: 'Give access and set limits',
+        lines: ['An API key can have a role, limits per minute, day and month, a budget, and a list of models.'],
+        link: { path: '/keys', label: 'Open API Keys' },
+      },
+      {
+        title: 'Use other servers and the cloud',
+        lines: [
+          'Connect other SnapLLM, vLLM, SGLang or Ollama servers, or cloud providers.',
+          'Cloud providers get no chats until an admin allows them in Server Settings.',
+        ],
+        link: { path: '/servers', label: 'Open Servers' },
+      },
+      {
+        title: 'Keep working when a model fails',
+        lines: ['A route is a name that stands for several models. If one cannot answer, the next one does.'],
+        link: { path: '/routes', label: 'Open Routes' },
+      },
     ],
   },
   {
-    id: '4',
-    title: 'Understanding vPID',
-    description: 'Learn how tiered caching accelerates switching.',
-    category: 'architecture',
-    icon: Zap,
-    content: [
-      'vPID keeps models in HOT/WARM/COLD tiers to reduce reload time.',
-      'Use /api/v1/models/cache/stats to see cache performance.',
-      'Clear caches only when reclaiming RAM or troubleshooting.',
-    ],
-  },
-];
-
-const FEATURE_GUIDES: HelpArticle[] = [
-  {
-    id: '1',
-    title: 'Image Generation',
-    description: 'Generate images with Stable Diffusion.',
-    icon: ImageIcon,
-    category: 'images',
-    content: [
-      'Load a diffusion model via Models > Load Model (type: diffusion).',
-      'Use Images page or POST /api/v1/diffusion/generate.',
-      'Generated files are saved under the workspace images folder.',
+    title: 'Words used here',
+    topics: [
+      { title: 'Token', lines: ['A piece of text, about four characters in English. Speed and limits are counted in tokens.'] },
+      { title: 'vPID', lines: ['The SnapLLM name for keeping several loaded models, documents and chats ready, so that changing between them needs no reload.'] },
+      { title: 'Context', lines: ['The text a model can see at one time: the chat so far, or a document you added.'] },
+      { title: 'Q4, Q8, F16 in file names', lines: ['How precisely a model is stored. Q4 files are small and fast, Q8 is close to the original, F16 is large.'] },
     ],
   },
   {
-    id: '2',
-    title: 'Vision & Multimodal',
-    description: 'Analyze images with vision models.',
-    icon: Eye,
-    category: 'vision',
-    content: [
-      'Load a vision model with the required mmproj path.',
-      'Send base64 images to /api/v1/vision/generate.',
-      'Adjust temperature, top_p, top_k, and repeat_penalty for control.',
-    ],
-  },
-  {
-    id: '3',
-    title: 'RAG & Knowledge Bases',
-    description: 'Build retrieval-augmented workflows.',
-    icon: Database,
-    category: 'rag',
-    content: [
-      'Ingest documents using /api/v1/contexts/ingest to pre-compute KV.',
-      'Query contexts via /api/v1/contexts/{context_id}/query.',
-      'Review tier usage with /api/v1/contexts/stats.',
-    ],
-  },
-  {
-    id: '4',
-    title: 'AI Agents',
-    description: 'Tool-call style prompts with local models.',
-    icon: Bot,
-    category: 'agents',
-    content: [
-      'Use /v1/messages with tool definitions for structured calls.',
-      'Return tool results back into the conversation loop.',
-      'Leave cloud providers off in Settings to keep prompts in your network.',
-    ],
-  },
-  {
-    id: '5',
-    title: 'Workflow Builder',
-    description: 'Compose pipelines with local endpoints.',
-    icon: Workflow,
-    category: 'workflows',
-    content: [
-      'Chain calls across chat, diffusion, and vision endpoints.',
-      'Persist intermediate outputs in your workspace folders.',
-      'Automate flows with simple scripts and CLI commands.',
-    ],
-  },
-  {
-    id: '6',
-    title: 'API Integration',
-    description: 'Integrate SnapLLM into your apps.',
-    icon: Code2,
-    category: 'api',
-    content: [
-      'Use /v1/chat/completions for OpenAI-style chat.',
-      'Use /v1/messages for Anthropic-style workflows.',
-      'List and switch models via /api/v1/models endpoints.',
+    title: 'If something does not work',
+    topics: [
+      { title: 'Answers are slow', lines: ['Choose a smaller model or a Q4 file. A graphics card or an Apple computer with an M chip is much faster than a processor alone.'], link: { path: '/metrics', label: 'Open Metrics' } },
+      { title: 'A model does not load', lines: ['It may be too large for the memory of this computer; it needs somewhat more memory than the size of its file. Unload other models or choose a smaller file.'], link: { path: '/models', label: 'Open Models' } },
+      { title: 'The server asks for an API key', lines: ['It printed a key when it first started. Enter it in Server Settings, or ask an admin for one.'], link: { path: '/settings', label: 'Open Server Settings' } },
     ],
   },
 ];
-
-const QUICK_LINKS: QuickLink[] = [
-  { title: 'GitHub Repository', description: 'Source code and issues', icon: Github, url: 'https://github.com/maheshvaikri-code/snapllm' },
-];
-
-const FAQ = [
-  {
-    question: 'What models does SnapLLM support?',
-    answer: 'SnapLLM supports GGUF, GGML, and safetensors formats. This includes LLaMA, Mistral, Gemma, Qwen, and many more architectures.',
-  },
-  {
-    question: 'How does vPID model switching work?',
-    answer: 'vPID (Virtual Processing-In-Disk) keeps models in a 3-tier cache (HOT/WARM/COLD) allowing instant switching without reloading. This achieves sub-millisecond switch times.',
-  },
-  {
-    question: 'Can I run SnapLLM on CPU only?',
-    answer: 'Yes! SnapLLM automatically detects your hardware and uses CPU if no GPU is available. NVIDIA GPUs (CUDA) and Apple Silicon (Metal) are much faster.',
-  },
-  {
-    question: 'How do I download models from HuggingFace?',
-    answer: 'Download a GGUF file with your browser and move it into the models folder, which the Models page shows. While no model is loaded, the Dashboard suggests one. SnapLLM does not download models by itself.',
-  },
-  {
-    question: 'What is the difference between quantization levels?',
-    answer: 'Q4_K_M offers good balance of speed and quality. Q8_0 provides best quality but uses more memory. Q4_0 is fastest but lower quality.',
-  },
-];
-
-// ============================================================================
-// Main Component
-// ============================================================================
 
 export default function Help() {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [expandedFaq, setExpandedFaq] = useState<number | null>(null);
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-
-  const filteredGettingStarted = useMemo(() => {
-    if (!normalizedQuery) return GETTING_STARTED;
-    return GETTING_STARTED.filter((article) =>
-      article.title.toLowerCase().includes(normalizedQuery)
-      || article.description.toLowerCase().includes(normalizedQuery)
-      || article.content.some((line) => line.toLowerCase().includes(normalizedQuery))
-    );
-  }, [normalizedQuery]);
-
-  const filteredFeatureGuides = useMemo(() => {
-    if (!normalizedQuery) return FEATURE_GUIDES;
-    return FEATURE_GUIDES.filter((article) =>
-      article.title.toLowerCase().includes(normalizedQuery)
-      || article.description.toLowerCase().includes(normalizedQuery)
-      || article.content.some((line) => line.toLowerCase().includes(normalizedQuery))
-    );
-  }, [normalizedQuery]);
-
-  const filteredFaq = useMemo(() => {
-    if (!normalizedQuery) return FAQ;
-    return FAQ.filter((item) =>
-      item.question.toLowerCase().includes(normalizedQuery)
-      || item.answer.toLowerCase().includes(normalizedQuery)
-    );
-  }, [normalizedQuery]);
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const groups = TOPICS
+    .map((group) => ({ ...group, topics: group.topics.filter((topic) => `${topic.title} ${topic.lines.join(' ')}`.toLowerCase().includes(query)) }))
+    .filter((group) => group.topics.length > 0);
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Header */}
-      <div className="text-center">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-brand-500 to-ai-purple flex items-center justify-center mx-auto mb-4">
-          <HelpCircle className="w-8 h-8 text-white" />
-        </div>
-        <h1 className="text-3xl font-bold text-surface-900 dark:text-white mb-2">
-          Help & Documentation
-        </h1>
-        <p className="text-surface-500 max-w-lg mx-auto">
-          Everything you need to know about SnapLLM. Find guides, tutorials,
-          and answers to common questions.
-        </p>
+    <div className="space-y-6 max-w-5xl">
+      <div>
+        <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Help</h1>
+        <p className="text-surface-500">Short answers, with a link to the right page.</p>
       </div>
+      <SearchInput aria-label="Search help" placeholder="Search help" value={search} onChange={(event) => setSearch(event.target.value)} />
 
-      {/* Search */}
-      <div className="relative max-w-xl mx-auto">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-surface-400" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          aria-label="Search documentation"
-                placeholder="Search documentation..."
-          className="w-full pl-12 pr-4 py-3 rounded-xl border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-800 text-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
-        />
-      </div>
+      {groups.map((group) => (
+        <section key={group.title} className="space-y-3">
+          <h2 className="text-lg font-semibold text-surface-900 dark:text-white">{group.title}</h2>
+          <div className="grid md:grid-cols-2 gap-4">
+            {group.topics.map((topic) => (
+              <Card key={topic.title} className="p-4">
+                <h3 className="font-medium text-surface-900 dark:text-white">{topic.title}</h3>
+                {topic.lines.map((line) => <p key={line} className="mt-1 text-sm text-surface-600 dark:text-surface-300">{line}</p>)}
+                {topic.link && (
+                  <Link to={topic.link.path} className="inline-block mt-2 text-sm text-brand-600 dark:text-brand-400 underline">{topic.link.label}</Link>
+                )}
+              </Card>
+            ))}
+          </div>
+        </section>
+      ))}
+      {groups.length === 0 && <p className="text-surface-500">Nothing found for “{search}”.</p>}
 
-      {/* Quick Links */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl mx-auto">
-        {QUICK_LINKS.map((link, i) => (
-          <motion.a
-            key={link.title}
-            href={link.url}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.1 }}
-            className="card-hover p-4 flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-lg bg-brand-100 dark:bg-brand-900/30 flex items-center justify-center">
-              <link.icon className="w-5 h-5 text-brand-600 dark:text-brand-400" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="font-medium text-surface-900 dark:text-white">{link.title}</p>
-              <p className="text-sm text-surface-500 truncate">{link.description}</p>
-            </div>
-            <ExternalLink className="w-4 h-4 text-surface-400" />
-          </motion.a>
-        ))}
-      </div>
-
-      {/* Getting Started */}
-      <Card className="p-6">
-        <div className="flex items-center gap-3 mb-4">
-          <Rocket className="w-5 h-5 text-brand-500" />
-          <h2 className="text-lg font-semibold text-surface-900 dark:text-white">
-            Getting Started
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredGettingStarted.map((article) => (
-            <div
-              key={article.id}
-              className="p-4 rounded-xl border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900"
-            >
-              <div className="flex items-start gap-3 mb-3">
-                <div className="w-10 h-10 rounded-lg bg-surface-100 dark:bg-surface-700 flex items-center justify-center">
-                  <article.icon className="w-5 h-5 text-surface-500" />
-                </div>
-                <div>
-                  <p className="font-medium text-surface-900 dark:text-white">{article.title}</p>
-                  <p className="text-sm text-surface-500">{article.description}</p>
-                </div>
-              </div>
-              <ul className="list-disc pl-5 text-sm text-surface-600 dark:text-surface-400 space-y-1">
-                {article.content.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-        {filteredGettingStarted.length === 0 && (
-          <p className="text-sm text-surface-500">No getting started topics match your search.</p>
-        )}
-      </Card>
-
-      {/* Feature Guides */}
-      <Card className="p-6">
-        <div className="flex items-center gap-3 mb-4">
-          <BookOpen className="w-5 h-5 text-brand-500" />
-          <h2 className="text-lg font-semibold text-surface-900 dark:text-white">
-            Feature Guides
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredFeatureGuides.map((guide) => (
-            <div
-              key={guide.id}
-              className="p-4 rounded-xl border border-surface-200 dark:border-surface-700 bg-white dark:bg-surface-900"
-            >
-              <div className="flex items-start gap-3 mb-3">
-                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-brand-500/20 to-ai-purple/20 flex items-center justify-center">
-                  <guide.icon className="w-5 h-5 text-brand-600 dark:text-brand-400" />
-                </div>
-                <div>
-                  <p className="font-medium text-surface-900 dark:text-white">{guide.title}</p>
-                  <p className="text-sm text-surface-500">{guide.description}</p>
-                </div>
-              </div>
-              <ul className="list-disc pl-5 text-sm text-surface-600 dark:text-surface-400 space-y-1">
-                {guide.content.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-        {filteredFeatureGuides.length === 0 && (
-          <p className="text-sm text-surface-500">No feature guides match your search.</p>
-        )}
-      </Card>
-
-      {/* FAQ */}
-      <Card className="p-6">
-        <div className="flex items-center gap-3 mb-4">
-          <Lightbulb className="w-5 h-5 text-brand-500" />
-          <h2 className="text-lg font-semibold text-surface-900 dark:text-white">
-            Frequently Asked Questions
-          </h2>
-        </div>
-        <div className="space-y-2">
-          {filteredFaq.map((faq, i) => (
-            <div
-              key={i}
-              className="border border-surface-200 dark:border-surface-700 rounded-lg overflow-hidden"
-            >
-              <button
-                onClick={() => setExpandedFaq(expandedFaq === i ? null : i)}
-                aria-expanded={expandedFaq === i}
-                className="w-full flex items-center justify-between p-4 text-left hover:bg-surface-50 dark:hover:bg-surface-800 transition-colors"
-              >
-                <span className="font-medium text-surface-900 dark:text-white">
-                  {faq.question}
-                </span>
-                <ChevronRight className={clsx(
-                  'w-4 h-4 text-surface-400 transition-transform',
-                  expandedFaq === i && 'rotate-90'
-                )} />
-              </button>
-              {expandedFaq === i && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  className="px-4 pb-4"
-                >
-                  <p className="text-surface-600 dark:text-surface-400">
-                    {faq.answer}
-                  </p>
-                </motion.div>
-              )}
-            </div>
-          ))}
-        </div>
-        {filteredFaq.length === 0 && (
-          <p className="text-sm text-surface-500">No FAQ entries match your search.</p>
-        )}
-      </Card>
+      <p className="text-sm text-surface-500">
+        Something is missing or wrong? <a href="https://github.com/maheshvaikri-code/snapllm/issues" target="_blank" rel="noopener noreferrer" className="text-brand-600 dark:text-brand-400 underline">Tell us on GitHub</a>.
+      </p>
     </div>
   );
 }
-
-

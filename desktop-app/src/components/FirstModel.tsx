@@ -105,7 +105,7 @@ export default function FirstModel() {
                   <p className="font-medium text-surface-900 dark:text-white">{name}{i === 0 && ' (suggested)'}</p>
                   <p className="text-sm text-surface-500 flex-1">{text}</p>
                   <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Download ${name}`}
-                    className="inline-flex items-center gap-2 text-sm font-medium text-brand-600 dark:text-brand-400 hover:underline">
+                    className="inline-flex items-center gap-2 text-sm font-medium text-brand-600 dark:text-brand-400 underline">
                     <Download className="w-4 h-4" aria-hidden /> Download {formatSize(size)}
                   </a>
                 </li>
@@ -139,9 +139,9 @@ export default function FirstModel() {
         <Button variant="secondary" size="sm" disabled={!folder || isFetching} onClick={() => void refetch()}>
           <RefreshCw className="w-4 h-4" aria-hidden /> Check again
         </Button>
-        {canOpen(role, '/servers') && <Link to="/servers" className="text-brand-600 dark:text-brand-400 hover:underline">Use models of another server</Link>}
-        <Link to="/models" className="text-brand-600 dark:text-brand-400 hover:underline">More options</Link>
-        {(!role || role === 'admin') && <Link to="/settings" className="text-brand-600 dark:text-brand-400 hover:underline">Change the folder</Link>}
+        {canOpen(role, '/servers') && <Link to="/servers" className="text-brand-600 dark:text-brand-400 underline">Use models of another server</Link>}
+        <Link to="/models" className="text-brand-600 dark:text-brand-400 underline">More options</Link>
+        {(!role || role === 'admin') && <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Change the folder</Link>}
       </div>
     </Card>
   );

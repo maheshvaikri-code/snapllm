@@ -9,14 +9,14 @@ const liveApiConfigured = Boolean(process.env.SNAPLLM_E2E_API_COMMAND);
 const routes = [
   ['/', 'Dashboard'],
   ['/chat', 'Chat'],
-  ['/images', 'Image Studio'],
+  ['/images', 'Images'],
   ['/vision', 'Vision'],
   ['/models', 'Models'],
   ['/compare', 'A/B Compare'],
   ['/switch', 'Quick Switch'],
   ['/routes', 'Routes'],
   ['/servers', 'Servers'],
-  ['/contexts', 'vPID L2 Contexts'],
+  ['/contexts', 'Contexts'],
   ['/playground', 'API Playground'],
   ['/batch', 'Batch Processing'],
   ['/metrics', 'Metrics'],
@@ -26,7 +26,7 @@ const routes = [
   ['/settings', 'Server Settings'],
   ['/about', 'About'],
   ['/help', 'Help'],
-  ['/docs/api', 'API Reference'],
+  ['/docs/api', 'API Docs'],
 ] as const;
 
 test('all public UI routes render without runtime errors', async ({ page }) => {
@@ -72,7 +72,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Quick Switch', '/switch'],
     ['Routes', '/routes'],
     ['Servers', '/servers'],
-    ['vPID L2 Contexts', '/contexts'],
+    ['Contexts', '/contexts'],
     ['API Playground', '/playground'],
     ['Batch Processing', '/batch'],
     ['Metrics', '/metrics'],
@@ -283,17 +283,17 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   }));
 
   await page.goto('/contexts');
-  await expect(page.getByText('Chats are not listed here; they are under Chat Cache.')).toBeVisible();
+  await expect(page.getByText('Chats are not listed here; they are under Recent chats.')).toBeVisible();
   await expect(page.getByText('No conversation in memory.')).toBeVisible();
 
   // The button styles used to be missing from the production CSS
-  const ingest = page.getByRole('button', { name: 'Ingest Context', exact: true });
+  const ingest = page.getByRole('button', { name: 'Add document', exact: true });
   const padding = await ingest.evaluate((button) => parseFloat(getComputedStyle(button).paddingLeft));
   expect(padding).toBeGreaterThan(8);
 
   chats = [{ model_id: 'demo', token_count: 1234, context_size: 8192, in_use: false }];
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await expect(page.getByText('Chat Cache (1)')).toBeVisible();
+  await expect(page.getByText('Recent chats (1)')).toBeVisible();
   await expect(page.getByText('1,234 of 8,192 tokens')).toBeVisible();
   await expect(page.getByText('In memory', { exact: true })).toBeVisible();
 });
@@ -338,19 +338,19 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
   await expect(page.getByText('Handbook')).toBeVisible();
   await expect(page.getByText('219.0 MB').first()).toBeVisible();
 
-  await page.getByRole('button', { name: 'Ingest Context' }).first().click();
+  await page.getByRole('button', { name: 'Add document' }).first().click();
   await page.getByPlaceholder('e.g. Company handbook').fill('Handbook');
   await page.locator('select').last().selectOption('demo');
-  await page.getByPlaceholder('Enter the context content').fill('Employees get 20 days of vacation.');
-  await page.getByRole('button', { name: 'Ingest Context' }).last().click();
+  await page.getByPlaceholder('Paste the text here').fill('Employees get 20 days of vacation.');
+  await page.getByRole('button', { name: 'Add document' }).last().click();
   await expect(page.getByText('The existing context is used.')).toBeVisible();
   expect(ingested).toMatchObject({ name: 'Handbook', model_id: 'demo' });
 
-  await page.getByRole('button', { name: 'Query', exact: true }).click();
-  await page.getByPlaceholder('Enter your query').fill('How many days?');
-  await page.getByRole('button', { name: 'Send Query' }).click();
-  await expect(page.getByText('The answer was cut off at Max Tokens.')).toBeVisible();
-  await page.getByRole('button', { name: 'Send Query' }).click();
+  await page.getByRole('button', { name: 'Ask', exact: true }).click();
+  await page.getByPlaceholder('What do you want to know?').fill('How many days?');
+  await page.getByRole('dialog').getByRole('button', { name: 'Ask' }).click();
+  await expect(page.getByText('The answer was cut off at the longest length you allow.')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Ask' }).click();
   await expect(page.getByText("Load the model 'demo' to use this context")).toBeVisible();
 });
 

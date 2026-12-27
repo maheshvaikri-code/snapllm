@@ -1,6 +1,7 @@
 import type { AxiosAdapter, AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getFolderScan,
   api,
   detectModelType,
   isProjectorFile,
@@ -13,8 +14,6 @@ import {
   getRuntimeApiKeyValidationError,
   handleApiError,
   resolveApiBaseUrl,
-  scanFolder,
-  scanModelsFolder,
   setRuntimeApiKey,
   updateConfig,
   getConfig,
@@ -174,42 +173,12 @@ describe('desktop API contracts', () => {
     expect(getRequest()?.params).toEqual({});
   });
 
-  it('treats a React Query invocation as context and scans through the daemon in browser mode', async () => {
-    const getRequest = captureNextRequest();
-
-    await scanModelsFolder({
-      queryKey: ['models', 'scan'],
-    });
-
-    expect(getRequest()?.url).toBe('/models/scan');
-  });
-
-  it('normalizes Windows model paths returned by folder scans', async () => {
-    api.defaults.adapter = async (config): Promise<AxiosResponse> => ({
-      data: {
-        status: 'success',
-        models: [{ path: 'D:\\Models\\tinyllama.Q4_K_M.gguf' }],
-        count: 1,
-      },
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-      config,
-    });
-
-    await expect(scanFolder('D:\\Models')).resolves.toEqual([
-      'D:/Models/tinyllama.Q4_K_M.gguf',
-    ]);
-  });
-
-  it('surfaces daemon path errors instead of treating them as an empty folder', async () => {
-    const error = Object.assign(new Error('Path does not exist: /models'), {
-      isAxiosError: true,
-      response: { status: 404, data: { error: { message: 'Path does not exist: /models' } } },
-    });
-    api.defaults.adapter = async () => { throw error; };
-
-    await expect(scanFolder('/models')).rejects.toThrow('Path does not exist: /models');
+  it('tells a missing folder from an empty one, and reports other problems', async () => {
+    const answer = (status: number) => Object.assign(new Error('Problem'), { isAxiosError: true, response: { status, data: {} } });
+    api.defaults.adapter = async () => { throw answer(404); };
+    await expect(getFolderScan('/models')).resolves.toEqual({ models: [], missing: true });
+    api.defaults.adapter = async () => { throw answer(500); };
+    await expect(getFolderScan('/models')).rejects.toThrow('Problem');
   });
 
   it('sends the runtime API key as a Bearer header without putting it in the URL', async () => {

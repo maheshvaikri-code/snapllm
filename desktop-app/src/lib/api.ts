@@ -5,7 +5,6 @@
 
 import axios, { AxiosError } from 'axios';
 import { open } from '@tauri-apps/plugin-dialog';
-import { readDir, copyFile, exists } from '@tauri-apps/plugin-fs';
 
 type BrowserLocation = Pick<Location, 'origin' | 'protocol'>;
 
@@ -152,31 +151,6 @@ export function detectModelType(filePath: string): ModelType {
 /** A vision projector is a companion file, not a model that can be loaded alone. */
 export function isProjectorFile(filePath: string): boolean {
   return (filePath.split(/[/\\]/).pop() ?? '').toLowerCase().includes('mmproj');
-}
-
-/**
- * Get human-readable model type label
- */
-export function getModelTypeLabel(type: ModelType): string {
-  switch (type) {
-    case 'llm': return 'Text LLM';
-    case 'diffusion': return 'Image Diffusion';
-    case 'vision': return 'Vision/Multimodal';
-    case 'video': return 'Video (unsupported)';
-    default: return 'Unknown';
-  }
-}
-
-/**
- * Get model type badge color
- */
-export function getModelTypeBadgeColor(type: ModelType): 'brand' | 'success' | 'warning' | 'error' | 'default' {
-  switch (type) {
-    case 'llm': return 'brand';
-    case 'diffusion': return 'success';
-    case 'vision': return 'warning';
-    default: return 'default';
-  }
 }
 
 // Axios instance with default config
@@ -492,16 +466,6 @@ export const switchModel = async (request: ModelSwitchRequest): Promise<ModelSwi
   return data;
 };
 
-export const getCacheStats = async (): Promise<CacheStatsResponse> => {
-  const { data } = await api.get('/models/cache/stats');
-  return data;
-};
-
-export const clearCache = async (): Promise<{ status: string; message: string }> => {
-  const { data } = await api.post('/models/cache/clear');
-  return data;
-};
-
 // ============================================================================
 // Text Generation
 // ============================================================================
@@ -530,8 +494,6 @@ export interface ImageGenerateRequest {
   steps?: number;
   cfg_scale?: number;
   seed?: number;
-  sampler?: string;
-  batch_size?: number;
 }
 
 export interface ImageGenerateResponse {
@@ -878,29 +840,6 @@ export const selectModelFile = async (): Promise<string | null> => {
   }
 };
 
-export const selectModelsFolder = async (): Promise<string | null> => {
-  if (!isTauriAvailable()) {
-    console.warn('[selectModelsFolder] Tauri not available - use manual path entry');
-    return null;
-  }
-
-  try {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: 'Select Models Folder'
-    });
-
-    if (Array.isArray(selected)) {
-      return selected[0] || null;
-    }
-    return selected;
-  } catch (error) {
-    console.error('[selectModelsFolder] Error:', handleApiError(error));
-    return null;
-  }
-};
-
 // Model info from folder scan
 export interface ScannedModel {
   path: string;
@@ -911,9 +850,9 @@ export interface ScannedModel {
   quantization: string;
 }
 
-const normalizeModelPath = (value: string): string => value.replace(/\\/g, '/');
-
 export interface FolderScan {
+  /** The folder does not exist */
+  missing?: boolean;
   models: ScannedModel[];
   /** 0 or missing if the server does not know it */
   total_memory_bytes?: number;
@@ -925,78 +864,9 @@ export const getFolderScan = async (path: string): Promise<FolderScan> => {
     const { data } = await api.post<FolderScan>('/models/scan', { path });
     return data;
   } catch (error) {
-    if ((error as AxiosError).response?.status === 404) return { models: [] };
+    if ((error as AxiosError).response?.status === 404) return { models: [], missing: true };
     throw error;
   }
-};
-
-export const scanFolder = async (folderPath: string): Promise<string[]> => {
-  console.log('[scanFolder] Scanning folder:', folderPath);
-
-  // First try backend API (works in both browser and Tauri)
-  try {
-    console.log('[scanFolder] Trying backend API at:', `${API_V1}/models/scan`);
-    const { data } = await api.post('/models/scan', { path: folderPath });
-    console.log('[scanFolder] Backend response:', data);
-
-    if (data.models && Array.isArray(data.models)) {
-      // Return file paths (for backwards compatibility)
-      const paths = data.models
-        .map((m: ScannedModel) => normalizeModelPath(m.path))
-        .filter(Boolean);
-      console.log('[scanFolder] Found models:', paths.length);
-      return paths;
-    }
-
-    if (data.error) {
-      console.error('[scanFolder] Backend error:', data.error);
-    }
-  } catch (error: any) {
-    console.warn('[scanFolder] Backend scan failed:', handleApiError(error));
-    // In browser/Docker mode the daemon is the only filesystem authority.
-    // Returning [] here hid 400/404 path errors as “no models found” and made
-    // an invalid container path indistinguishable from an empty directory.
-    if (!isTauriAvailable()) {
-      throw error;
-    }
-    console.warn('[scanFolder] Falling back to Tauri...');
-  }
-
-  // Fallback to Tauri file system if available
-  if (isTauriAvailable()) {
-    console.log('[scanFolder] Trying Tauri readDir...');
-    try {
-      const entries = await readDir(folderPath);
-
-      // Filter for model files and return full paths
-      const ggufFiles = entries
-        .filter(entry => /\.(gguf|safetensors)$/i.test(entry.name ?? ''))
-        .map(entry => normalizeModelPath(`${folderPath}/${entry.name}`));
-
-      console.log('[scanFolder] Tauri found:', ggufFiles.length, 'models');
-      return ggufFiles;
-    } catch (error) {
-      console.error('[scanFolder] Tauri readDir failed:', handleApiError(error));
-    }
-  } else {
-    console.log('[scanFolder] Tauri not available');
-  }
-
-  console.warn('[scanFolder] No method available to scan folder - server may be offline');
-  return [];
-};
-
-// Extended scan that returns full model info
-export const scanFolderExtended = async (folderPath: string): Promise<ScannedModel[]> => {
-  try {
-    const { data } = await api.post('/models/scan', { path: folderPath });
-    if (data.models && Array.isArray(data.models)) {
-      return data.models;
-    }
-  } catch (error) {
-    console.warn('[scanFolderExtended] Backend scan failed:', handleApiError(error));
-  }
-  return [];
 };
 
 // ============================================================================
@@ -1030,52 +900,33 @@ export const sendChatMessage = async (params: {
   return data;
 };
 
-export const getServerStatus = async (): Promise<any> => {
-  try {
-    const { data } = await api.get('/server/metrics');
-    return { status: data.status || 'ok', models_loaded: data.models?.length || 0, metrics: data };
-  } catch (error) {
-    // Fall back to health endpoint for CLI server mode
-    try {
-      const { data } = await api.get('/health', { baseURL: API_TRANSPORT_BASE_URL });
-      return { status: data.status, models_loaded: data.models_loaded };
-    } catch {
-      return { status: 'offline', models_loaded: 0 };
-    }
-  }
-};
-
 export const unloadModel = async (name: string): Promise<any> => {
   const encodedName = encodeURIComponent(name);
   const { data } = await api.delete(`/models/${encodedName}`);
   return data;
 };
 
-export const getMetrics = async (): Promise<any> => {
-  try {
-    const { data } = await api.get('/server/metrics');
-    return data;
-  } catch (error) {
-    // Return empty metrics if endpoint doesn't exist
-    return {
-      models: [], total_requests: 0, total_tokens_generated: 0, total_errors: 0, uptime_seconds: 0,
-      scheduler: { active_inferences: 0, max_active_inferences: 0, waiting_inferences: 0, admission: 'offline' },
-    };
-  }
-};
+export interface ModelMetrics {
+  model_name: string;
+  tokens_per_second: number;
+  avg_latency_ms: number;
+  requests: number;
+  tokens_generated: number;
+  in_flight: number;
+}
 
-export const getPopularModels = async (): Promise<string[]> => {
-  // Popular GGUF models from HuggingFace
-  return [
-    "TheBloke/Llama-2-7B-Chat-GGUF",
-    "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
-    "TheBloke/CodeLlama-7B-Instruct-GGUF",
-    "TheBloke/Llama-2-13B-chat-GGUF",
-    "TheBloke/openchat-3.5-GGUF",
-    "TheBloke/Mixtral-8x7B-Instruct-v0.1-GGUF",
-    "TheBloke/Llama-2-70B-Chat-GGUF",
-    "TheBloke/Yi-34B-Chat-GGUF",
-  ];
+export interface ServerMetrics {
+  total_requests: number;
+  total_tokens_generated: number;
+  total_errors: number;
+  uptime_seconds: number;
+  scheduler: { active_inferences: number; max_active_inferences: number; waiting_inferences: number };
+  models: ModelMetrics[];
+}
+
+export const getServerMetrics = async (): Promise<ServerMetrics> => {
+  const { data } = await api.get('/server/metrics');
+  return data;
 };
 
 // Default SnapLLM workspace paths (local-only dev defaults)
@@ -1084,172 +935,9 @@ const DEFAULT_WORKSPACE_PATH = import.meta.env.VITE_SNAPLLM_WORKSPACE
   || (isWindows ? 'C:/SnapLLM_Workspace' : '/tmp/SnapLLM_Workspace');
 const DEFAULT_MODELS_PATH = import.meta.env.VITE_SNAPLLM_MODELS
   || (isWindows ? 'C:/Models' : '/tmp/Models');
-const DEFAULT_VPID_CACHE_PATH = `${DEFAULT_WORKSPACE_PATH}/vpid_cache`;
 
 export const getDefaultWorkspacePath = (): string => DEFAULT_WORKSPACE_PATH;
 export const getDefaultModelsPath = (): string => DEFAULT_MODELS_PATH;
-export const getVPIDCachePath = (): string => DEFAULT_VPID_CACHE_PATH;
-
-// Workspace folder info
-export interface WorkspaceFolderInfo {
-  path: string;
-  name: string;
-  exists: boolean;
-  files: number;
-  sizeEstimate?: string;
-}
-
-// Get workspace folders info
-export const getWorkspaceFolders = async (): Promise<WorkspaceFolderInfo[]> => {
-  let workspaceRoot = DEFAULT_WORKSPACE_PATH;
-  let modelsPath = DEFAULT_MODELS_PATH;
-  try {
-    const cfg = await getConfig();
-    if (cfg?.workspace_root) workspaceRoot = cfg.workspace_root.replace(/\\/g, '/');
-    if (cfg?.default_models_path) modelsPath = cfg.default_models_path.replace(/\\/g, '/');
-  } catch {
-    // Ignore and use defaults
-  }
-
-  const vpidPath = `${workspaceRoot}/vpid_cache`;
-  const folders = [
-    { path: vpidPath, name: 'vPID Tensor Cache' },
-    { path: modelsPath, name: `Models (${modelsPath})` },
-    { path: `${workspaceRoot}/logs`, name: 'Logs' },
-    { path: `${workspaceRoot}/config`, name: 'Configuration' },
-  ];
-
-  const results: WorkspaceFolderInfo[] = [];
-
-  for (const folder of folders) {
-    try {
-      const folderExists = await exists(folder.path);
-      let fileCount = 0;
-
-      if (folderExists) {
-        try {
-          const entries = await readDir(folder.path);
-          fileCount = entries.length;
-        } catch {
-          fileCount = 0;
-        }
-      }
-
-      results.push({
-        path: folder.path,
-        name: folder.name,
-        exists: folderExists,
-        files: fileCount,
-      });
-    } catch (error) {
-      console.error(
-        `[getWorkspaceFolders] Error checking ${folder.path}:`,
-        handleApiError(error),
-      );
-      results.push({
-        path: folder.path,
-        name: folder.name,
-        exists: false,
-        files: 0,
-      });
-    }
-  }
-
-  return results;
-};
-
-// Delete a workspace folder
-export const deleteWorkspaceFolder = async (folderPath: string): Promise<boolean> => {
-  void folderPath;
-  throw new Error(
-    'Recursive workspace deletion is disabled. Remove the selected folder outside SnapLLM after stopping the server.',
-  );
-};
-
-// Clear all vPID cache (tensors)
-export const clearVPIDCache = async (): Promise<boolean> => {
-  let workspaceRoot = DEFAULT_WORKSPACE_PATH;
-  try {
-    const cfg = await getConfig();
-    if (cfg?.workspace_root) workspaceRoot = cfg.workspace_root.replace(/\\/g, '/');
-  } catch {
-    // Ignore and use default
-  }
-  return deleteWorkspaceFolder(`${workspaceRoot}/vpid_cache`);
-};
-
-// Clear entire workspace
-export const clearEntireWorkspace = async (): Promise<boolean> => {
-  let workspaceRoot = DEFAULT_WORKSPACE_PATH;
-  try {
-    const cfg = await getConfig();
-    if (cfg?.workspace_root) workspaceRoot = cfg.workspace_root.replace(/\\/g, '/');
-  } catch {
-    // Ignore and use default
-  }
-  return deleteWorkspaceFolder(workspaceRoot);
-};
-
-export const scanModelsFolder = async (
-  customPathOrQueryContext?: string | QueryFunctionInvocation
-): Promise<string[]> => {
-  try {
-    const customPath = isQueryFunctionInvocation(customPathOrQueryContext)
-      ? undefined
-      : customPathOrQueryContext;
-    let modelsPath = customPath || DEFAULT_MODELS_PATH;
-    if (!customPath) {
-      try {
-        const cfg = await getConfig();
-        if (cfg?.default_models_path) {
-          modelsPath = cfg.default_models_path.replace(/\\/g, '/');
-        }
-      } catch {
-        // Ignore and use default
-      }
-    }
-
-    // The daemon loads the files, so its view of the folder is authoritative;
-    // scanFolder only falls back to Tauri when the daemon is unreachable.
-    return await scanFolder(modelsPath);
-  } catch (error) {
-    console.error('[scanModelsFolder] Error scanning directory:', handleApiError(error));
-    return [];
-  }
-};
-
-export const copyModelToFolder = async (sourcePath: string): Promise<string> => {
-  try {
-    // Default models destination folder (config-aware)
-    let modelsFolder = DEFAULT_MODELS_PATH;
-    try {
-      const cfg = await getConfig();
-      if (cfg?.default_models_path) {
-        modelsFolder = cfg.default_models_path.replace(/\\/g, '/');
-      }
-    } catch {
-      // Ignore and use default
-    }
-
-    // Extract filename from source path
-    const filename = sourcePath.split(/[/\\]/).pop();
-    if (!filename) {
-      throw new Error('Invalid source path');
-    }
-
-    // Create destination path
-    const destPath = `${modelsFolder}/${filename}`;
-
-    // Copy the file using Tauri filesystem API
-    await copyFile(sourcePath, destPath);
-
-    console.log(`[copyModelToFolder] Copied ${filename} to models folder`);
-    return destPath;
-  } catch (error) {
-    console.error('[copyModelToFolder] Error copying file:', handleApiError(error));
-    throw new Error(`Failed to copy model file: ${error}`);
-  }
-};
 
 /** Live and saved server settings. Rejects when offline or unauthorized. */
 export const getConfig = async (): Promise<ConfigResponse> => {

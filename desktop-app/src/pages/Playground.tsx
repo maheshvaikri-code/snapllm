@@ -193,15 +193,7 @@ const API_ENDPOINTS: ApiEndpoint[] = [
     name: 'Cache Stats',
     method: 'GET',
     path: '/api/v1/models/cache/stats',
-    description: 'vPID cache hit/miss statistics',
-    category: 'models',
-  },
-  {
-    id: 'cache-clear',
-    name: 'Clear Cache',
-    method: 'POST',
-    path: '/api/v1/models/cache/clear',
-    description: 'Clear vPID cache',
+    description: 'How often models found text already in memory',
     category: 'models',
   },
 
@@ -394,8 +386,6 @@ const buildTemplate = (endpointId: string, modelHint: string) => {
       return {
         model_id: modelHint,
       };
-    case 'cache-clear':
-      return {};
     case 'config-update':
       return {
         host: '127.0.0.1',
@@ -405,10 +395,6 @@ const buildTemplate = (endpointId: string, modelHint: string) => {
         max_concurrent_requests: 8,
         workspace_root: 'C:/SnapLLM_Workspace',
         default_models_path: 'C:/Models',
-        max_models: 10,
-        default_ram_budget_mb: 16384,
-        default_strategy: 'balanced',
-        enable_gpu: true,
       };
     case 'contexts-ingest':
       return {
@@ -856,7 +842,8 @@ export default function Playground() {
   ];
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] overflow-hidden -m-6">
+    <div className="flex flex-col h-[calc(100vh-4rem)] overflow-hidden -m-3 md:-m-6">
+      <h1 className="sr-only">API Playground</h1>
       {showNotice && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
@@ -870,12 +857,11 @@ export default function Playground() {
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                  API Playground
+                  This is not a simulation
                 </h2>
-                <Badge variant="warning" size="sm">Local Mode</Badge>
               </div>
               <p className="text-xs text-amber-700/80 dark:text-amber-200/80 mt-1">
-                This workspace is optimized for local testing. Use the endpoints below to validate models, pipelines, and vPID cache behavior without external auth.
+                Send real requests to this server and see the replies. Changes you make here take effect.
               </p>
               <div className="flex items-center gap-4 mt-2">
                 <button
@@ -883,14 +869,14 @@ export default function Playground() {
                   className="text-xs text-amber-700 dark:text-amber-200 hover:underline flex items-center gap-1"
                 >
                   <Terminal className="w-3 h-3" />
-                  Copy CLI startup
+                  Copy the start command
                 </button>
                 <button
                   onClick={() => window.open(`${apiBaseUrl}/health`, '_blank')}
                   className="text-xs text-amber-700 dark:text-amber-200 hover:underline flex items-center gap-1"
                 >
                   <ExternalLink className="w-3 h-3" />
-                  Open health endpoint
+                  Open the health check
                 </button>
               </div>
             </div>
@@ -905,9 +891,9 @@ export default function Playground() {
         </motion.div>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-col lg:flex-row flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
         {/* Left Panel: Endpoint Explorer */}
-        <div className="w-80 border-r border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 flex flex-col">
+        <div className="shrink-0 h-80 lg:h-auto w-full lg:w-80 border-b lg:border-b-0 lg:border-r border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 flex flex-col">
           <div className="p-4 border-b border-surface-200 dark:border-surface-800">
             <div className="flex items-center justify-between">
               <div>
@@ -1017,7 +1003,7 @@ export default function Playground() {
         </div>
 
         {/* Main Panel */}
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="shrink-0 lg:shrink lg:flex-1 flex flex-col min-w-0">
           <div className="px-6 py-4 border-b border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -1295,7 +1281,7 @@ export default function Playground() {
         </div>
 
         {/* Right Panel: History */}
-        <div className="w-72 border-l border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 flex flex-col">
+        <div className="shrink-0 w-full lg:w-72 border-t lg:border-t-0 lg:border-l border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 flex flex-col">
           <div className="p-4 border-b border-surface-200 dark:border-surface-800 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-surface-900 dark:text-white flex items-center gap-2">
               <History className="w-4 h-4" />

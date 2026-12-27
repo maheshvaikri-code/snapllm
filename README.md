@@ -924,11 +924,10 @@ that its role can use.
 | Area | Pages |
 |------|-------|
 | **Overview** | Dashboard |
-| **GenAI Studio** | Chat, Images, Vision |
-| **Model Hub** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
-| **Advanced** | vPID L2 Contexts |
-| **Developer** | API Playground, Batch Processing, Metrics, API Docs |
-| **Access & Usage** (new) | API Keys, Usage, Audit Log |
+| **Use** | Chat, Images, Vision, Contexts, Batch Processing |
+| **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
+| **Access & Usage** (new) | API Keys, Single Sign-On, Usage, Metrics, Audit Log |
+| **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 
 To work on the UI itself, start it separately. It uses the server on port 6930:

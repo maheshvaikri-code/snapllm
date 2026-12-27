@@ -35,11 +35,15 @@ export function suggestModels(memory = 0): SuggestedModel[] {
 /** Weights need their file size in memory, and chats need some more. */
 export const isTooLarge = (size: number, memory = 0): boolean => memory > 0 && size * 1.2 > memory;
 
-/** Files that can be loaded for chats. A model in several files is loaded through its first one. */
-export const chatModels = (models: ScannedModel[]): ScannedModel[] => models.filter(({ filename, size_bytes }) => {
+/** A model in several files is loaded through its first one. */
+export const isFirstPart = (filename: string): boolean => {
   const part = filename.match(/-(\d{5})-of-\d{5}\.gguf$/i);
-  return size_bytes > 0 && detectModelType(filename) === 'llm' && !isProjectorFile(filename) && (!part || part[1] === '00001');
-});
+  return !part || part[1] === '00001';
+};
+
+/** Files that can be loaded for chats */
+export const chatModels = (models: ScannedModel[]): ScannedModel[] => models.filter(({ filename, size_bytes }) =>
+  size_bytes > 0 && detectModelType(filename) === 'llm' && !isProjectorFile(filename) && isFirstPart(filename));
 
 export const modelIdFromPath = (path: string): string =>
   (path.split(/[/\\]/).pop() ?? '').replace(/\.(gguf|safetensors)$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '-');

@@ -149,7 +149,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-brand-600 dark:text-brand-400 hover:underline"
+              className="text-brand-600 dark:text-brand-400 underline"
             >
               {children}
             </a>

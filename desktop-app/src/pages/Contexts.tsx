@@ -5,40 +5,24 @@
 
 import React, { useState, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { motion, AnimatePresence } from 'framer-motion';
-import { clsx } from 'clsx';
+import { motion } from 'framer-motion';
 import {
   Database,
   Plus,
   Trash2,
-  ChevronUp,
-  ChevronDown,
   Send,
   Loader2,
   Copy,
   Check,
   RefreshCw,
-  Zap,
-  Clock,
   HardDrive,
-  MemoryStick,
   Cpu,
   Layers,
-  TrendingUp,
-  TrendingDown,
-  ArrowUp,
-  ArrowDown,
-  FileText,
   MessageSquare,
   Search,
-  Filter,
-  MoreVertical,
   Info,
   AlertCircle,
-  CheckCircle2,
   XCircle,
-  Sparkles,
-  Timer,
   Hash,
   Target,
 } from 'lucide-react';
@@ -53,16 +37,15 @@ import {
   promoteContext,
   demoteContext,
   handleApiError,
-  ContextListResponse,
-  ContextStatsResponse,
-  ContextIngestResponse,
   ContextQueryResponse,
   ContextQueryRequest,
   Context,
   ModelInfo,
 } from '../lib/api';
+import { megabytes, milliseconds } from '../lib/format';
 import { localTextModels } from '../lib/modelRouting';
-import { Button, IconButton, Badge, Card, Toggle, Modal } from '../components/ui';
+import Stat from '../components/Stat';
+import { Button, IconButton, Badge, Card, Modal, SearchInput } from '../components/ui';
 
 // ============================================================================
 // Types
@@ -81,22 +64,6 @@ interface QueryFormData {
 }
 
 // ============================================================================
-// Constants
-// ============================================================================
-
-const TIER_COLORS = {
-  hot: { bg: 'bg-red-500', text: 'text-red-700 dark:text-red-400', light: 'bg-red-100 dark:bg-red-900/30' },
-  warm: { bg: 'bg-yellow-500', text: 'text-yellow-700 dark:text-yellow-400', light: 'bg-yellow-100 dark:bg-yellow-900/30' },
-  cold: { bg: 'bg-blue-500', text: 'text-blue-700 dark:text-blue-400', light: 'bg-blue-100 dark:bg-blue-900/30' },
-};
-
-const TIER_DESCRIPTIONS = {
-  hot: 'In memory, used recently',
-  warm: 'In memory, loaded from disk',
-  cold: 'On disk only, loaded when queried',
-};
-
-// ============================================================================
 // Main Component
 // ============================================================================
 
@@ -108,8 +75,6 @@ export default function Contexts() {
   const [selectedContext, setSelectedContext] = useState<Context | null>(null);
   const [showQueryModal, setShowQueryModal] = useState(false);
   const [queryResult, setQueryResult] = useState<ContextQueryResponse | null>(null);
-  const [filterTier, setFilterTier] = useState<string>('');
-  const [filterModel, setFilterModel] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -137,8 +102,8 @@ export default function Contexts() {
   });
 
   const { data: contextList, isLoading: contextsLoading, refetch: refetchContexts } = useQuery({
-    queryKey: ['contexts', filterTier, filterModel],
-    queryFn: () => listContexts(filterTier || undefined, filterModel || undefined),
+    queryKey: ['contexts'],
+    queryFn: () => listContexts(),
     refetchInterval: 5000,
   });
 
@@ -208,7 +173,7 @@ export default function Contexts() {
     if (!contextList?.contexts) return [];
     return contextList.contexts.filter((ctx) => {
       const search = searchQuery.toLowerCase();
-      return ctx.id.toLowerCase().includes(search) || !!ctx.name?.toLowerCase().includes(search);
+      return ctx.id.toLowerCase().includes(search) || ctx.model_id.toLowerCase().includes(search) || !!ctx.name?.toLowerCase().includes(search);
     });
   }, [contextList, searchQuery]);
 
@@ -255,167 +220,41 @@ export default function Contexts() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-purple-500 to-pink-600 flex items-center justify-center">
-            <Database className="w-6 h-6 text-white" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold text-surface-900 dark:text-white">
-              vPID L2 Contexts
-            </h1>
-            <p className="text-surface-500">
-              Documents the model has read once, ready for any number of questions
-            </p>
-          </div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-64 flex-1">
+          <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Contexts</h1>
+          <p className="text-surface-500">
+            Documents the model has read once, ready for any number of questions. SnapLLM calls this vPID L2.
+          </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button variant="secondary" onClick={() => { refetchContexts(); refetchStats(); }}>
             <RefreshCw className="w-4 h-4" />
             Refresh
           </Button>
           <Button variant="primary" onClick={() => setShowIngestModal(true)}>
             <Plus className="w-4 h-4" />
-            Ingest Context
+            Add document
           </Button>
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-4 gap-4">
-        <Card className="p-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center">
-              <Database className="w-5 h-5 text-purple-600 dark:text-purple-400" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                {contextStats?.total_contexts || 0}
-              </p>
-              <p className="text-sm text-surface-500">Total Contexts</p>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-              <TrendingUp className="w-5 h-5 text-green-600 dark:text-green-400" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                {contextStats?.hit_rate ? (contextStats.hit_rate * 100).toFixed(0) : 0}%
-              </p>
-              <p className="text-sm text-surface-500">Cache Hit Rate</p>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-sky-100 dark:bg-sky-900/30 flex items-center justify-center">
-              <Timer className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                {contextStats?.avg_query_latency_ms?.toFixed(0) || 0}ms
-              </p>
-              <p className="text-sm text-surface-500">Avg Query Latency</p>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center">
-              <HardDrive className="w-5 h-5 text-orange-600 dark:text-orange-400" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                {contextStats?.total_size_mb?.toFixed(1) || 0} MB
-              </p>
-              <p className="text-sm text-surface-500">Total Storage</p>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Tier Distribution */}
-      <div className="grid grid-cols-3 gap-4">
-        {(['hot', 'warm', 'cold'] as const).map((tier) => {
-          const stats = contextStats?.tier_stats?.[tier];
-          const colors = TIER_COLORS[tier];
-          return (
-            <Card key={tier} className={clsx('p-4', colors.light)}>
-              <div className="flex items-center gap-2 mb-2">
-                <div className={clsx('w-3 h-3 rounded-full', colors.bg)} />
-                <span className={clsx('text-sm font-semibold uppercase', colors.text)}>
-                  {tier}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                    {stats?.count || 0}
-                  </p>
-                  <p className="text-xs text-surface-500">contexts</p>
-                </div>
-                <div>
-                  <p className="text-2xl font-bold text-surface-900 dark:text-white">
-                    {stats?.size_mb?.toFixed(1) || 0}
-                  </p>
-                  <p className="text-xs text-surface-500">MB</p>
-                </div>
-              </div>
-              <p className="text-xs text-surface-500 mt-2">{TIER_DESCRIPTIONS[tier]}</p>
-            </Card>
-          );
-        })}
-      </div>
-
-      {/* Filters */}
-      <Card className="p-4">
-        <div className="flex items-center gap-4">
-          <div className="flex-1">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Search contexts"
-                placeholder="Search contexts by name or ID..."
-                className="w-full pl-10 pr-4 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
-          </div>
-
-          <select
-            value={filterTier}
-            aria-label="Tier"
-                onChange={(e) => setFilterTier(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-          >
-            <option value="">All Tiers</option>
-            <option value="hot">Hot (memory)</option>
-            <option value="warm">Warm (memory)</option>
-            <option value="cold">Cold (Disk)</option>
-          </select>
-
-          <select
-            value={filterModel}
-            aria-label="Model"
-                onChange={(e) => setFilterModel(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-          >
-            <option value="">All Models</option>
-            {loadedModels.map((model: any) => (
-              <option key={model.id} value={model.id}>{model.name}</option>
-            ))}
-          </select>
+      {contextStats && contextStats.total_contexts > 0 && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <Stat label="Documents" value={contextStats.total_contexts} />
+          <Stat label="In memory" value={contextStats.tier_stats.hot.count + contextStats.tier_stats.warm.count} note="Answer at once" />
+          <Stat label="Only on disk" value={contextStats.tier_stats.cold.count} note="Loaded with the first question" />
+          <Stat label="Space used" value={megabytes(contextStats.total_size_mb)} />
         </div>
-      </Card>
+      )}
+
+      {contextStats && contextStats.total_contexts > 5 && (
+        <SearchInput
+          aria-label="Search documents" placeholder="Search by name, model or ID" value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+      )}
 
       {/* Context List */}
       <Card className="overflow-hidden">
@@ -452,17 +291,17 @@ export default function Contexts() {
           <div className="text-center py-12">
             <Database className="w-12 h-12 text-surface-300 dark:text-surface-600 mx-auto mb-4" />
             {contextStats?.total_contexts ? (
-              <p className="text-surface-600 dark:text-surface-400">No documents match these filters</p>
+              <p className="text-surface-600 dark:text-surface-400">No documents match your search</p>
             ) : (
               <>
                 <p className="text-surface-600 dark:text-surface-400 mb-2">No documents yet</p>
                 <p className="text-sm text-surface-500 mb-4 max-w-lg mx-auto">
                   Add a text once, then ask any number of questions about it. It stays on
-                  disk after a restart. Chats are not listed here; they are under Chat Cache.
+                  disk after a restart. Chats are not listed here; they are under Recent chats.
                 </p>
                 <Button variant="primary" onClick={() => setShowIngestModal(true)}>
                   <Plus className="w-4 h-4" />
-                  Ingest First Context
+                  Add your first document
                 </Button>
               </>
             )}
@@ -470,7 +309,6 @@ export default function Contexts() {
         ) : (
           <div className="divide-y divide-surface-200 dark:divide-surface-700">
             {filteredContexts.map((ctx) => {
-              const tierColors = TIER_COLORS[ctx.tier as keyof typeof TIER_COLORS];
               return (
                 <motion.div
                   key={ctx.id}
@@ -478,13 +316,8 @@ export default function Contexts() {
                   animate={{ opacity: 1 }}
                   className="p-4 hover:bg-surface-50 dark:hover:bg-surface-800/50 transition-colors"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-4">
-                      {/* Tier indicator */}
-                      <div className={clsx('w-10 h-10 rounded-lg flex items-center justify-center', tierColors.light)}>
-                        <div className={clsx('w-3 h-3 rounded-full', tierColors.bg)} />
-                      </div>
-
                       {/* Context info */}
                       <div>
                         <div className="flex items-center gap-2">
@@ -493,6 +326,8 @@ export default function Contexts() {
                           </p>
                           <button
                             onClick={() => copyContextId(ctx.id)}
+                            aria-label={copiedId === ctx.id ? 'Copied' : `Copy the ID of ${ctx.name || ctx.id}`}
+                            title="Copy the ID for API requests"
                             className="p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded"
                           >
                             {copiedId === ctx.id ? (
@@ -502,17 +337,14 @@ export default function Contexts() {
                             )}
                           </button>
                         </div>
-                        {ctx.name && ctx.name !== ctx.id && (
-                          <p className="text-xs text-surface-400">{ctx.id}</p>
-                        )}
-                        <div className="flex items-center gap-3 text-sm text-surface-500">
+                        <div className="flex flex-wrap items-center gap-3 text-sm text-surface-500">
                           <span className="flex items-center gap-1">
                             <Cpu className="w-3 h-3" />
                             {ctx.model_id}
                           </span>
                           <span className="flex items-center gap-1">
                             <Hash className="w-3 h-3" />
-                            {ctx.token_count} tokens
+                            {ctx.token_count.toLocaleString()} tokens
                           </span>
                           <span className="flex items-center gap-1">
                             <HardDrive className="w-3 h-3" />
@@ -520,46 +352,44 @@ export default function Contexts() {
                           </span>
                           <span className="flex items-center gap-1">
                             <Target className="w-3 h-3" />
-                            {ctx.access_count || 0} accesses
+                            {ctx.access_count || 0} {ctx.access_count === 1 ? 'question' : 'questions'}
                           </span>
                         </div>
                       </div>
                     </div>
 
                     {/* Actions */}
-                    <div className="flex items-center gap-2">
-                      <Badge variant={ctx.tier === 'hot' ? 'error' : ctx.tier === 'warm' ? 'warning' : 'default'}>
-                        {ctx.tier.toUpperCase()}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={ctx.tier === 'cold' ? 'default' : 'success'}>
+                        {ctx.tier === 'cold' ? 'On disk' : 'In memory'}
                       </Badge>
 
-                      {ctx.saved === false && <Badge variant="warning">NOT SAVED</Badge>}
+                      {ctx.saved === false && <Badge variant="warning">Not saved</Badge>}
 
-                      {ctx.tier !== 'hot' && (
-                        <IconButton
-                          icon={<ArrowUp className="w-4 h-4" />}
-                          label="Promote"
-                          onClick={() => promoteMutation.mutate(ctx.id)}
-                          disabled={promoteMutation.isPending}
-                        />
-                      )}
-
-                      {ctx.tier !== 'cold' && (
-                        <IconButton
-                          icon={<ArrowDown className="w-4 h-4" />}
-                          label="Demote"
-                          onClick={() => demoteMutation.mutate(ctx.id)}
-                          disabled={demoteMutation.isPending}
-                        />
+                      {ctx.tier === 'cold' ? (
+                        <Button
+                          variant="secondary" size="sm" title="So that the first question starts faster"
+                          onClick={() => promoteMutation.mutate(ctx.id)} disabled={promoteMutation.isPending}
+                        >
+                          Load into memory
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="secondary" size="sm" title="Frees memory. The next question loads it again."
+                          onClick={() => demoteMutation.mutate(ctx.id)} disabled={demoteMutation.isPending}
+                        >
+                          Move to disk
+                        </Button>
                       )}
 
                       <Button variant="secondary" size="sm" onClick={() => openQueryModal(ctx)}>
                         <MessageSquare className="w-4 h-4" />
-                        Query
+                        Ask
                       </Button>
 
                       <IconButton
                         icon={<Trash2 className="w-4 h-4 text-red-500" />}
-                        label="Delete"
+                        label={`Delete ${ctx.name || ctx.id}`}
                         onClick={() => {
                           if (confirm(`Delete context "${ctx.name || ctx.id}"?`)) {
                             deleteMutation.mutate(ctx.id);
@@ -581,7 +411,7 @@ export default function Contexts() {
         <div className="p-4 border-b border-surface-200 dark:border-surface-700">
           <h2 className="text-lg font-semibold text-surface-900 dark:text-white flex items-center gap-2">
             <MessageSquare className="w-5 h-5 text-sky-500" />
-            Chat Cache ({chatSessions.length})
+            Recent chats ({chatSessions.length})
           </h2>
           <p className="text-sm text-surface-500 mt-1">
             Recent conversations with up to two models stay in memory, so follow-ups start
@@ -615,7 +445,7 @@ export default function Contexts() {
       <Modal
         isOpen={showIngestModal}
         onClose={() => setShowIngestModal(false)}
-        title="Ingest New Context"
+        title="Add a document"
       >
         <div className="space-y-4">
           <div>
@@ -650,12 +480,12 @@ export default function Contexts() {
 
           <div>
             <label htmlFor="contexts-content" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-              Content *
+              Text *
             </label>
             <textarea id="contexts-content"
               value={ingestForm.content}
               onChange={(e) => setIngestForm({ ...ingestForm, content: e.target.value })}
-              placeholder="Enter the context content to pre-compute KV cache..."
+              placeholder="Paste the text here"
               rows={8}
               className="w-full px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
@@ -681,12 +511,12 @@ export default function Contexts() {
                 {ingestMutation.isPending ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Ingesting...
+                    The model is reading...
                   </>
                 ) : (
                   <>
                     <Plus className="w-4 h-4" />
-                    Ingest Context
+                    Add document
                   </>
                 )}
               </Button>
@@ -706,37 +536,30 @@ export default function Contexts() {
       <Modal
         isOpen={showQueryModal}
         onClose={() => setShowQueryModal(false)}
-        title={`Query with Context: ${selectedContext?.name || selectedContext?.id}`}
+        title={`Ask about ${selectedContext?.name || selectedContext?.id}`}
         size="lg"
       >
         <div className="space-y-4">
           {/* Context Info */}
           <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800 flex items-center gap-4">
-            <div className={clsx(
-              'w-3 h-3 rounded-full',
-              TIER_COLORS[selectedContext?.tier as keyof typeof TIER_COLORS]?.bg
-            )} />
             <div className="flex-1 text-sm">
               <span className="text-surface-500">Model:</span>{' '}
               <span className="font-medium text-surface-900 dark:text-white">{selectedContext?.model_id}</span>
               <span className="mx-2 text-surface-300">|</span>
               <span className="text-surface-500">Tokens:</span>{' '}
               <span className="font-medium text-surface-900 dark:text-white">{selectedContext?.token_count}</span>
-              <span className="mx-2 text-surface-300">|</span>
-              <span className="text-surface-500">Tier:</span>{' '}
-              <span className="font-medium text-surface-900 dark:text-white uppercase">{selectedContext?.tier}</span>
             </div>
           </div>
 
           {/* Query Input */}
           <div>
             <label htmlFor="contexts-query" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-              Query
+              Question
             </label>
             <textarea id="contexts-query"
               value={queryForm.query}
               onChange={(e) => setQueryForm({ ...queryForm, query: e.target.value })}
-              placeholder="Enter your query (context is already loaded)..."
+              placeholder="What do you want to know?"
               rows={4}
               className="w-full px-3 py-2 rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
@@ -746,7 +569,7 @@ export default function Contexts() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label htmlFor="contexts-max-tokens" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-                Max Tokens: {queryForm.max_tokens}
+                Longest answer: {queryForm.max_tokens} tokens
               </label>
               <input id="contexts-max-tokens"
                 type="range"
@@ -760,7 +583,7 @@ export default function Contexts() {
             </div>
             <div>
               <label htmlFor="contexts-temperature" className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-                Temperature: {queryForm.temperature.toFixed(1)}
+                Creativity: {queryForm.temperature.toFixed(1)}
               </label>
               <input id="contexts-temperature"
                 type="range"
@@ -787,12 +610,12 @@ export default function Contexts() {
               {queryMutation.isPending ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Querying...
+                  Answering...
                 </>
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  Send Query
+                  Ask
                 </>
               )}
             </Button>
@@ -801,27 +624,10 @@ export default function Contexts() {
           {/* Query Result */}
           {queryResult && (
             <div className="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700">
-              <div className="flex items-center gap-4 mb-3">
-                <Badge variant={queryResult.cache_hit ? 'success' : 'default'}>
-                  {queryResult.cache_hit ? 'Cache Hit' : 'Cache Miss'}
-                </Badge>
-                <span className="text-sm text-surface-500">
-                  Latency: {queryResult.latency_ms?.toFixed(0) || queryResult.total_time_ms}ms
-                </span>
-                {queryResult.speedup && (
-                  <span className="text-sm text-green-600 dark:text-green-400 font-medium flex items-center gap-1">
-                    <Zap className="w-3 h-3" />
-                    {queryResult.speedup}
-                  </span>
-                )}
-              </div>
-
-              {/* Token Usage */}
-              <div className="flex items-center gap-4 mb-3 text-xs text-surface-500">
-                <span>Context: {queryResult.usage?.context_tokens || 0} tokens</span>
-                <span>Query: {queryResult.usage?.query_tokens || 0} tokens</span>
-                <span>Generated: {queryResult.usage?.generated_tokens || 0} tokens</span>
-              </div>
+              <p className="mb-3 text-sm text-surface-500">
+                {milliseconds(queryResult.latency_ms || queryResult.total_time_ms)} · {queryResult.usage?.generated_tokens || 0} tokens written
+                {queryResult.cache_hit && ` · the ${(queryResult.usage?.context_tokens || 0).toLocaleString()} tokens of the document did not have to be read again`}
+              </p>
 
               {queryResult.finish_reason === 'length' && (
                 <div role="status" className="mb-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200 text-sm flex items-start gap-2">
@@ -829,7 +635,7 @@ export default function Contexts() {
                   <span>
                     {queryResult.cut_off_by === 'context_size'
                       ? 'The answer was cut off because the context is full. Raise Conversation Size in Settings.'
-                      : 'The answer was cut off at Max Tokens. Raise it to get a longer answer.'}
+                      : 'The answer was cut off at the longest length you allow. Raise it to get more.'}
                   </span>
                 </div>
               )}

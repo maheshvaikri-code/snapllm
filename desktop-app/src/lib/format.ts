@@ -1,0 +1,40 @@
+// Numbers as people read them
+
+/** 45 s / 12 min / 3 h 5 min / 2 d 4 h */
+export const duration = (seconds: number): string => {
+  const total = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(total / 60);
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return `${total} s`;
+  if (hours < 1) return `${minutes} min`;
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  return hours % 24 ? `${Math.floor(hours / 24)} d ${hours % 24} h` : `${Math.floor(hours / 24)} d`;
+};
+
+/** 0.3 ms / 124 ms / 1.2 s / 2 min */
+export const milliseconds = (value: number): string => {
+  if (value < 10) return `${Number(value.toFixed(1))} ms`;
+  if (value < 1000) return `${Math.round(value)} ms`;
+  if (value < 60_000) return `${(value / 1000).toFixed(1)} s`;
+  return duration(value / 1000);
+};
+
+/** 8.4 tokens/s / 437 tokens/s; nothing if it is not known yet */
+export const speed = (tokensPerSecond: number | undefined): string | undefined =>
+  tokensPerSecond && tokensPerSecond > 0
+    ? `${tokensPerSecond < 10 ? tokensPerSecond.toFixed(1) : Math.round(tokensPerSecond).toLocaleString('en-US')} tokens/s`
+    : undefined;
+
+/** 512 KB / 3.6 MB / 1.2 GB */
+export const megabytes = (value: number): string => {
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} GB`;
+  if (value >= 1) return `${value.toFixed(1)} MB`;
+  return value > 0 ? `${Math.max(1, Math.round(value * 1024))} KB` : '0 MB';
+};
+
+const MODEL_TYPES: Record<string, string> = { llm: 'Text', diffusion: 'Images', vision: 'Vision' };
+
+export const modelType = (type: string | undefined): string => MODEL_TYPES[type ?? 'llm'] ?? 'Text';
+
+export const modelPlace = (model: { server?: string; device?: string }): string =>
+  model.server ? `Server ${model.server}` : model.device === 'gpu' ? 'This computer, GPU' : 'This computer, CPU';

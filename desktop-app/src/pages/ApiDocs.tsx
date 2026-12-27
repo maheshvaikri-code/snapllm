@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Copy, CheckCircle, Server, Book } from 'lucide-react';
+import { Copy, CheckCircle, Server } from 'lucide-react';
 import { getApiBaseUrl } from '../lib/api';
 
 interface EndpointExample {
@@ -339,11 +339,11 @@ data: [DONE]`,
   const CopyButton = ({ text, id }: { text: string; id: string }) => (
     <button
       onClick={() => copyToClipboard(text, id)}
-      className="p-2 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded transition-colors"
+      className="p-2 text-surface-500 hover:bg-surface-100 dark:hover:bg-surface-700 rounded transition-colors"
       title="Copy to clipboard"
     >
       {copiedId === id ? (
-        <CheckCircle className="w-4 h-4 text-green-600" />
+        <CheckCircle className="w-4 h-4 text-success-600" />
       ) : (
         <Copy className="w-4 h-4" />
       )}
@@ -351,49 +351,48 @@ data: [DONE]`,
   );
 
   return (
-    <div className="p-6 max-w-6xl mx-auto">
+    <div className="max-w-5xl">
       {/* Header */}
       <div className="mb-8">
         <div className="flex items-center gap-3 mb-2">
-          <Book className="w-8 h-8 text-indigo-600" />
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">API Reference</h1>
+          <h1 className="text-2xl font-bold text-surface-900 dark:text-white">API Docs</h1>
         </div>
-        <p className="text-gray-600 dark:text-gray-300">
+        <p className="text-surface-600 dark:text-surface-300">
           Examples for the most used endpoints. The{' '}
           <a href={`${serverUrl}/api/v1/openapi.json`} target="_blank" rel="noreferrer"
-            className="text-indigo-600 dark:text-indigo-400 underline">OpenAPI file</a>{' '}
+            className="text-brand-600 dark:text-brand-400 underline">OpenAPI file</a>{' '}
           describes all of them. Import its address into Postman or Insomnia, or generate a client from it.
         </p>
       </div>
 
       {/* Server Info */}
-      <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-6 mb-8">
+      <div className="card p-6 mb-8">
         <div className="flex items-center gap-3 mb-4">
-          <Server className="w-6 h-6 text-indigo-600" />
-          <h2 className="text-xl font-semibold text-gray-900">Server Information</h2>
+          <Server className="w-6 h-6 text-brand-600 dark:text-brand-400" />
+          <h2 className="text-xl font-semibold text-surface-900 dark:text-white">Server Information</h2>
         </div>
         <div className="space-y-3">
           <div>
-            <label className="text-sm font-medium text-gray-700 block mb-1">
+            <label className="text-sm font-medium text-surface-700 dark:text-surface-300 block mb-1">
               Base URL
             </label>
-            <div className="flex items-center gap-2 bg-white border border-gray-300 rounded-lg p-3">
-              <code className="flex-1 text-indigo-600 font-mono text-sm">
+            <div className="flex items-center gap-2 bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 rounded-lg p-3">
+              <code className="flex-1 min-w-0 break-all font-mono text-sm text-surface-900 dark:text-white">
                 {serverUrl}
               </code>
               <CopyButton text={serverUrl} id="base-url" />
             </div>
           </div>
-          <div className="text-sm text-gray-600">
+          <div className="text-sm text-surface-600 dark:text-surface-300">
             <p className="mb-2">
               <strong>OpenAI Compatibility:</strong> All endpoints under{' '}
-              <code className="bg-white px-2 py-1 rounded text-indigo-600">/v1/*</code>{' '}
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all text-brand-600 dark:text-brand-400">/v1/*</code>{' '}
               follow OpenAI API conventions
             </p>
             <p>
               <strong>Chain-of-Thought:</strong> Reasoning tags like{' '}
-              <code className="bg-white px-2 py-1 rounded">&lt;think&gt;</code> and{' '}
-              <code className="bg-white px-2 py-1 rounded">&lt;|channel|&gt;</code> are preserved
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">&lt;think&gt;</code> and{' '}
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">&lt;|channel|&gt;</code> are preserved
               in responses for AI systems
             </p>
           </div>
@@ -405,25 +404,25 @@ data: [DONE]`,
         {endpoints.map((endpoint, idx) => (
           <div
             key={idx}
-            className="bg-white border border-gray-200 rounded-lg overflow-hidden"
+            className="card overflow-hidden"
           >
             {/* Endpoint Header */}
-            <div className="bg-gray-50 border-b border-gray-200 p-4">
+            <div className="border-b border-surface-200 dark:border-surface-800 p-4">
               <div className="flex items-center gap-3 mb-2">
                 <span
                   className={`px-3 py-1 rounded-md text-xs font-semibold ${
                     endpoint.method === 'GET'
-                      ? 'bg-green-100 text-green-800'
-                      : 'bg-blue-100 text-blue-800'
+                      ? 'bg-success-100 text-success-800 dark:bg-success-900/30 dark:text-success-300'
+                      : 'bg-brand-100 text-brand-800 dark:bg-brand-900/30 dark:text-brand-300'
                   }`}
                 >
                   {endpoint.method}
                 </span>
-                <code className="text-sm font-mono text-gray-900">
+                <code className="min-w-0 break-all text-sm font-mono text-surface-900 dark:text-white">
                   {endpoint.path}
                 </code>
               </div>
-              <p className="text-sm text-gray-600">{endpoint.description}</p>
+              <p className="text-sm text-surface-600 dark:text-surface-300">{endpoint.description}</p>
             </div>
 
             {/* Endpoint Body */}
@@ -432,10 +431,10 @@ data: [DONE]`,
               {endpoint.requestBody && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-semibold text-gray-700">Request Body</h3>
+                    <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">Request Body</h3>
                     <CopyButton text={endpoint.requestBody} id={`req-${idx}`} />
                   </div>
-                  <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                  <pre tabIndex={0} className="bg-surface-950 text-surface-100 p-4 rounded-lg overflow-x-auto text-xs">
                     <code>{endpoint.requestBody}</code>
                   </pre>
                 </div>
@@ -445,10 +444,10 @@ data: [DONE]`,
               {endpoint.responseBody && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-semibold text-gray-700">Response</h3>
+                    <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">Response</h3>
                     <CopyButton text={endpoint.responseBody} id={`res-${idx}`} />
                   </div>
-                  <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                  <pre tabIndex={0} className="bg-surface-950 text-surface-100 p-4 rounded-lg overflow-x-auto text-xs">
                     <code>{endpoint.responseBody}</code>
                   </pre>
                 </div>
@@ -457,10 +456,10 @@ data: [DONE]`,
               {/* cURL Example */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-sm font-semibold text-gray-700">cURL Example</h3>
+                  <h3 className="text-sm font-semibold text-surface-700 dark:text-surface-300">cURL Example</h3>
                   <CopyButton text={endpoint.curlExample} id={`curl-${idx}`} />
                 </div>
-                <pre tabIndex={0} className="bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto text-xs">
+                <pre tabIndex={0} className="bg-surface-950 text-surface-100 p-4 rounded-lg overflow-x-auto text-xs">
                   <code>{endpoint.curlExample}</code>
                 </pre>
               </div>
@@ -470,42 +469,42 @@ data: [DONE]`,
       </div>
 
       {/* Footer Notes */}
-      <div className="mt-8 p-6 bg-gray-50 border border-gray-200 rounded-lg">
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">Integration Notes</h2>
-        <ul className="space-y-2 text-sm text-gray-700">
+      <div className="mt-8 p-6 card">
+        <h2 className="text-lg font-semibold text-surface-900 dark:text-white mb-3">Integration Notes</h2>
+        <ul className="space-y-2 text-sm text-surface-700 dark:text-surface-300">
           <li className="flex items-start gap-2">
-            <span className="text-indigo-600 font-bold">•</span>
+            <span className="text-brand-600 dark:text-brand-400 font-bold">•</span>
             <span>
               <strong>OpenAI SDK Compatible:</strong> Use the OpenAI Python/JavaScript SDK by
-              setting <code className="bg-white px-2 py-1 rounded">base_url="{serverUrl}/v1"</code>
+              setting <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">base_url="{serverUrl}/v1"</code>
             </span>
           </li>
           <li className="flex items-start gap-2">
-            <span className="text-indigo-600 font-bold">•</span>
+            <span className="text-brand-600 dark:text-brand-400 font-bold">•</span>
             <span>
-              <strong>Streaming:</strong> Set <code className="bg-white px-2 py-1 rounded">stream: true</code>{' '}
+              <strong>Streaming:</strong> Set <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">stream: true</code>{' '}
               for token-by-token responses using Server-Sent Events (SSE)
             </span>
           </li>
           <li className="flex items-start gap-2">
-            <span className="text-indigo-600 font-bold">•</span>
+            <span className="text-brand-600 dark:text-brand-400 font-bold">•</span>
             <span>
               <strong>Chain-of-Thought:</strong> Reasoning tags are preserved. Filter display-side using{' '}
-              <code className="bg-white px-2 py-1 rounded">filterChainOfThought()</code> utility
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">filterChainOfThought()</code> utility
             </span>
           </li>
           <li className="flex items-start gap-2">
-            <span className="text-indigo-600 font-bold">•</span>
+            <span className="text-brand-600 dark:text-brand-400 font-bold">•</span>
             <span>
               <strong>Where a model runs:</strong> When loading, set{' '}
-              <code className="bg-white px-2 py-1 rounded">strategy</code> to "auto", "cpu" or "gpu"
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">strategy</code> to "auto", "cpu" or "gpu"
             </span>
           </li>
           <li className="flex items-start gap-2">
-            <span className="text-indigo-600 font-bold">•</span>
+            <span className="text-brand-600 dark:text-brand-400 font-bold">•</span>
             <span>
               <strong>Max Tokens:</strong> Chats end after 2,000 tokens if not specified. Set{' '}
-              <code className="bg-white px-2 py-1 rounded">max_tokens</code> for shorter or longer
+              <code className="bg-surface-100 dark:bg-surface-800 px-1.5 py-0.5 rounded break-all">max_tokens</code> for shorter or longer
               answers (up to 32,768)
             </span>
           </li>

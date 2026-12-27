@@ -54,7 +54,7 @@ export default function ApiKeys() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="min-w-64 flex-1">
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">API Keys</h1>
           <p className="text-surface-500">
             Give each person or app its own key. The role decides what a key can do. The admin key is in{' '}
