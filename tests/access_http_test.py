@@ -1501,6 +1501,7 @@ def check_contexts(server):
     check(call("POST", "/api/v1/models/switch", {"model_id": "small"})[0] == 200, "switch the model")
     check(call("POST", "/api/v1/models/switch", {"model_id": "none"})[0] == 404, "switch to an unknown model")
 
+    before = call("GET", "/api/v1/server/metrics")[1]["total_requests"]
     document = {"content": "a", "name": "Dog", "model_id": "small"}
     status, made = call("POST", "/api/v1/contexts/ingest", document)
     check(status == 201 and made["token_count"] > 0, "ingest", made)
@@ -1513,6 +1514,8 @@ def check_contexts(server):
     ask = {"query": "a", "max_tokens": 5}
     status, answer = call("POST", path + "/query", ask)
     check(status == 200 and answer["usage"]["generated_tokens"] > 0, "ask about a context", answer)
+    after = call("GET", "/api/v1/server/metrics")[1]["total_requests"]
+    check(after == before + 3, "documents and their questions count as requests", (before, after))
     status, events = call("POST", path + "/query", {**ask, "stream": True})
     check(status == 200 and events.rstrip().endswith("data: [DONE]"), "streamed answer about a context", events)
     check(call("POST", path + "/query", {})[0] == 400, "a question is needed")

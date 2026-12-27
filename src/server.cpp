@@ -5175,6 +5175,7 @@ void SnapLLMServer::handle_websocket_upgrade(const httplib::Request& req, httpli
 
 void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
+    total_requests_++;
     // === INFERENCE GATE: Context ingestion runs inference to build KV cache ===
     if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
         total_errors_++;
@@ -5421,6 +5422,7 @@ void SnapLLMServer::handle_context_get(const httplib::Request& req, httplib::Res
 
 void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::Response& res, const std::string& context_id) {
     const Caller caller = identify(req);
+    total_requests_++;
     // === INFERENCE GATE: Context query runs inference ===
     if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
         total_errors_++;

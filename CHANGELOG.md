@@ -4,6 +4,17 @@
 
 - Compare the speed and memory of each pull request with `main` in CI, and warn if something got
   clearly worse. `scripts/compare_speed.py` does the same with any two programs.
+- Make the web UI clearer. Pages show only what the server reports, in plain words and with
+  units; figures that were estimated or invented are gone, such as cache tiers on the
+  Dashboard, model details guessed from a file name, and quality scores in A/B Compare.
+  Settings and buttons without an effect are gone as well. The menu has five groups, and all
+  pages fit on a phone. API Docs follows the dark theme.
+- Fix answers under the wrong prompt in Batch Processing when a prompt was empty, and the
+  model switcher, which could switch to another model than the highlighted one.
+- Count reading a document and asking about it in `total_requests` of
+  `/api/v1/server/metrics`, as the Usage page already did.
+- The settings `max_models`, `default_ram_budget_mb`, `default_strategy` and `enable_gpu` are
+  still saved, but the API description now says that they have no effect.
 - Add a description of the whole API as an OpenAPI 3.1 file, `docs/openapi.json`. The server
   returns it at `/api/v1/openapi.json`, for Postman, client generators and similar tools. Tests
   compare it with every request and reply, so it stays correct.
@@ -320,6 +331,17 @@ downloads, this release also includes the changes listed under 1.17.42 to 1.17.4
 
 ## Unreleased
 
+- Make the web UI clearer. Pages show only what the server reports, in plain words and with
+  units; figures that were estimated or invented are gone, such as cache tiers on the
+  Dashboard, model details guessed from a file name, and quality scores in A/B Compare.
+  Settings and buttons without an effect are gone as well. The menu has five groups, and all
+  pages fit on a phone. API Docs follows the dark theme.
+- Fix answers under the wrong prompt in Batch Processing when a prompt was empty, and the
+  model switcher, which could switch to another model than the highlighted one.
+- Count reading a document and asking about it in `total_requests` of
+  `/api/v1/server/metrics`, as the Usage page already did.
+- The settings `max_models`, `default_ram_budget_mb`, `default_strategy` and `enable_gpu` are
+  still saved, but the API description now says that they have no effect.
 - Keep live UI queries polling after transient API errors so recovered daemon
   state and metrics reconcile without a manual refresh.
 

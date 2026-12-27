@@ -64,8 +64,7 @@ test('dialogs are accessible, keep the keyboard inside and return it', async ({ 
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
     ['/keys', /New key/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
-    ['/models', /Runtime Config/], ['/models', /^tiny$/], ['/keys', /Search \(⌘K\)/],
-    ['/keys', /Select Model|models loaded/],
+    ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];
   for (const [path, name] of dialogs) {
@@ -89,16 +88,12 @@ test('dialogs are accessible, keep the keyboard inside and return it', async ({ 
 test('the keyboard is enough to get around', async ({ page }) => {
   await connect(page);
   await page.goto('/models');
-  await expect(page.getByRole('button', { name: 'tiny', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Unload tiny' })).toBeVisible();
 
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('main')).toBeFocused();
-
-  // Cards open with the button in them
-  await page.getByRole('button', { name: 'tiny', exact: true }).press('Enter');
-  await expect(page.getByRole('heading', { name: 'Capabilities' })).toBeVisible();
 
   await page.goto('/keys');
   await page.keyboard.press('ControlOrMeta+k');

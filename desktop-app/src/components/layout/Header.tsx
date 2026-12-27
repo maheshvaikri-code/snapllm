@@ -13,12 +13,9 @@ import {
   Moon,
   Sun,
   Monitor,
-  Zap,
   ChevronDown,
   Check,
   Cpu,
-  HardDrive,
-  Activity,
   CheckCircle2,
   AlertTriangle,
   AlertCircle,
@@ -27,6 +24,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { speed } from '../../lib/format';
 import { getConfig, handleApiError, signOut } from '../../lib/api';
 import { roleTitle, useMe } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
@@ -34,36 +32,36 @@ import { IconButton, Badge } from '../ui';
 import { ModelQuickSwitcher } from '../models/ModelQuickSwitcher';
 
 // Page titles mapping
-const pageTitles: Record<string, { title: string; description: string }> = {
-  '/': { title: 'Dashboard', description: 'System overview and health monitoring' },
-  '/chat': { title: 'Chat', description: 'Text generation with LLMs' },
-  '/images': { title: 'Image Studio', description: 'Generate images with Stable Diffusion' },
-  '/vision': { title: 'Vision', description: 'Multimodal image understanding' },
-  '/contexts': { title: 'Contexts', description: 'Manage reusable KV cache contexts' },
-  '/models': { title: 'Model Hub', description: 'Load and manage AI models' },
-  '/compare': { title: 'A/B Compare', description: 'Compare model outputs side by side' },
-  '/switch': { title: 'Quick Switch', description: 'Ultra-fast model switching' },
-  '/routes': { title: 'Routes', description: 'Names that stand for models' },
-  '/servers': { title: 'Servers', description: 'Models on other servers' },
-  '/playground': { title: 'API Playground', description: 'Interactive API testing' },
-  '/batch': { title: 'Batch Processing', description: 'Process multiple prompts' },
-  '/metrics': { title: 'Metrics', description: 'Performance analytics and monitoring' },
-  '/keys': { title: 'API Keys', description: 'Keys and limits for people and apps' },
-  '/sign-on': { title: 'Single Sign-On', description: 'Sign in with company accounts' },
-  '/usage': { title: 'Usage', description: 'Requests and tokens' },
-  '/audit': { title: 'Audit Log', description: 'Who changed what' },
-  '/docs/api': { title: 'API Docs', description: 'Local API endpoint reference' },
-  '/settings': { title: 'Server Settings', description: 'Runtime defaults and feature flags' },
-  '/about': { title: 'About', description: 'Legacy server snapshot and build highlights' },
-  '/help': { title: 'Help & Docs', description: 'Documentation and support' },
+const pageTitles: Record<string, string> = {
+  '/': 'Dashboard',
+  '/chat': 'Chat',
+  '/images': 'Images',
+  '/vision': 'Vision',
+  '/contexts': 'Contexts',
+  '/models': 'Models',
+  '/compare': 'A/B Compare',
+  '/switch': 'Quick Switch',
+  '/routes': 'Routes',
+  '/servers': 'Servers',
+  '/playground': 'API Playground',
+  '/batch': 'Batch Processing',
+  '/metrics': 'Metrics',
+  '/keys': 'API Keys',
+  '/sign-on': 'Single Sign-On',
+  '/usage': 'Usage',
+  '/audit': 'Audit Log',
+  '/docs/api': 'API Docs',
+  '/settings': 'Server Settings',
+  '/about': 'About',
+  '/help': 'Help & Docs',
 };
 
 export const Header: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { theme, setTheme, setCommandPaletteOpen, notifications, markNotificationRead, clearNotifications } = useAppStore();
-  const { models, activeModelId, setActiveModel } = useModelStore();
-  const { systemMetrics, isConnected } = useMetricsStore();
+  const { models, activeModelId } = useModelStore();
+  const { isConnected } = useMetricsStore();
   const me = useMe();
   const readsConfig = me === undefined || me.role === 'admin' || me.role === 'operator';
   const { data: config } = useQuery({ queryKey: ['config'], queryFn: getConfig, enabled: isConnected && readsConfig });
@@ -72,12 +70,12 @@ export const Header: React.FC = () => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showThemeMenu, setShowThemeMenu] = useState(false);
 
-  const pageInfo = pageTitles[location.pathname] || { title: 'SnapLLM', description: '' };
+  const pageTitle = pageTitles[location.pathname] ?? 'SnapLLM';
   const activeModel = models.find((m) => m.id === activeModelId);
-  const loadedModels = models.filter((m) => m.status === 'ready');
+  const lastSpeed = speed(activeModel?.performance?.tokensPerSecond);
   const unreadNotifications = notifications.filter((n) => !n.read).length;
 
-  useEffect(() => { document.title = pageInfo.title === 'SnapLLM' ? 'SnapLLM' : `${pageInfo.title} - SnapLLM`; }, [pageInfo.title]);
+  useEffect(() => { document.title = pageTitle === 'SnapLLM' ? 'SnapLLM' : `${pageTitle} - SnapLLM`; }, [pageTitle]);
 
   useEffect(() => {
     if (!showNotifications && !showThemeMenu) return;
@@ -98,69 +96,26 @@ export const Header: React.FC = () => {
 
   return (
     <header className="header">
-      {/* Left Section - Page Title & Breadcrumb */}
-      <div className="flex items-center gap-4">
-        <div>
-          <h1 className="text-lg font-semibold text-surface-900 dark:text-surface-100">
-            {pageInfo.title}
-          </h1>
-          <p className="text-sm text-surface-500">{pageInfo.description}</p>
-        </div>
-      </div>
-
-      {/* Center Section - Quick Model Switcher */}
-      <div className="flex-1 max-w-xl mx-8">
-        <button
+      {/* The model that answers when none is chosen. A chat has its own choice */}
+      <div className="min-w-0 flex-1 max-w-md mr-3">
+        {location.pathname !== '/chat' && <button
           onClick={() => setShowModelSwitcher(true)}
-          className={clsx(
-            'w-full flex items-center gap-3 px-4 py-2.5 rounded-xl',
-            'bg-surface-100 dark:bg-surface-800',
-            'border border-surface-200 dark:border-surface-700',
-            'hover:border-brand-500 dark:hover:border-brand-500',
-            'transition-all duration-200',
-            'group'
-          )}
+          aria-haspopup="dialog"
+          className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 hover:border-brand-500 dark:hover:border-brand-500 transition-colors"
         >
-          <div className="flex items-center gap-2 flex-1">
-            <div className={clsx(
-              'w-8 h-8 rounded-lg flex items-center justify-center',
-              activeModel
-                ? 'bg-gradient-to-br from-brand-500/20 to-ai-purple/20'
-                : 'bg-surface-200 dark:bg-surface-700'
-            )}>
-              <Cpu className={clsx(
-                'w-4 h-4',
-                activeModel ? 'text-brand-600 dark:text-brand-400' : 'text-surface-400'
-              )} />
-            </div>
-
-            <div className="flex-1 min-w-0 text-left">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-sm font-medium text-surface-900 dark:text-surface-100">
-                  {activeModel?.name || 'Select Model'}
-                </span>
-                {activeModel && (
-                  <Badge variant="success" dot>
-                    {activeModel.performance?.tokensPerSecond?.toFixed(0) || '—'} tok/s
-                  </Badge>
-                )}
-              </div>
-              <span className="block truncate text-xs text-surface-600 dark:text-surface-300">
-                {loadedModels.length} models loaded • Press{' '}
-                <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-700 rounded text-2xs">⌘K</kbd>
-                {' '}to switch
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-warning-500" />
-            <span className="text-xs font-medium text-warning-600 dark:text-warning-400">
-              loaded
+          <Cpu className={clsx('w-5 h-5 shrink-0', activeModel ? 'text-brand-600 dark:text-brand-400' : 'text-surface-400')} />
+          <span className="flex-1 min-w-0">
+            <span className="hidden sm:block text-xs leading-4 text-surface-600 dark:text-surface-300">
+              {activeModel ? 'Active model' : 'No model chosen'}
             </span>
-            <ChevronDown className="w-4 h-4 text-surface-400 group-hover:text-surface-600" />
-          </div>
-        </button>
+            <span className="block truncate text-sm font-medium text-surface-900 dark:text-surface-100">
+              {activeModel?.name ?? 'Choose a model'}
+            </span>
+            {activeModel && <span className="sr-only">Switch model</span>}
+          </span>
+          {lastSpeed && <span className="hidden lg:block text-xs text-surface-600 dark:text-surface-300" title="Speed of the last answer">{lastSpeed}</span>}
+          <ChevronDown className="w-4 h-4 shrink-0 text-surface-500" />
+        </button>}
       </div>
 
       {/* Right Section - Actions */}
@@ -182,36 +137,13 @@ export const Header: React.FC = () => {
         )}
         {/* Whether chats can go to the internet */}
         {config && (
-          <div className="hidden lg:flex items-center">
+          <div
+            className="hidden lg:flex items-center"
+            title={config.cloud_providers ? 'Chats can go to the cloud providers you connected' : 'Chats never go to cloud providers'}
+          >
             <Badge variant={config.cloud_providers ? 'warning' : 'info'}>
               {config.cloud_providers ? 'Cloud allowed' : 'No cloud'}
             </Badge>
-          </div>
-        )}
-
-        {/* System Status */}
-        {systemMetrics && (
-          <div className="hidden lg:flex items-center gap-4 px-3 py-1.5 rounded-lg bg-surface-100 dark:bg-surface-800 mr-2">
-            <div className="flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-surface-400" />
-              <span className="text-xs text-surface-600 dark:text-surface-400">
-                {systemMetrics.cpuUsage?.toFixed(0) || 0}%
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <HardDrive className="w-3.5 h-3.5 text-surface-400" />
-              <span className="text-xs text-surface-600 dark:text-surface-400">
-                {(systemMetrics.memoryTotal ? ((systemMetrics.memoryUsage || 0) / systemMetrics.memoryTotal) * 100 : 0).toFixed(0)}%
-              </span>
-            </div>
-            {systemMetrics.gpuUsage !== undefined && (
-              <div className="flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-brand-500" />
-                <span className="text-xs text-brand-600 dark:text-brand-400">
-                  GPU {systemMetrics.gpuUsage?.toFixed(0) || 0}%
-                </span>
-              </div>
-            )}
           </div>
         )}
 
@@ -366,7 +298,7 @@ export const Header: React.FC = () => {
         onClose={() => setShowModelSwitcher(false)}
       />
       {/* Tells screen readers that another page is shown */}
-      <p role="status" className="sr-only">{pageInfo.title}</p>
+      <p role="status" className="sr-only">{pageTitle}</p>
     </header>
   );
 };

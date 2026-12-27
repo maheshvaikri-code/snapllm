@@ -16,7 +16,6 @@ import {
   Copy,
   Check,
   RotateCcw,
-  Trash2,
   Download,
   Upload,
   Plus,
@@ -61,6 +60,7 @@ import { listLLMModels, sendChatMessage, StreamingClient, StreamToken } from '..
 import FirstModel from '../components/FirstModel';
 import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { filterChainOfThought, extractChainOfThought, hasChainOfThought } from '../utils/chainOfThought';
+import { speed } from '../lib/format';
 import { useModelStore, useChatStore, useAppStore } from '../store';
 import { Button, IconButton, Badge, Avatar, Card, Tooltip, Toggle, Slider, Textarea } from '../components/ui';
 import { MarkdownRenderer } from '../components/ui/MarkdownRenderer';
@@ -160,7 +160,7 @@ const PRESETS = {
 // ============================================================================
 
 export default function Chat() {
-  const { models, activeModelId, setActiveModel } = useModelStore();
+  const { models, activeModelId } = useModelStore();
   const { theme } = useAppStore();
 
   // Local state
@@ -340,7 +340,6 @@ export default function Chat() {
     const loadedIds = new Set(loadedModels.map((model: any) => model.id));
     if (loadedIds.size === 0) {
       if (selectedModel) setSelectedModel('');
-      if (activeModelId) setActiveModel('');
       return;
     }
     if (!loadedIds.has(selectedModel)) {
@@ -348,9 +347,8 @@ export default function Chat() {
         ? activeModelId
         : loadedModels[0].id;
       setSelectedModel(nextModel);
-      setActiveModel(nextModel);
     }
-  }, [modelsResponse, loadedModels, selectedModel, activeModelId, setActiveModel]);
+  }, [modelsResponse, loadedModels, selectedModel, activeModelId]);
 
   // Chat mutation
   const chatMutation = useMutation({
@@ -461,9 +459,8 @@ export default function Chat() {
       // Auto-select first loaded model if none selected
       const firstModel = loadedModels[0];
       setSelectedModel(firstModel.id);
-      setActiveModel(firstModel.id);
     }
-  }, [activeModelId, selectedModel, loadedModels, setActiveModel]);
+  }, [activeModelId, selectedModel, loadedModels]);
 
   // Handle send
   const handleSend = useCallback(() => {
@@ -926,7 +923,8 @@ export default function Chat() {
   const activeModel = loadedModels.find((m: any) => m.id === selectedModel);
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] overflow-hidden -m-6">
+    <div className="flex h-[calc(100vh-4rem)] overflow-hidden -m-3 md:-m-6">
+      <h1 className="sr-only">Chat</h1>
       {/* Conversation History Sidebar */}
       <AnimatePresence>
         {showHistory && (
@@ -988,8 +986,8 @@ export default function Chat() {
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Chat Header */}
-        <div className="flex items-center justify-between px-6 py-3 border-b border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900">
-          <div className="flex items-center gap-4">
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-6 py-3 border-b border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900">
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             <IconButton
               icon={showHistory ? <PanelRightClose /> : <PanelRightOpen />}
               label="Toggle history"
@@ -997,16 +995,15 @@ export default function Chat() {
             />
 
             {/* Model Selector */}
-            <div className="relative">
+            <div className="relative min-w-0">
               <select
                 value={selectedModel}
                 onChange={(e) => {
                   setSelectedModel(e.target.value);
-                  setActiveModel(e.target.value);
                 }}
                 aria-label="Model"
                 disabled={modelsLoading || loadedModels.length === 0}
-                className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 min-w-[200px]"
+                className="appearance-none pl-10 pr-8 py-2 rounded-xl bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 w-full sm:min-w-[200px]"
               >
                 <option value="">Select model...</option>
                 {loadedModels.map((model: any) => (
@@ -1020,11 +1017,9 @@ export default function Chat() {
             </div>
 
             {activeModel && (
-              <div className="flex items-center gap-2">
+              <div className="hidden sm:flex items-center gap-2">
                 <Badge variant="success" dot>Ready</Badge>
-                <span className="text-xs text-surface-500">
-                  {activeModel.throughput_toks?.toFixed(0) || '—'} tok/s
-                </span>
+                <span className="text-xs text-surface-500">{speed(activeModel.throughput_toks)}</span>
               </div>
             )}
           </div>
@@ -1032,8 +1027,8 @@ export default function Chat() {
           <div className="flex items-center gap-2">
             {messages.length > 0 && (
               <Button variant="ghost" size="sm" onClick={newConversation}>
-                <Trash2 className="w-4 h-4 mr-1.5" />
-                Clear
+                <Plus className="w-4 h-4 mr-1.5" />
+                New chat
               </Button>
             )}
             <IconButton
@@ -1185,7 +1180,7 @@ export default function Chat() {
                       {message.role === 'assistant' && message.tokensPerSecond && (
                         <span className="flex items-center gap-1">
                           <Zap className="w-3 h-3" />
-                          {message.tokensPerSecond.toFixed(1)} tok/s
+                          {speed(message.tokensPerSecond)}
                         </span>
                       )}
                       {message.role === 'assistant' && message.latencyMs && (
@@ -1285,7 +1280,7 @@ export default function Chat() {
                           {/* Live tok/s */}
                           <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-brand-100 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400 text-xs font-medium">
                             <Zap className="w-3 h-3" />
-                            <span>{streamingMetrics.tokensPerSecond.toFixed(1)} tok/s</span>
+                            <span>{speed(streamingMetrics.tokensPerSecond)}</span>
                           </div>
                           {/* Token count */}
                           <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-surface-100 dark:bg-surface-700 text-surface-600 dark:text-surface-300 text-xs">
@@ -1333,7 +1328,7 @@ export default function Chat() {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyPress={handleKeyPress}
-                placeholder={requestModelId ? 'Type your message... (Shift+Enter for new line)' : 'Select a loaded model to start chatting'}
+                placeholder={requestModelId ? 'Type your message' : 'Select a loaded model to start chatting'}
                 disabled={!requestModelId || chatMutation.isPending}
                 rows={1}
                 className="w-full resize-none rounded-2xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 pr-24 text-[15px] placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"

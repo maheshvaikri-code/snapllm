@@ -12,7 +12,6 @@ import {
   Save,
   Server,
   Settings,
-  Sparkles,
   RefreshCw,
   RotateCcw,
   XCircle,
@@ -532,33 +531,25 @@ export default function SettingsPage() {
   }, [baseState, config, formState, isConnected, isDirty, queuedDraft, updateMutation]);
 
   const featureRows = [
-    { key: 'llm', label: 'LLM Inference', description: 'Text and chat generation', enabled: features.llm },
-    { key: 'diffusion', label: 'Diffusion', description: 'Image generation', enabled: features.diffusion },
-    { key: 'vision', label: 'Vision', description: 'Multimodal understanding', enabled: features.vision },
-    { key: 'video', label: 'Video', description: 'Video generation', enabled: features.video },
+    { key: 'llm', label: 'Chat', description: 'Answer questions and write text', enabled: features.llm },
+    { key: 'diffusion', label: 'Images', description: 'Create pictures', enabled: features.diffusion },
+    { key: 'vision', label: 'Vision', description: 'Answer questions about pictures', enabled: features.vision },
+    { key: 'video', label: 'Video', description: 'Create videos', enabled: features.video },
   ];
 
   return (
-    <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-brand-500 to-ai-purple flex items-center justify-center">
-            <Settings className="w-5 h-5 text-white" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-surface-900 dark:text-white">Server Settings</h1>
-            <p className="text-surface-500">
-              Edit the local SnapLLM server configuration and persist it to the config file.
-            </p>
-          </div>
+        <div>
+          <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Server Settings</h1>
+          <p className="text-surface-500">These settings apply to everybody who uses this server.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={isConnected ? 'success' : 'warning'}>
             {isConnected ? 'Connected' : authRequired ? 'API key required' : 'Server offline'}
           </Badge>
-          <Badge variant="default">/api/v1/config</Badge>
           {changedFields.length > 0 && (
-            <Badge variant="warning">{changedFields.length} pending</Badge>
+            <Badge variant="warning">{changedFields.length} not saved</Badge>
           )}
         </div>
       </div>
@@ -566,14 +557,13 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm text-surface-600 dark:text-surface-400">
           {config?.config_path ? (
-            <span className="inline-flex items-center gap-2">
-              <Info className="w-4 h-4" />
-              Config file: <span className="font-mono text-surface-900 dark:text-surface-200">{config.config_path}</span>
+            <span className="break-all">
+              Saved in <span className="font-mono text-surface-900 dark:text-surface-200">{config.config_path}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-2">
               <Info className="w-4 h-4" />
-              Config file path will be detected once the server reports it.
+              The server did not report its settings file yet.
             </span>
           )}
         </div>
@@ -617,7 +607,7 @@ export default function SettingsPage() {
         <Alert variant="warning" title={authRequired ? 'API key required' : 'Server offline'}>
           {authRequired
             ? 'The server is running but needs its API key. Enter it under Connection below and choose Connect.'
-            : 'The server is offline. You can edit values and Save Changes will keep a local draft until the daemon reconnects.'}
+            : 'The server is offline. You can edit values and Save Changes keeps them in this window until the server is back.'}
           <button className="ml-2 underline" onClick={() => void refetchConfig()}>Retry connection</button>
         </Alert>
       )}
@@ -625,8 +615,8 @@ export default function SettingsPage() {
       {isTauriAvailable() && (
         <Card className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Local daemon</h2>
-            <p className="text-sm text-surface-500">Desktop controls for the SnapLLM API process on port 6930.</p>
+            <h2 className="text-lg font-semibold text-surface-900 dark:text-white">SnapLLM on this computer</h2>
+            <p className="text-sm text-surface-500">Start or stop the server that this app uses.</p>
             <p className="mt-1 text-xs font-mono text-surface-500" role="status">{daemonState}</p>
             {daemonError && <p className="mt-1 text-sm text-error-600 dark:text-error-400">{daemonError}</p>}
           </div>
@@ -673,17 +663,16 @@ export default function SettingsPage() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Connection</h2>
-                <p className="text-sm text-surface-500">Network settings for the local API server.</p>
+                <p className="text-sm text-surface-500">Where the server can be reached. Except for the API key, changes here need a restart.</p>
               </div>
-              <Badge variant="info">Restart required</Badge>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Input
-                label="Host"
+                label="Address"
                 value={formState?.host || ''}
                 onChange={(event) => updateField('host', event.target.value)}
                 error={errors.host}
-                hint={hintFor('host', 'Requires server restart')}
+                hint={hintFor('host', '127.0.0.1 allows only this computer, 0.0.0.0 also others')}
                 disabled={managedFields.includes('host')}
                 leftIcon={<Network className="w-4 h-4" />}
               />
@@ -693,39 +682,39 @@ export default function SettingsPage() {
                 value={formState?.port || ''}
                 onChange={(event) => updateField('port', event.target.value)}
                 error={errors.port}
-                hint={hintFor('port', 'Requires server restart')}
+                hint={hintFor('port', 'The number after the colon in the address of the server')}
                 disabled={managedFields.includes('port')}
                 leftIcon={<Server className="w-4 h-4" />}
                 min={1}
                 max={65535}
               />
               <Input
-                label="Request Timeout (seconds)"
+                label="Longest Request (seconds)"
                 type="number"
                 value={formState?.timeout_seconds || ''}
                 onChange={(event) => updateField('timeout_seconds', event.target.value)}
                 error={errors.timeout_seconds}
-                hint="Requires server restart"
+                hint="A request that waits or runs longer is ended"
                 min={30}
                 max={86400}
               />
               <Input
-                label="Max Concurrent Requests"
+                label="Requests at the Same Time"
                 type="number"
                 value={formState?.max_concurrent_requests || ''}
                 onChange={(event) => updateField('max_concurrent_requests', event.target.value)}
                 error={errors.max_concurrent_requests}
-                hint="Requires server restart"
+                hint="All kinds of requests, also those that only read a page"
                 min={1}
                 max={128}
               />
               <Input
-                label="Simultaneous Inference Slots"
+                label="Models Working at the Same Time"
                 type="number"
                 value={formState?.max_active_inferences || ''}
                 onChange={(event) => updateField('max_active_inferences', event.target.value)}
                 error={errors.max_active_inferences}
-                hint="For images, contexts and different models. Chats with one model share a slot."
+                hint="Chats with the same model count as one. More need more memory and make each one slower."
                 leftIcon={<Cpu className="w-4 h-4" />}
                 min={1}
                 max={parseInteger(formState?.max_concurrent_requests || '128') || 128}
@@ -804,14 +793,14 @@ export default function SettingsPage() {
             <Toggle
               checked={formState?.cors_enabled ?? true}
               onChange={(value) => updateField('cors_enabled', value)}
-              label="Enable CORS"
-              description="Allow browser clients to access the API from other origins. Requires restart."
+              label="Allow Web Pages (CORS)"
+              description="Lets approved web pages on other addresses use this server from a browser."
             />
           </Card>
 
           <Card className="space-y-5">
             <div>
-              <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Workspace & Models</h2>
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Models and chats</h2>
               <p className="text-sm text-surface-500">Folders on the computer running the server.</p>
               <p className="mt-1 text-xs text-surface-500">
                 In Docker, use paths inside the container, such as <code className="font-mono">/models</code> or a folder below it.
@@ -820,16 +809,16 @@ export default function SettingsPage() {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Input
-                label="Workspace Root"
+                label="Workspace Folder"
                 value={formState?.workspace_root || ''}
                 onChange={(event) => updateField('workspace_root', event.target.value)}
                 error={errors.workspace_root}
-                hint={hintFor('workspace_root', 'Requires server restart')}
+                hint={hintFor('workspace_root', 'For saved documents and created images. Needs a restart.')}
                 disabled={managedFields.includes('workspace_root')}
                 leftIcon={<HardDrive className="w-4 h-4" />}
               />
               <Input
-                label="Default Models Path"
+                label="Models Folder"
                 value={formState?.default_models_path || ''}
                 onChange={(event) => updateField('default_models_path', event.target.value)}
                 error={errors.default_models_path}
@@ -838,51 +827,13 @@ export default function SettingsPage() {
               />
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Input
-                label="Max Models"
-                type="number"
-                value={formState?.max_models || ''}
-                onChange={(event) => updateField('max_models', event.target.value)}
-                error={errors.max_models}
-                hint="UI limit for concurrent models"
-                min={1}
-                max={64}
-              />
-              <Input
-                label="Default RAM Budget (MB)"
-                type="number"
-                value={formState?.default_ram_budget_mb || ''}
-                onChange={(event) => updateField('default_ram_budget_mb', event.target.value)}
-                error={errors.default_ram_budget_mb}
-                hint="Helps size model cache allocations"
-                min={512}
-                max={1048576}
-              />
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Select
-                label="Default Strategy"
-                options={STRATEGY_OPTIONS}
-                value={formState?.default_strategy || 'balanced'}
-                onChange={(event) => updateField('default_strategy', event.target.value)}
-                error={errors.default_strategy}
-                hint="Used when loading new models"
-              />
-              <Select
-                label="Cache Precision"
+                label="Chat Memory Precision"
                 options={PRECISION_OPTIONS}
                 value={formState?.cache_precision || 'fp8'}
                 onChange={(event) => updateField('cache_precision', event.target.value as CachePrecision)}
-                hint="Memory used per conversation. Applies to the next request; reload vision models. Model files keep their own precision."
+                hint="Lower precision needs less memory for each chat. Used from the next request on; vision models must be loaded again."
               />
-              <div className="flex items-center">
-                <Toggle
-                  checked={formState?.enable_gpu ?? true}
-                  onChange={(value) => updateField('enable_gpu', value)}
-                  label="GPU Enabled"
-                  description="Defaults to GPU if available"
-                />
-              </div>
             </div>
             <div className="border-t border-surface-200 dark:border-surface-700 pt-4 space-y-4">
               <Toggle
@@ -894,8 +845,8 @@ export default function SettingsPage() {
               <Toggle
                 checked={formState?.context_compaction ?? true}
                 onChange={(value) => updateField('context_compaction', value)}
-                label="Context Compaction"
-                description="Summarize older messages when a chat gets long. When off, the oldest messages are left out once the chat is full."
+                label="Summarize Long Chats"
+                description="Older messages are summarized when a chat gets long. When off, the oldest ones are left out once the chat is full."
               />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Input
@@ -906,10 +857,10 @@ export default function SettingsPage() {
                   value={formState?.chat_context_size || ''}
                   onChange={(event) => updateField('chat_context_size', event.target.value)}
                   error={errors.chat_context_size}
-                  hint="How much of a chat or an ingested document the model can see. Larger sizes use more memory."
+                  hint="How much of a chat or a saved document the model can see. Larger sizes use more memory."
                 />
                 <Input
-                  label="Compact When Full (%)"
+                  label="Summarize When Full (%)"
                   type="number"
                   min={50}
                   max={90}
@@ -917,7 +868,7 @@ export default function SettingsPage() {
                   onChange={(event) => updateField('compaction_percent', event.target.value)}
                   error={errors.compaction_percent}
                   disabled={!(formState?.context_compaction ?? true)}
-                  hint="Lower values compact sooner."
+                  hint="Lower values summarize sooner."
                 />
                 <Input
                   label="Chats at the Same Time"
@@ -943,59 +894,9 @@ export default function SettingsPage() {
             </div>
           </Card>
 
-          <Card className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Recommended Targets</h2>
-                <p className="text-sm text-surface-500">Hardware-aware guidance from the server.</p>
-              </div>
-              <Badge variant="info">Advisory</Badge>
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
-                <p className="text-xs text-surface-500">RAM Budget</p>
-                <p className="text-lg font-semibold text-surface-900 dark:text-white">
-                  {formatGb(recommendations?.recommended_ram_budget_mb)}
-                </p>
-              </div>
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
-                <p className="text-xs text-surface-500">Strategy</p>
-                <p className="text-lg font-semibold text-surface-900 dark:text-white capitalize">
-                  {formatValue(recommendations?.recommended_strategy)}
-                </p>
-              </div>
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
-                <p className="text-xs text-surface-500">System RAM</p>
-                <p className="text-lg font-semibold text-surface-900 dark:text-white">
-                  {formatValue(recommendations?.total_ram_gb ? `${recommendations.total_ram_gb.toFixed(1)} GB` : undefined)}
-                </p>
-              </div>
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800">
-                <p className="text-xs text-surface-500">Max Concurrent Models</p>
-                <p className="text-lg font-semibold text-surface-900 dark:text-white">
-                  {formatValue(recommendations?.max_concurrent_models)}
-                </p>
-              </div>
-            </div>
-          </Card>
         </div>
 
         <div className="space-y-6">
-          <Card variant="gradient" padding="lg" className="border border-brand-200/60 dark:border-brand-800/60">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-lg bg-brand-100 dark:bg-brand-900/30 flex items-center justify-center">
-                <Info className="w-5 h-5 text-brand-600 dark:text-brand-400" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-surface-900 dark:text-white">Configuration details</p>
-                <p className="text-sm text-surface-600 dark:text-surface-400">
-                  Updates are written to the config file and applied immediately when possible. Fields
-                  marked as restart-required will take effect after restarting the server.
-                </p>
-              </div>
-            </div>
-          </Card>
-
           <BackupCard
             disabled={!isConnected || daemonBusy}
             canRestart={canRestart}
@@ -1005,10 +906,9 @@ export default function SettingsPage() {
           <Card className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Feature Flags</h2>
-                <p className="text-sm text-surface-500">Capabilities detected in the running build.</p>
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white">What this server can do</h2>
+                <p className="text-sm text-surface-500">Fixed when SnapLLM was built; models are needed for each.</p>
               </div>
-              <Badge variant="default">Runtime</Badge>
             </div>
             <div className="grid grid-cols-1 gap-3">
               {featureRows.map((feature) => {
@@ -1017,11 +917,11 @@ export default function SettingsPage() {
                 return (
                   <div key={feature.key} className="flex items-center justify-between p-3 rounded-lg border border-surface-200 dark:border-surface-700">
                     <div className="flex items-center gap-3">
-                      <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${enabled ? 'bg-success-100 dark:bg-success-900/30' : disabled ? 'bg-error-100 dark:bg-error-900/30' : 'bg-surface-100 dark:bg-surface-800'}`}>
+                      <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${enabled ? 'bg-success-100 dark:bg-success-900/30' : disabled ? 'bg-surface-100 dark:bg-surface-800' : 'bg-surface-100 dark:bg-surface-800'}`}>
                         {enabled ? (
                           <CheckCircle2 className="w-4 h-4 text-success-600 dark:text-success-400" />
                         ) : disabled ? (
-                          <XCircle className="w-4 h-4 text-error-600 dark:text-error-400" />
+                          <XCircle className="w-4 h-4 text-surface-500" />
                         ) : (
                           <AlertTriangle className="w-4 h-4 text-surface-400" />
                         )}
@@ -1031,50 +931,12 @@ export default function SettingsPage() {
                         <p className="text-xs text-surface-500">{feature.description}</p>
                       </div>
                     </div>
-                    <Badge variant={enabled ? 'success' : disabled ? 'error' : 'default'}>
-                      {enabled ? 'Enabled' : disabled ? 'Disabled' : 'Unknown'}
+                    <Badge variant={enabled ? 'success' : 'default'}>
+                      {enabled ? 'Yes' : disabled ? 'No' : 'Unknown'}
                     </Badge>
                   </div>
                 );
               })}
-            </div>
-          </Card>
-
-          <Card className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Build Highlights</h2>
-                <p className="text-sm text-surface-500">What this local build is optimized for.</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-3">
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-brand-100 dark:bg-brand-900/30 flex items-center justify-center">
-                  <Cpu className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-medium text-surface-900 dark:text-white">LLM + vPID</p>
-                  <p className="text-xs text-surface-500">Multi-model orchestration</p>
-                </div>
-              </div>
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-warning-100 dark:bg-warning-900/30 flex items-center justify-center">
-                  <Sparkles className="w-4 h-4 text-warning-600 dark:text-warning-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-medium text-surface-900 dark:text-white">Vision + Diffusion</p>
-                  <p className="text-xs text-surface-500">Image understanding and generation</p>
-                </div>
-              </div>
-              <div className="p-3 rounded-lg bg-surface-50 dark:bg-surface-800 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-success-100 dark:bg-success-900/30 flex items-center justify-center">
-                  <Server className="w-4 h-4 text-success-600 dark:text-success-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-medium text-surface-900 dark:text-white">Local API</p>
-                  <p className="text-xs text-surface-500">Loopback by default; API key supported</p>
-                </div>
-              </div>
             </div>
           </Card>
         </div>

@@ -547,6 +547,11 @@
     width: var(--sidebar-width);
   }
 
+  /* Shows that the menu goes on below */
+  .fade-below {
+    mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent);
+  }
+
   .sidebar-collapsed {
     width: var(--sidebar-collapsed-width);
   }
@@ -593,14 +598,6 @@
 
     .header {
       @apply px-3;
-    }
-
-    .header > div:nth-child(2) {
-      display: none;
-    }
-
-    .header p:not([role]) {
-      display: none;
     }
 
     .page {

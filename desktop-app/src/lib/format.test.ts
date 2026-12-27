@@ -1,0 +1,24 @@
+import { describe, expect, it } from 'vitest';
+import { duration, megabytes, milliseconds, modelPlace, modelType, speed } from './format';
+
+describe('format', () => {
+  it('shows durations', () => {
+    expect([0, 59.9, 60, 3600, 11_100, 86_400, 187_200].map(duration))
+      .toEqual(['0 s', '59 s', '1 min', '1 h', '3 h 5 min', '1 d', '2 d 4 h']);
+  });
+  it('shows milliseconds without a long tail', () => {
+    expect([0.31, 123.66136449999999, 1234, 125_000].map(milliseconds)).toEqual(['0.3 ms', '124 ms', '1.2 s', '2 min']);
+  });
+  it('shows no speed before the first answer', () => {
+    expect([undefined, 0, 8.42, 363.8970035786723, 1200].map(speed))
+      .toEqual([undefined, undefined, '8.4 tokens/s', '364 tokens/s', '1,200 tokens/s']);
+  });
+  it('shows sizes', () => {
+    expect([0, 0.5, 3.6, 1229].map(megabytes)).toEqual(['0 MB', '512 KB', '3.6 MB', '1.2 GB']);
+  });
+  it('names models', () => {
+    expect([undefined, 'llm', 'diffusion', 'vision'].map(modelType)).toEqual(['Text', 'Text', 'Images', 'Vision']);
+    expect([{ device: 'gpu' }, { device: 'cpu' }, { device: 'remote', server: 'lab' }].map(modelPlace))
+      .toEqual(['This computer, GPU', 'This computer, CPU', 'Server lab']);
+  });
+});

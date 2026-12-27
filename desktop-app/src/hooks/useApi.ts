@@ -13,7 +13,6 @@ import {
   switchModel,
   generateText,
   generateBatch,
-  getCacheStats,
   handleApiError,
   HealthResponse,
   ModelListResponse,
@@ -25,7 +24,6 @@ import {
   GenerateResponse,
   BatchGenerateRequest,
   BatchGenerateResponse,
-  CacheStatsResponse,
   // vPID L2 Context APIs
   ingestContext,
   listContexts,
@@ -206,18 +204,6 @@ export const useApiErrorHandler = () => {
   };
 
   return { formatError };
-};
-
-/**
- * Hook to get cache statistics for vPID system
- */
-export const useCacheStats = () => {
-  return useQuery<CacheStatsResponse, Error>({
-    queryKey: ['cacheStats'],
-    queryFn: getCacheStats,
-    refetchInterval: 5000,
-    retry: false,
-  });
 };
 
 // ============================================================================

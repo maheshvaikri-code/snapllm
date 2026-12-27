@@ -1024,7 +1024,7 @@ export const Slider: React.FC<SliderProps> = ({
           [&::-webkit-slider-thumb]:hover:scale-110
         "
         style={{
-          background: `linear-gradient(to right, rgb(14 165 233) ${percentage}%, rgb(228 228 231) ${percentage}%)`,
+          background: `linear-gradient(to right, rgb(14 165 233) ${percentage}%, rgb(113 113 122 / 0.35) ${percentage}%)`,
         }}
       />
     </div>
