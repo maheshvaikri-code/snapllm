@@ -176,6 +176,37 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/responses',
+      description: 'Generate an answer in the newer format of OpenAI. Supports streaming, function tools, and text.format for JSON. SnapLLM does not store chats, so send the whole conversation in input; previous_response_id is refused.',
+      requestBody: JSON.stringify({
+        model: 'gpt-oss-20b',
+        instructions: 'Answer in one sentence.',
+        input: 'What is the capital of France?',
+      }, null, 2),
+      responseBody: JSON.stringify({
+        id: 'resp_123',
+        object: 'response',
+        status: 'completed',
+        model: 'gpt-oss-20b',
+        output: [{
+          id: 'msg_123',
+          type: 'message',
+          role: 'assistant',
+          status: 'completed',
+          content: [{ type: 'output_text', text: 'The capital of France is Paris.', annotations: [] }],
+        }],
+        usage: { input_tokens: 24, output_tokens: 8, total_tokens: 32 },
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/responses \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpt-oss-20b",
+    "instructions": "Answer in one sentence.",
+    "input": "What is the capital of France?"
+  }'`,
+    },
+    {
+      method: 'POST',
       path: '/v1/embeddings',
       description: 'Turn texts into vectors (OpenAI-compatible), so that a program can search documents by meaning. The model must be made for this, such as nomic-embed-text or Qwen3-Embedding. input is one text or up to 2048. encoding_format base64 is smaller and faster.',
       requestBody: JSON.stringify({

@@ -32,6 +32,7 @@
 #include <shared_mutex>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <stdexcept>
@@ -655,6 +656,12 @@ private:
     DocumentKeys& keys_;
     std::shared_ptr<IMemoryAllocator> allocator_;
     std::atomic<bool> stopping_{false};
+    // The context whose file is being encrypted. Windows cannot delete a file that is open, so
+    // remove() ends this first. May be locked while mutex_ is held, but not the other way round.
+    std::mutex encrypting_mutex_;
+    std::condition_variable encrypting_changed_;
+    std::string encrypting_;
+    std::atomic<bool> stop_encrypting_{false};
     size_t unreadable_ = 0;  // Only set in the constructor
 
     // Joined before any manager-owned state is destroyed.
@@ -694,6 +701,8 @@ private:
     // Contexts of earlier versions, in the background because they can be large.
     void encrypt_earlier_files(const std::vector<std::string>& context_ids);
     bool encrypt_earlier_file(const std::string& context_id);
+    enum class Copied { Yes, AlreadyEncrypted, No };
+    Copied encrypt_copy(const std::string& context_id, const fs::path& source, const fs::path& copy);
     // Requires exclusive mutex_ ownership.
     void update_access_locked(const std::string& context_id);
     void record_cache_miss();

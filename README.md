@@ -102,6 +102,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
+| **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
@@ -771,6 +772,7 @@ A key has a role: user, viewer, operator or admin; see
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/v1/chat/completions` | Chat completion (OpenAI) |
+| POST | `/v1/responses` | Chat in the newer format of OpenAI |
 | POST | `/v1/embeddings` | Texts as vectors (OpenAI) |
 | POST | `/v1/rerank` | Texts sorted by how well they answer a question (Cohere, Jina) |
 | POST | `/v1/messages` | Chat (Anthropic, Claude Code) |

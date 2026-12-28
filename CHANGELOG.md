@@ -8,6 +8,9 @@
   used by programs through `/api/v1/collections` and `collection` in `/v1/chat/completions`.
   Documents are saved encrypted. A backup contains their key, so that a copy of their folder can
   be used on another computer.
+- Add `/v1/responses`, the newer chat format of OpenAI, for local models, routes, connected servers
+  and cloud providers. It has streaming, reasoning apart from the answer, tools, and answers that
+  match a JSON schema. SnapLLM does not store chats, so each request contains the whole conversation.
 - Encrypt the documents that are saved on the Contexts page, with their names. They use the key
   that is part of a backup. Contexts of earlier versions are encrypted in the background after
   the first start; earlier versions cannot open them any more.

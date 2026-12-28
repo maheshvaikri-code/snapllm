@@ -10,6 +10,7 @@
  *   GET  /health                      - Server health check
  *   GET  /v1/models                   - List models (OpenAI format)
  *   POST /v1/chat/completions         - Chat completion (OpenAI format)
+ *   POST /v1/responses                - Responses API (OpenAI format)
  *   POST /v1/embeddings               - Texts as vectors (OpenAI format)
  *   POST /v1/rerank                   - Texts sorted by how well they answer a question
  *   *    /api/v1/collections           - Documents that can be searched
@@ -415,7 +416,22 @@ private:
     void handle_models_extended(const httplib::Request& req, httplib::Response& res);
 
     // Chat Completions (OpenAI-compatible)
+    struct ChatRequest {
+        ModelChoice models;
+        std::vector<ChatMessageData> messages;
+        ChatOptions options;
+        std::vector<std::string> stops;
+        nlohmann::ordered_json sources;  ///< Passages of documents that the model gets, or null
+        bool stream = false;
+        bool has_tools = false;
+        bool one_call = false;      ///< At most one tool call in the reply
+    };
+    /// Reads a chat request in the format of /v1/chat/completions. If it cannot be
+    /// answered, sends the error and returns nothing.
+    std::optional<ChatRequest> read_chat_request(const std::string& text, const httplib::Request& req,
+                                                 const Caller& caller, httplib::Response& res);
     void handle_chat_completions(const httplib::Request& req, httplib::Response& res);
+    void handle_responses(const httplib::Request& req, httplib::Response& res);
 
     // Messages API (Anthropic-compatible) - Claude Code support
     void handle_embeddings(const httplib::Request& req, httplib::Response& res);

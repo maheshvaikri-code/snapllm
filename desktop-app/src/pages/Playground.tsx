@@ -123,6 +123,14 @@ const API_ENDPOINTS: ApiEndpoint[] = [
     category: 'chat',
   },
   {
+    id: 'responses',
+    name: 'Responses (OpenAI)',
+    method: 'POST',
+    path: '/v1/responses',
+    description: 'Newer OpenAI chat format',
+    category: 'chat',
+  },
+  {
     id: 'messages',
     name: 'Messages (Anthropic)',
     method: 'POST',
@@ -307,6 +315,13 @@ const buildTemplate = (endpointId: string, modelHint: string) => {
         temperature: 0.7,
         stream: false,
         use_context_cache: true,
+      };
+    case 'responses':
+      return {
+        model: modelHint,
+        instructions: 'You are a helpful assistant.',
+        input: 'Hello from SnapLLM.',
+        max_output_tokens: 512,
       };
     case 'messages':
       return {
