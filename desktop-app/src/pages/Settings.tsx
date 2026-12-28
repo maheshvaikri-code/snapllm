@@ -38,6 +38,7 @@ import {
 } from '../lib/api';
 import { daemonCommand } from '../lib/daemon';
 import BackupCard from '../components/BackupCard';
+import SavedAnswers from '../components/SavedAnswers';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
 
 const STRATEGY_OPTIONS = [
@@ -72,6 +73,9 @@ export type SettingsFormState = {
   chat_memory: string;
   context_compaction: boolean;
   guess_ahead: boolean;
+  save_replies: boolean;
+  saved_replies_minutes: string;
+  saved_replies_mb: string;
   cloud_providers: boolean;
   compaction_percent: string;
 };
@@ -98,7 +102,8 @@ const readSettingsDraft = (): SettingsFormState | null => {
   try {
     localStorage.removeItem(LEGACY_DRAFT_KEY);
     const raw = localStorage.getItem(SETTINGS_DRAFT_KEY);
-    return raw ? JSON.parse(raw) as SettingsFormState : null;
+    // A draft of an earlier version does not have the newest settings
+    return raw ? { ...mapConfigToForm({ status: '' } as ConfigResponse), ...JSON.parse(raw) as SettingsFormState } : null;
   } catch {
     return null;
   }
@@ -131,6 +136,9 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     chat_memory: String(config.chat_memory ?? 1),
     context_compaction: config.context_compaction ?? true,
     guess_ahead: config.guess_ahead ?? true,
+    save_replies: config.save_replies ?? false,
+    saved_replies_minutes: String(config.saved_replies_minutes ?? 60),
+    saved_replies_mb: String(config.saved_replies_mb ?? 64),
     cloud_providers: config.cloud_providers ?? false,
     compaction_percent: String(config.compaction_percent ?? 75),
   };
@@ -222,6 +230,16 @@ const validateForm = (values: SettingsFormState): SettingsErrors => {
     errors.compaction_percent = 'Compaction must start between 50 and 90 percent.';
   }
 
+  const savedMinutes = parseInteger(values.saved_replies_minutes);
+  if (savedMinutes === null || savedMinutes < 1 || savedMinutes > 10080) {
+    errors.saved_replies_minutes = 'Answers can be kept for 1 to 10080 minutes (7 days).';
+  }
+
+  const savedMemory = parseInteger(values.saved_replies_mb);
+  if (savedMemory === null || savedMemory < 1 || savedMemory > 4096) {
+    errors.saved_replies_mb = 'Memory for saved answers must be between 1 and 4096 MB.';
+  }
+
   if (!STRATEGY_OPTIONS.some((option) => option.value === values.default_strategy)) {
     errors.default_strategy = 'Select a valid default strategy.';
   }
@@ -261,6 +279,9 @@ export const buildConfigUpdatePayload = (
       chat_memory: Number(formState.chat_memory),
       context_compaction: formState.context_compaction,
       guess_ahead: formState.guess_ahead,
+      save_replies: formState.save_replies,
+      saved_replies_minutes: Number(formState.saved_replies_minutes),
+      saved_replies_mb: Number(formState.saved_replies_mb),
       cloud_providers: formState.cloud_providers,
       compaction_percent: Number(formState.compaction_percent),
     },
@@ -901,6 +922,44 @@ export default function SettingsPage() {
                 />
               </div>
             </div>
+          </Card>
+
+          <Card className="space-y-5">
+            <div>
+              <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Saved answers</h2>
+              <p className="text-sm text-surface-500">For programs that send the same request again and again.</p>
+            </div>
+            <Toggle
+              checked={formState?.save_replies ?? false}
+              onChange={(value) => updateField('save_replies', value)}
+              label="Reuse Answers to the Same Request"
+              description="When exactly the same request comes again, the saved answer is sent at once and costs nothing. Each API key only gets its own answers. They are kept in memory, not on the disk."
+            />
+            {(formState?.save_replies ?? false) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Input
+                  label="Keep Answers For (minutes)"
+                  type="number"
+                  min={1}
+                  max={10080}
+                  value={formState?.saved_replies_minutes || ''}
+                  onChange={(event) => updateField('saved_replies_minutes', event.target.value)}
+                  error={errors.saved_replies_minutes}
+                  hint="After that, the model answers again."
+                />
+                <Input
+                  label="Memory for Answers (MB)"
+                  type="number"
+                  min={1}
+                  max={4096}
+                  value={formState?.saved_replies_mb || ''}
+                  onChange={(event) => updateField('saved_replies_mb', event.target.value)}
+                  error={errors.saved_replies_mb}
+                  hint="When it is full, answers that were not used for the longest time go first."
+                />
+              </div>
+            )}
+            {isConnected && config?.save_replies && <SavedAnswers />}
           </Card>
 
         </div>

@@ -629,6 +629,9 @@ int main(int argc, char** argv) {
     int chat_memory = 1;
     bool context_compaction = true;
     bool guess_ahead = true;
+    bool save_replies = false;
+    int saved_replies_minutes = 60;
+    int saved_replies_mb = 64;
     bool cloud_providers = false;
     int compaction_percent = 75;
     std::vector<std::string> launch_managed_fields;
@@ -755,6 +758,13 @@ int main(int argc, char** argv) {
         chat_memory = std::clamp(config_memory, 1, 16);
         try_get_bool(persisted_config, "runtime", "context_compaction", context_compaction);
         try_get_bool(persisted_config, "runtime", "guess_ahead", guess_ahead);
+        try_get_bool(persisted_config, "runtime", "save_replies", save_replies);
+        const auto read_number = [&](const char* name, int& target, int most) {
+            int value = target;
+            if (try_get_int(persisted_config, "runtime", name, value) && value >= 1 && value <= most) target = value;
+        };
+        read_number("saved_replies_minutes", saved_replies_minutes, 10080);
+        read_number("saved_replies_mb", saved_replies_mb, 4096);
         try_get_bool(persisted_config, "runtime", "cloud_providers", cloud_providers);
         int config_percent = compaction_percent;
         if (try_get_int(persisted_config, "runtime", "compaction_percent", config_percent) &&
@@ -1145,6 +1155,9 @@ int main(int argc, char** argv) {
         config.chat_memory = chat_memory;
         config.context_compaction = context_compaction;
         config.guess_ahead = guess_ahead;
+        config.save_replies = save_replies;
+        config.saved_replies_minutes = saved_replies_minutes;
+        config.saved_replies_mb = saved_replies_mb;
         config.cloud_providers = cloud_providers;
         config.compaction_percent = compaction_percent;
         config.api_key_path = api_key_path.string();

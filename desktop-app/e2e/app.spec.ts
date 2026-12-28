@@ -1067,3 +1067,66 @@ test('without a model, a user is told whom to ask', async ({ page }) => {
   await expect(page.getByText('Ask an admin or operator of this server to load a model')).toBeInViewport({ ratio: 1 });
   await expect(page.getByText('No conversations yet')).toHaveCount(0);
 });
+
+test('saved answers are set up, and answering again asks for a new one', async ({ page }) => {
+  const reply = (route: Route, body: unknown) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  let runtime: Record<string, unknown> = { save_replies: false, saved_replies_minutes: 60, saved_replies_mb: 64 };
+  let replies = 3;
+  const chats: { messages: { role: string; content: string }[]; wish?: string }[] = [];
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/api/v1/config', (route) => {
+    if (route.request().method() === 'POST') runtime = { ...runtime, ...route.request().postDataJSON().runtime };
+    return reply(route, { status: 'success', instance_id: 'one', port: 6930, updated_fields: [], ...runtime });
+  });
+  await page.route('**/api/v1/saved-replies', (route) => {
+    if (route.request().method() === 'DELETE') replies = 0;
+    return reply(route, { status: 'success', enabled: true, replies, bytes: 2_097_152, hits: 1200, misses: 800, saved_tokens: 45000, saved_cost: 0.0125 });
+  });
+  await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => reply(route, {
+    models: [{ id: 'small', name: 'small', type: 'llm', status: 'loaded', active: true, engine: 'vpid', device: 'gpu' }], status: 'success', count: 1, current_model: 'small',
+  }));
+  await page.route('**/v1/chat/completions', (route) => {
+    const body = route.request().postDataJSON();
+    chats.push({ messages: body.messages, wish: route.request().headers()['cache-control'] });
+    const saved = chats.length === 1 ? { saved_reply: true } : {};
+    const chunk = (delta: object, finish: string | null) =>
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }], x_mcb_cache_hit: false, ...saved })}\n\n`;
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: chunk({ content: `Answer ${chats.length}` }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n',
+    });
+  });
+
+  await page.goto('/settings');
+  await expect(page.getByLabel('Keep Answers For (minutes)')).toHaveCount(0);
+  await page.getByRole('switch', { name: 'Reuse Answers to the Same Request' }).click();
+  await page.getByLabel('Keep Answers For (minutes)').fill('0');
+  await page.getByRole('button', { name: /^Save/ }).first().click();
+  await expect(page.getByText('Answers can be kept for 1 to 10080 minutes (7 days).')).toBeVisible();
+  await page.getByLabel('Keep Answers For (minutes)').fill('30');
+  await page.getByRole('button', { name: /^Save/ }).first().click();
+  await expect.poll(() => runtime.save_replies).toBe(true);
+  expect(runtime.saved_replies_minutes).toBe(30);
+  await expect(page.getByText('1,200 of 2,000 requests')).toBeVisible();
+  await expect(page.getByText('$0.0125')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete saved answers' }).click();
+  await expect(page.getByText(/^0 answers/)).toBeVisible();
+
+  await page.goto('/chat');
+  await page.getByLabel('Message').fill('What is a keel?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('Answer 1')).toBeVisible();
+  await expect(page.getByText('Saved answer', { exact: true })).toBeVisible();
+  expect(chats[0].wish).toBeUndefined();
+  await page.getByRole('button', { name: 'Answer again' }).click();
+  await expect(page.getByText('Answer 2')).toBeVisible();
+  await expect(page.getByText('Answer 1')).toHaveCount(0);
+  expect(chats[1].wish).toBe('no-cache');
+  expect(chats[1].messages).toEqual(chats[0].messages);
+  await page.getByLabel('Message').fill('And a mast?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('Answer 3')).toBeVisible();
+  expect(chats[2].messages.filter((message) => message.role !== 'system')).toHaveLength(3);
+  await expect(page.getByRole('button', { name: 'Answer again' })).toHaveCount(1);
+});

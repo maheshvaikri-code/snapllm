@@ -138,7 +138,7 @@
         "tags": ["Chat"],
         "operationId": "createChatCompletion",
         "summary": "Chat, in the format of OpenAI",
-        "description": "If the model is a route and its first model fails, the next one answers.",
+        "description": "If the model is a route and its first model fails, the next one answers.\n\nIf `save_replies` is on, the same request can get a saved answer; the reply then has the header `X-SnapLLM-Saved-Reply`, unless it is a stream. Send `Cache-Control: no-cache` for a new answer, or `no-store` for one that is also not kept. This is the same for `/v1/responses` and `/v1/messages`.",
         "x-roles": ["user", "operator", "admin"],
         "requestBody": {
           "required": true,
@@ -1846,6 +1846,63 @@
         }
       }
     },
+    "/api/v1/saved-replies": {
+      "get": {
+        "tags": ["Settings"],
+        "operationId": "getSavedReplies",
+        "summary": "What saved answers did since the server started",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "replies", "bytes", "hits", "misses", "saved_tokens", "saved_cost"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "replies": {"type": "integer", "description": "Answers in memory"},
+                    "bytes": {"type": "integer"},
+                    "hits": {"type": "integer", "description": "Requests that got a saved answer"},
+                    "misses": {"type": "integer", "description": "Requests that a model answered"},
+                    "saved_tokens": {"type": "integer"},
+                    "saved_cost": {"type": "number", "description": "US dollars"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Settings"],
+        "operationId": "deleteSavedReplies",
+        "summary": "Delete all saved answers",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "success"}}}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/guardrails": {
       "get": {
         "tags": ["Access"],
@@ -3297,6 +3354,7 @@
           "usage": {"$ref": "#/components/schemas/ChatUsage"},
           "cache_hit": {"type": "boolean"},
           "speedup": {"type": "string"},
+          "saved_reply": {"const": true, "description": "Only there if no model was asked, because the same request was answered before"},
           "x_mcb": {
             "type": "object",
             "description": "Kept for older clients",
@@ -3360,6 +3418,7 @@
                 }
               },
               "x_mcb_cache_hit": {"type": "boolean"},
+              "saved_reply": {"const": true, "description": "Only there if no model was asked, because the same request was answered before"},
               "usage": {"$ref": "#/components/schemas/ChatUsage"}
             }
           },
@@ -5694,6 +5753,9 @@
           "chat_context_size",
           "context_compaction",
           "guess_ahead",
+          "save_replies",
+          "saved_replies_minutes",
+          "saved_replies_mb",
           "cloud_providers",
           "compaction_percent"
         ],
@@ -5755,6 +5817,9 @@
             "type": "boolean",
             "description": "Write several tokens at once where an answer repeats a part of the conversation"
           },
+          "save_replies": {"type": "boolean", "description": "Answer the same request again without a model"},
+          "saved_replies_minutes": {"type": "integer", "description": "How long an answer is kept", "minimum": 1, "maximum": 10080},
+          "saved_replies_mb": {"type": "integer", "description": "Memory for all saved answers", "minimum": 1, "maximum": 4096},
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {
             "type": "integer",
@@ -5825,6 +5890,9 @@
             "type": "boolean",
             "description": "Write several tokens at once where an answer repeats a part of the conversation"
           },
+          "save_replies": {"type": "boolean", "description": "Answer the same request again without a model"},
+          "saved_replies_minutes": {"type": "integer", "description": "How long an answer is kept", "minimum": 1, "maximum": 10080},
+          "saved_replies_mb": {"type": "integer", "description": "Memory for all saved answers", "minimum": 1, "maximum": 4096},
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {
             "type": "integer",
@@ -5870,6 +5938,9 @@
           "chat_context_size",
           "context_compaction",
           "guess_ahead",
+          "save_replies",
+          "saved_replies_minutes",
+          "saved_replies_mb",
           "cloud_providers",
           "compaction_percent",
           "status",
@@ -5941,6 +6012,9 @@
             "type": "boolean",
             "description": "Write several tokens at once where an answer repeats a part of the conversation"
           },
+          "save_replies": {"type": "boolean", "description": "Answer the same request again without a model"},
+          "saved_replies_minutes": {"type": "integer", "description": "How long an answer is kept", "minimum": 1, "maximum": 10080},
+          "saved_replies_mb": {"type": "integer", "description": "Memory for all saved answers", "minimum": 1, "maximum": 4096},
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {
             "type": "integer",

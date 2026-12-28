@@ -216,7 +216,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
         "/api", "/api/v1/me", "/v1/models", "/api/v1/models", "/api/v1/models/", "/api/v1/usage"};
     static constexpr std::string_view kViewers[] = {
         "/api/v1/audit", "/api/v1/config/recommendations", "/api/v1/contexts/stats", "/api/v1/metrics", "/api/v1/models/cache/stats",
-        "/api/v1/routes", "/api/v1/server/metrics", "/api/v1/servers"};
+        "/api/v1/routes", "/api/v1/saved-replies", "/api/v1/server/metrics", "/api/v1/servers"};
     static constexpr std::string_view kOperators[] = {
         "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
         "/api/v1/routes"};

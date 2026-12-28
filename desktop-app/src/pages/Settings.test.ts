@@ -21,6 +21,9 @@ const form: SettingsFormState = {
   chat_memory: '2',
   context_compaction: false,
   guess_ahead: false,
+  save_replies: true,
+  saved_replies_minutes: '30',
+  saved_replies_mb: '128',
   compaction_percent: '60',
 };
 
@@ -35,6 +38,9 @@ describe('settings persistence contract', () => {
     expect(payload.runtime?.chat_memory).toBe(2);
     expect(payload.runtime?.context_compaction).toBe(false);
     expect(payload.runtime?.guess_ahead).toBe(false);
+    expect(payload.runtime?.save_replies).toBe(true);
+    expect(payload.runtime?.saved_replies_minutes).toBe(30);
+    expect(payload.runtime?.saved_replies_mb).toBe(128);
     expect(payload.runtime?.compaction_percent).toBe(60);
   });
 

@@ -41,6 +41,9 @@ struct ChatOptions {
     bool guess_ahead = true;       ///< Write several tokens at once where the reply repeats something
     std::string grammar;           ///< The reply has to fit this llama.cpp grammar, unless empty
     std::string owner;             ///< API key of the request; only its own chats are reused
+    std::string ends_at;           ///< What ends the reply early, such as stop words. Only compared
+    bool use_saved_reply = true;   ///< An earlier reply to the same request will do
+    bool save_reply = true;        ///< The reply may be kept for the same request
 
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent
@@ -65,6 +68,8 @@ struct ChatStats {
     bool refused_by_rule = false;  ///< By the guardrails. A shorter text would not help
     bool may_retry = false;        ///< The error may be gone a moment later
     double cost = 0.0;             ///< US dollars, for cloud models
+    bool from_cache = false;       ///< No model was asked. The tokens are those of the first time
+    bool client_left = false;      ///< Nobody read the reply to its end
     std::shared_ptr<void> reserved_budget;  ///< Hold it until the cost is recorded
 };
 

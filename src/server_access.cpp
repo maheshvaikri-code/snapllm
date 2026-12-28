@@ -399,6 +399,18 @@ void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& re
                          {"role", role_name(caller.role)}}));
 }
 
+void SnapLLMServer::handle_saved_replies(const httplib::Request&, httplib::Response& res) {
+    const auto saved = replies_.numbers();
+    send_json(res, dump({{"status", "success"}, {"enabled", replies_.on()}, {"replies", saved.replies}, {"bytes", saved.bytes},
+                         {"hits", saved.hits}, {"misses", saved.misses}, {"saved_tokens", saved.saved_tokens},
+                         {"saved_cost", saved.saved_cost}}));
+}
+
+void SnapLLMServer::handle_saved_replies_clear(const httplib::Request&, httplib::Response& res) {
+    replies_.clear();
+    send_json(res, dump({{"status", "success"}}));
+}
+
 void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response& res) {
     metrics::Text text;
     const auto count = [](auto value) { return static_cast<double>(value); };
@@ -416,6 +428,17 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
         text.sample(count(found.masked.load()), {{"rule", rule}, {"action", "mask"}});
         text.sample(count(found.blocked.load()), {{"rule", rule}, {"action", "block"}});
     }
+
+    const auto saved = replies_.numbers();
+    text.family("snapllm_saved_reply_requests_total", "counter", "Chats that got a saved reply (hit) or a new one (miss)");
+    text.sample(count(saved.hits), {{"result", "hit"}});
+    text.sample(count(saved.misses), {{"result", "miss"}});
+    text.family("snapllm_saved_reply_tokens_total", "counter", "Tokens that saved replies did not need again");
+    text.sample(count(saved.saved_tokens));
+    text.family("snapllm_saved_reply_cost_dollars_total", "counter", "Calculated cost that saved replies avoided, in US dollars");
+    text.sample(saved.saved_cost);
+    text.family("snapllm_saved_reply_bytes", "gauge", "Memory that saved replies use");
+    text.sample(count(saved.bytes));
 
     const auto gate = inference_gate_.state();
     text.family("snapllm_inferences_active", "gauge", "Requests that a local model works on");
@@ -725,6 +748,7 @@ void SnapLLMServer::handle_server_save(const httplib::Request& req, httplib::Res
         send_error(res, error);
         return;
     }
+    replies_.clear();              // The same names may stand for other models now
     handle_server_check(req, res, server.name);
 }
 
@@ -748,6 +772,7 @@ void SnapLLMServer::handle_server_delete(const httplib::Request&, httplib::Respo
         else send_error(res, error, "server_error", 500);
         return;
     }
+    replies_.clear();
     send_json(res, dump({{"status", "success"}, {"name", name}}));
 }
 

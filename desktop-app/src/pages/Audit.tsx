@@ -18,6 +18,7 @@ const ACTIONS: Record<string, string> = {
   'person.update': 'Changed a person',
   'server.restart': 'Restarted SnapLLM',
   'guardrails.save': 'Changed guardrails',
+  'saved_replies.clear': 'Deleted saved answers',
   'alerts.save': 'Changed when limits are reported',
   'webhook.create': 'Added a webhook',
   'webhook.update': 'Changed a webhook',

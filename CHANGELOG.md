@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add saved answers. When exactly the same request comes again, SnapLLM can send the answer of the first
+  time at once, without a model and without costs. Each API key only gets its own answers. They are kept
+  in memory for a time that you choose. This is off at first; switch it on in Settings.
+- Fix "Answer again" in the chat. It only put the question back into the text field. It is now offered
+  for the latest answer.
 - Add guardrails. SnapLLM can mask API keys and other secrets, card numbers, IBANs, US social security
   numbers, email addresses and your own words in requests, or refuse those requests. Choose whether that
   is for models in the cloud, on all other servers, or for all models. Everything is off at first. The

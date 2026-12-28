@@ -37,6 +37,7 @@ set(SNAPLLM_SOURCES
     document_keys.cpp           # Encrypts them, and contexts
     context_file.cpp            # Saved contexts, encrypted
     guardrails.cpp              # Finds secrets and personal data in requests
+    reply_cache.cpp             # Replies for requests that come again
     draft.cpp                   # Guesses how a reply goes on
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
@@ -462,6 +463,25 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME guardrails COMMAND snapllm_guardrails_test)
+
+    add_executable(snapllm_reply_cache_test
+        ${CMAKE_SOURCE_DIR}/tests/reply_cache_test.cpp
+        reply_cache.cpp
+    )
+    target_include_directories(snapllm_reply_cache_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/include
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/ggml/include
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_reply_cache_test PRIVATE snapllm_server_security vendor::hash)
+    if(NOT WIN32)
+        target_link_libraries(snapllm_reply_cache_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_reply_cache_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME reply_cache COMMAND snapllm_reply_cache_test)
 
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp

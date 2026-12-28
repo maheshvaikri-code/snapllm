@@ -91,6 +91,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/guardrails', label: 'Open Guardrails' },
       },
       {
+        title: 'Pay once for the same question',
+        lines: ['When a program sends exactly the same request again, SnapLLM can send the saved answer at once. Switch it on under Saved answers.'],
+        link: { path: '/settings', label: 'Open Settings' },
+      },
+      {
         title: 'Hear about problems early',
         lines: ['SnapLLM can tell Slack, Discord, Microsoft Teams or your own program when a budget is nearly used or a server stops answering.'],
         link: { path: '/alerts', label: 'Open Alerts' },

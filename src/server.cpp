@@ -425,6 +425,9 @@ static json build_persisted_config(const ServerConfig& config) {
             {"chat_memory", config.chat_memory},
             {"context_compaction", config.context_compaction},
             {"guess_ahead", config.guess_ahead},
+            {"save_replies", config.save_replies},
+            {"saved_replies_minutes", config.saved_replies_minutes},
+            {"saved_replies_mb", config.saved_replies_mb},
             {"cloud_providers", config.cloud_providers},
             {"compaction_percent", config.compaction_percent}
         }}
@@ -476,6 +479,9 @@ static json editable_config_json(const ServerConfig& config) {
         {"chat_context_size", config.chat_context_size},
         {"context_compaction", config.context_compaction},
         {"guess_ahead", config.guess_ahead},
+        {"save_replies", config.save_replies},
+        {"saved_replies_minutes", config.saved_replies_minutes},
+        {"saved_replies_mb", config.saved_replies_mb},
         {"cloud_providers", config.cloud_providers},
         {"compaction_percent", config.compaction_percent}
     };
@@ -823,6 +829,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
 
     inference_gate_.set_limit(static_cast<size_t>(max_active));
     apply_chat_limits(config_.parallel_chats, config_.chat_memory);
+    configure_saved_replies(config_);
 
     // Also configure VPIDBridge-level semaphore as a safety net
     if (auto bridge = manager_->get_bridge()) {
@@ -835,7 +842,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         std::cerr << "[Guardrails] " << guardrails_->problem() << " Until then nothing is sent to other servers." << std::endl;
     }
     alerts_ = std::make_unique<alerts::Alerts>(access_dir / "alerts.json", access_dir / "alerts_state.json", *secrets_);
-    alerts_->start([this] { return alert_situation(); });
+    alerts_->start([this] {
+        replies_.numbers();            // Also removes those that are too old
+        return alert_situation();
+    });
 
     setup_middleware();
     setup_routes();
@@ -901,6 +911,10 @@ void SnapLLMServer::record_chat_metrics(const Caller& caller, const std::string&
                                         const ChatStats& stats) {
     UsageAmount amount;
     amount.requests = 1;
+    if (stats.from_cache) {        // No model worked on it, so it says nothing about one
+        usage_->record(caller.key_id, model_id, amount, caller.limits.team);
+        return;
+    }
     amount.input_tokens = stats.prompt_tokens;
     amount.cached_tokens = stats.reused_tokens;
     amount.output_tokens = stats.generated_tokens;
@@ -922,6 +936,18 @@ ChatOptions SnapLLMServer::default_chat_options() const {
     options.guess_ahead = config_.guess_ahead;
     options.compaction_percent = config_.compaction_percent;
     return options;
+}
+
+void SnapLLMServer::configure_saved_replies(const ServerConfig& config) {
+    replies_.configure({config.save_replies, std::chrono::minutes(config.saved_replies_minutes),
+                        static_cast<size_t>(config.saved_replies_mb) * 1024 * 1024});
+}
+
+void SnapLLMServer::read_cache_wishes(ChatOptions& options, const httplib::Request& req) {
+    std::string wishes = req.get_header_value("Cache-Control");
+    std::transform(wishes.begin(), wishes.end(), wishes.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    options.save_reply = wishes.find("no-store") == std::string::npos;
+    options.use_saved_reply = options.save_reply && wishes.find("no-cache") == std::string::npos;
 }
 
 void SnapLLMServer::model_request_started(const std::string& model_id) {
@@ -1138,7 +1164,10 @@ void SnapLLMServer::run_with_fallback(
         stats = {};
         bool wrote = false;
         const auto mark = [&wrote] { wrote = true; };
-        if (!manager_->is_loaded(model) && remote_->server_of(model)) {
+        const bool remote = !manager_->is_loaded(model) && remote_->server_of(model);
+        if (attempt.begin && attempt.begin(model, remote, mark)) {
+            // Answered or refused
+        } else if (remote) {
             std::shared_ptr<void> reserved;
             std::string refusal;
             if (const auto cost = remote_->highest_cost(model, attempt.texts, place_of(model, true) == guardrails::Place::Cloud ? attempt.bytes() : 0,
@@ -1212,6 +1241,7 @@ void SnapLLMServer::chat_with_fallback(
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
     attempt.max_tokens = options.max_tokens;
@@ -1226,21 +1256,24 @@ void SnapLLMServer::chat_with_fallback(
         return std::max(bytes, masked_bytes);
     };
     std::vector<ChatMessageData> masked;
-    attempt.run = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
+    const std::vector<ChatMessageData>* usable = &messages;
+    ChatOptions checked = options;
+    ReplyCache::Key key{};
+    uint64_t version = 0;
+    attempt.begin = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
         const auto allowed = guard.look(place_of(name, remote));
         if (!allowed.refusal.empty()) {
             stats.error = allowed.refusal;
             stats.error_status = allowed.status;
             stats.refused_by_rule = true;
-            return;
+            return true;
         }
-        ChatOptions checked = options;
-        if (allowed.stay_in_network) checked.allow_cloud = false;
+        checked.allow_cloud = options.allow_cloud && !allowed.stay_in_network;
         if (allowed.texts && masked.empty()) {
             masked = messages;
             for (size_t i = 0; i < masked.size(); ++i) masked[i].content = (*allowed.texts)[i];
         }
-        const auto& usable = allowed.texts ? masked : messages;
+        usable = allowed.texts ? &masked : &messages;
         // The grammar makes the model write what is in it
         if (!remote && !options.grammar.empty()) {
             const auto grammar = guardrails_->check({}, options.grammar).look(guardrails::Place::Here);
@@ -1248,21 +1281,54 @@ void SnapLLMServer::chat_with_fallback(
                 stats.error = grammar.refusal;
                 stats.error_status = grammar.status;
                 stats.refused_by_rule = true;
-                return;
+                return true;
             }
         }
+        if (!caching) return false;
+        version = replies_.version();
+        key = ReplyCache::key(name, *usable, checked);
+        const auto saved = options.use_saved_reply ? replies_.find(key) : nullptr;
+        if (!saved) return false;
+        stats.from_cache = true;
+        stats.prompt_tokens = saved->prompt_tokens;
+        stats.generated_tokens = saved->generated_tokens;
+        stats.hit_length_limit = saved->hit_length_limit;
+        wrote();
+        callback(saved->text, 0, false);
+        callback("", -1, true);
+        return true;
+    };
+    attempt.run = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
+        const size_t most = caching && options.save_reply ? replies_.max_reply_bytes() : 0;
+        std::string reply;
         bool started = false;
         const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
             // Errors are handled by the caller
             if (is_done && !started && !stats.error.empty()) return true;
             if (!std::exchange(started, true)) wrote();
+            if (reply.size() <= most) reply += token;
             return callback(token, token_id, is_done);
         };
-        if (remote) remote_->chat(name, usable, guarded, checked, stats);
-        else manager_->chat(name, usable, guarded, checked, stats);
-        if (share && stats.error.empty()) placement_.remember(messages, name);
+        if (remote) remote_->chat(name, *usable, guarded, checked, stats);
+        else manager_->chat(name, *usable, guarded, checked, stats);
+        if (!stats.error.empty()) return;
+        if (share) placement_.remember(messages, name);
+        if (caching) replies_.count_miss();
+        // An empty reply is more likely a mishap than an answer
+        if (!reply.empty() && reply.size() <= most && !stats.client_left) {
+            replies_.put(key, {name, std::move(reply), stats.prompt_tokens, stats.generated_tokens,
+                               stats.hit_length_limit, stats.cost}, version);
+        }
     };
-    run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
+    const std::string preferred = share ? placement_.find(messages) : std::string();
+    if (caching && std::find(choice.models.begin(), choice.models.end(), preferred) != choice.models.end()) {
+        // It may be too busy to be asked first, but does not have to do anything for a saved reply
+        stats = {};
+        model = preferred;
+        const bool remote = !manager_->is_loaded(model) && remote_->server_of(model);
+        if (attempt.begin(model, remote, [] {}) && stats.from_cache) return;
+    }
+    run_with_fallback(choice, preferred,
                       share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
 }
@@ -1500,7 +1566,7 @@ bool SnapLLMServer::authorize_request(
             return false;
         }
         res.set_header("Access-Control-Allow-Origin", origin);
-        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After");
+        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-SnapLLM-Saved-Reply");
         res.set_header("Vary", "Origin");
     }
 
@@ -1786,6 +1852,7 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/teams/", "team.update"},
     {"DELETE", "/api/v1/teams/", "team.delete"},
     {"POST", "/api/v1/guardrails", "guardrails.save"},
+    {"DELETE", "/api/v1/saved-replies", "saved_replies.clear"},
     {"POST", "/api/v1/alerts", "alerts.save"},
     {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
     {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
@@ -2002,7 +2069,7 @@ void SnapLLMServer::setup_routes() {
         res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
         res.set_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, Authorization, X-API-Key");
+            "Content-Type, Authorization, X-API-Key, Cache-Control");
         res.set_header("Access-Control-Max-Age", "600");
     });
 
@@ -2208,6 +2275,14 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_teams_list(req, res);
     });
+    svr_->Get("/api/v1/saved-replies", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_saved_replies(req, res);
+    });
+    svr_->Delete("/api/v1/saved-replies", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_saved_replies_clear(req, res);
+    });
     svr_->Get("/api/v1/guardrails", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_guardrails_get(req, res);
@@ -2388,6 +2463,7 @@ void SnapLLMServer::setup_routes() {
             LogLine() << "[Server] Checking LLM manager for: " << name << std::endl;
             if (manager_->is_loaded(name)) {
                 manager_->unload_model(name);
+                replies_.forget(name);
                 unloaded = true;
                 LogLine() << "[Server] Unloaded LLM model: " << name << std::endl;
             } else {
@@ -2502,6 +2578,15 @@ bool is_circle(const std::string& via, const std::string& instance_id) {
     constexpr size_t kMaximumHops = 4;
     return via.find(instance_id) != std::string::npos || via.size() > 1000 ||
            static_cast<size_t>(std::count(via.begin(), via.end(), ',')) >= kMaximumHops;
+}
+
+/// Says that no model was asked for this reply.
+constexpr const char* kSavedReplyHeader = "X-SnapLLM-Saved-Reply";
+
+/// Whether somebody still reads the stream. A reply that nobody read to its end is not kept.
+bool wanted(httplib::DataSink& sink, ChatStats& stats) {
+    if (!sink.is_writable()) stats.client_left = true;
+    return !stats.client_left;
 }
 
 /// The sampling settings in the request, for servers that have their own defaults.
@@ -2843,6 +2928,8 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     options.grammar = format.grammar;
     options.response_format = format.forwarded;
     bill_to(options, caller, req);
+    read_cache_wishes(options, req);
+    options.ends_at = json{stops, has_tools, tool_request.parallel}.dump(-1, ' ', false, json::error_handler_t::replace);
     options.sampling = sent_sampling(body);
     options.via = via;
     if (body.contains("context_compaction")) {
@@ -2930,6 +3017,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             })},
                             {"x_mcb_cache_hit", stats.reused_tokens > 0}
                         };
+                        if (stats.from_cache) chunk["saved_reply"] = true;
                         if (last) chunk["usage"] = usage_json(stats);
                         if (first && !sources.is_null()) chunk["sources"] = sources;
                         const std::string data = "data: " + dump_response(chunk) + "\n\n";
@@ -2960,9 +3048,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     chat_with_fallback(
                         usable_models, chat_messages,
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
-                            if (!sink.is_writable()) {
-                                return false;  // Client disconnected
-                            }
+                            if (!wanted(sink, stats)) return false;
                             std::string text = utf8.push(token);
                             if (is_done) text += utf8.finish();
                             if (options.no_think) {
@@ -2973,14 +3059,14 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                                 if (is_done && !stats.error.empty()) return true;  // Reported below
                                 send_parts(stop_filter.push(parser.push(text)));
                                 if (is_done) send_parts(stop_filter.push(parser.finish(), true));
-                                return sink.is_writable() && !parser.complete() && !stop_filter.complete() &&
+                                return wanted(sink, stats) && !parser.complete() && !stop_filter.complete() &&
                                        !(one_call && calls > 0);
                             }
                             text = stop_filter.push(text, is_done);
                             if (!text.empty()) {
                                 send_chunk({{"content", text}}, nullptr, false);
                             }
-                            return sink.is_writable() && !stop_filter.complete();
+                            return wanted(sink, stats) && !stop_filter.complete();
                         },
                         options, stats, current_model);
 
@@ -2998,7 +3084,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     sink.write(done.data(), done.size());
                     sink.done();
 
-                    total_tokens_ += stats.generated_tokens;
+                    if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
                     record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (stats.error.empty() && !stats.raw_reply.empty()) {
@@ -3053,7 +3139,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 result = chat::visible_reply(result);
             }
 
-            total_tokens_ += stats.generated_tokens;
+            if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
             record_chat_metrics(caller, current_model, stats);
 
             json message = {{"role", "assistant"}, {"content", result}};
@@ -3081,10 +3167,14 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 })},
                 {"usage", usage_json(stats)},
                 {"cache_hit", cache_hit},
-                {"speedup", cache_hit ? "conversation already loaded" : "uncached"},
+                {"speedup", stats.from_cache ? "saved reply" : cache_hit ? "conversation already loaded" : "uncached"},
                 {"x_mcb", {{"cache_hit", cache_hit}, {"context_id", ""}}}
             };
             if (!sources.is_null()) response["sources"] = std::move(sources);
+            if (stats.from_cache) {
+                response["saved_reply"] = true;
+                res.set_header(kSavedReplyHeader, "true");
+            }
 
             send_json(res, dump_response(response));
         }
@@ -3132,7 +3222,10 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             chat_with_fallback(
                 request.models, request.messages,
                 [&](const std::string& token, int /*token_id*/, bool is_done) {
-                    if (!wanted()) return false;
+                    if (!wanted()) {
+                        stats.client_left = true;
+                        return false;
+                    }
                     std::string text = utf8.push(token);
                     if (is_done) text += utf8.finish();
                     if (options.no_think) {
@@ -3144,13 +3237,14 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
                     if (is_done) {
                         writer.add(stop_filter.push(parser.finish(), true), stats.generated_tokens, request.one_call);
                     }
-                    return wanted() && !parser.complete() && !stop_filter.complete() &&
+                    if (!wanted()) stats.client_left = true;
+                    return !stats.client_left && !parser.complete() && !stop_filter.complete() &&
                            !(request.one_call && writer.calls() > 0);
                 },
                 options, stats, model);
             if (!stats.error.empty()) total_errors_++;
             if (!stats.error.empty() && request.stream) count_model_failure(stats.error_status);
-            total_tokens_ += stats.generated_tokens;
+            if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
             if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, model, stats);
 
             ResponsesResult result;
@@ -3178,6 +3272,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
                            stats.error_status);
                 return;
             }
+            if (stats.from_cache) res.set_header(kSavedReplyHeader, "true");
             send_json(res, dump_response(reply));
             return;
         }
@@ -3670,6 +3765,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         options.response_format = format.forwarded;
         if (!format.grammar.empty()) options.repeat_penalty = 1.0f;  // JSON has to repeat its signs
         bill_to(options, caller, req);
+        read_cache_wishes(options, req);
+        options.ends_at = json{stops, has_tools, true}.dump(-1, ' ', false, json::error_handler_t::replace);
         options.sampling = sent_sampling(body);
 
         if (stream) {
@@ -3758,9 +3855,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     chat_with_fallback(
                         usable_models, chat_messages,
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
-                            if (!sink.is_writable()) {
-                                return false;  // Client disconnected
-                            }
+                            if (!wanted(sink, stats)) return false;
                             if (!stats.error.empty()) return true;  // Reported below
                             start_message();
                             std::string text = utf8.push(token);
@@ -3771,7 +3866,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             }
                             send_parts(stop_filter.push(parser.push(text)));
                             if (is_done) send_parts(stop_filter.push(parser.finish(), true));
-                            return sink.is_writable() && !parser.complete() && !stop_filter.complete();
+                            return wanted(sink, stats) && !parser.complete() && !stop_filter.complete();
                         },
                         options, stats, current_model);
 
@@ -3803,7 +3898,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     send_event("message_stop", {{"type", "message_stop"}});
                     sink.done();
 
-                    total_tokens_ += stats.generated_tokens;
+                    if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
                     record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (!stats.raw_reply.empty()) {
@@ -3860,7 +3955,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 return;
             }
 
-            total_tokens_ += stats.generated_tokens;
+            if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
             record_chat_metrics(caller, current_model, stats);
 
             // Anthropic response format
@@ -3878,6 +3973,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }}
             };
 
+            if (stats.from_cache) res.set_header(kSavedReplyHeader, "true");
             send_json(res, dump_response(response));
 
             LogLine() << "[Server] Anthropic Messages API: Generated " << stats.generated_tokens
@@ -4053,6 +4149,9 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         if (!update_int("chat_memory", updated.chat_memory, 1, 16)) return;
         if (!update_bool("context_compaction", updated.context_compaction)) return;
         if (!update_bool("guess_ahead", updated.guess_ahead)) return;
+        if (!update_bool("save_replies", updated.save_replies)) return;
+        if (!update_int("saved_replies_minutes", updated.saved_replies_minutes, 1, 10080)) return;
+        if (!update_int("saved_replies_mb", updated.saved_replies_mb, 1, 4096)) return;
         if (!update_bool("cloud_providers", updated.cloud_providers)) return;
         if (!update_int("compaction_percent", updated.compaction_percent, 50, 90)) return;
 
@@ -4124,6 +4223,9 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.chat_memory = updated.chat_memory;
             config_.context_compaction = updated.context_compaction;
             config_.guess_ahead = updated.guess_ahead;
+            config_.save_replies = updated.save_replies;
+            config_.saved_replies_minutes = updated.saved_replies_minutes;
+            config_.saved_replies_mb = updated.saved_replies_mb;
             config_.compaction_percent = updated.compaction_percent;
             config_.cloud_providers = updated.cloud_providers;
             restart_required = pending_restart_fields(saved_config_, config_);
@@ -4137,6 +4239,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         }
         apply_chat_limits(updated.parallel_chats, updated.chat_memory);
         remote_->set_cloud_allowed(updated.cloud_providers);
+        configure_saved_replies(updated);
         if (bridge) bridge->set_cache_precision(updated.cache_precision);
 
         json response = {
@@ -4555,6 +4658,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         double load_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
 
         if (success) {
+            replies_.forget(name);     // The name may stand for another file now
             bool active = false;
             // Vision-named models loaded without a projector are served as text.
             if (loaded_as_text) {
@@ -4711,6 +4815,7 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded && manager_->is_loaded(name)) {
             manager_->unload_model(name);
+            replies_.forget(name);
             unloaded = true;
             LogLine() << "[Server] Unloaded LLM model: " << name << std::endl;
         }
