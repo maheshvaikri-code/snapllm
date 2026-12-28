@@ -175,6 +175,8 @@ struct ChatSession {
     size_t parallel = 1;
     size_t full_conversations = 1;
     CachePrecision precision = CachePrecision::FP8;
+    bool guess_ahead = true;       ///< Only counts for models that need memory for it
+    bool guesses_need_memory = false;
     uint64_t used = 0;
 };
 
@@ -204,6 +206,7 @@ std::shared_ptr<ChatSession> VPIDBridge::chat_session(
             const auto& session = found->second;
             if (session->requested_size == options.context_size && session->precision == precision &&
                 session->parallel == parallel && session->full_conversations == full_conversations &&
+                (session->guess_ahead == options.guess_ahead || !session->guesses_need_memory) &&
                 !session->engine->broken()) {
                 session->used = ++chat_session_clock_;
                 return session;
@@ -218,11 +221,13 @@ std::shared_ptr<ChatSession> VPIDBridge::chat_session(
     outdated.reset();  // Frees its memory first, unless chats still use it
 
     int size = options.context_size;
+    uint32_t taken_back = 0;
     std::shared_ptr<void> lease;
     {
         std::lock_guard<std::mutex> lock(models_mutex_);
         const auto model = loaded_models_.find(model_name);
         if (model == loaded_models_.end()) return nullptr;
+        taken_back = tokens_to_take_back(model->second);
         size = std::min(size, std::max(llama_model_n_ctx_train(model->second), 512));
         lease = context_lifetimes_.acquire(model_name);
     }
@@ -231,7 +236,8 @@ std::shared_ptr<ChatSession> VPIDBridge::chat_session(
     for (size_t count = full_conversations; !context;) {
         context = create_inference_context(
             model_name, size * static_cast<int>(count), 512, precision,
-            static_cast<int>(parallel + kIdleConversations));
+            static_cast<int>(parallel + kIdleConversations),
+            options.guess_ahead ? taken_back : 0);
         if (context) break;
         if (count > 1) {
             count = 1;
@@ -246,6 +252,8 @@ std::shared_ptr<ChatSession> VPIDBridge::chat_session(
     session->parallel = parallel;
     session->full_conversations = full_conversations;
     session->precision = precision;
+    session->guess_ahead = options.guess_ahead;
+    session->guesses_need_memory = taken_back > 0;
 
     std::vector<std::shared_ptr<ChatSession>> discarded;  // Freed after unlocking
     std::lock_guard<std::mutex> lock(chat_sessions_mutex_);

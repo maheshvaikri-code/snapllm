@@ -601,15 +601,18 @@ Many answers repeat a part of the conversation: changed code, quotes from a docu
 the same fields again and again. SnapLLM looks up what came after the same words before, and lets
 the model check up to 32 of these tokens in one step. What the model would not have written is taken
 back, so a guess never decides what the answer says. This is known as speculative decoding with
-prompt lookup. It needs no second model and no extra memory.
+prompt lookup. It needs no second model, and extra memory only for the hybrid models below.
 
 - It is on by default, for `/v1/chat/completions` and `/v1/messages`. Switch it off in Settings with
   "Write Repeated Text Faster", or with `guess_ahead` in `runtime` of `POST /api/v1/config`.
 - Answers that repeat nothing are written as fast as before: after wrong guesses, SnapLLM waits up to
   64 tokens before the next one. Chats at the same time share the 32 tokens.
 - Tokens are counted as before, and wrong guesses are not counted.
-- Models that cannot take back single tokens (recurrent and hybrid ones, such as Mamba, Qwen3.5 and Qwen4)
-  write one token at a time, as before.
+- Hybrid models keep one state for the whole conversation and cannot simply take tokens back. For
+  Qwen3.5 and Qwen4, SnapLLM sets up memory to go back up to 8 tokens, so it checks at most 8 per
+  step. This takes about 100 MB with Qwen3.5 0.8B and 2B. When nothing repeats, one chat was up to 3%
+  slower and four chats at once 5 to 7%. Switching the setting off avoids both from the next chat on.
+- Other hybrid models, and recurrent ones such as Mamba, write one token at a time, as before.
 
 Images, ingested contexts, `/api/v1/generate`, batches and vision run one at a time, or as
 many as `max_active_inferences` allows. All chats with a model together count as one.

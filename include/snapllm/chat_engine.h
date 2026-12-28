@@ -24,6 +24,10 @@ struct llama_model;
 
 namespace snapllm {
 
+/// Tokens that the memory of the chats must be able to take back (`n_rs_seq`), so that a model
+/// can check guesses. 0 for models that need no preparation, or cannot do it.
+uint32_t tokens_to_take_back(const llama_model* model);
+
 /**
  * All chats of a model share one llama.cpp context. A thread of the engine computes the
  * next token of every running chat in one step, which is much faster than one after the
@@ -97,7 +101,7 @@ private:
     const size_t conversation_size_;
     const size_t memory_;              ///< Tokens that all conversations have together
     const size_t max_conversations_;
-    const bool can_draft_;             ///< The model can take back wrong guesses
+    const size_t longest_draft_;       ///< Wrong guesses that the model can take back
 
     mutable std::mutex mutex_;
     std::condition_variable work_;

@@ -579,7 +579,8 @@ llama_context* VPIDBridge::create_inference_context(
     int n_ctx,
     int n_batch,
     std::optional<CachePrecision> precision,
-    int max_conversations)
+    int max_conversations,
+    uint32_t taken_back)
 {
     std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -609,6 +610,7 @@ llama_context* VPIDBridge::create_inference_context(
     ctx_params.no_perf = false;    // Enable performance logging
     ctx_params.n_seq_max = static_cast<uint32_t>(max_conversations);
     ctx_params.kv_unified = max_conversations > 1;  // They share all of the memory
+    ctx_params.n_rs_seq = taken_back;
 
     // Create context from the vPID-backed model
     llama_context* ctx = init_context_with_precision(
