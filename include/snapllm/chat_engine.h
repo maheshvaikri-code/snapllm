@@ -39,6 +39,9 @@ uint32_t tokens_to_take_back(const llama_model* model);
  * The chats also share the memory of the context. Each reserves what it may need before
  * it starts, so running chats never run out of it; a chat that does not fit waits.
  * Finished conversations stay loaded until their space is needed.
+ *
+ * Hybrid and recurrent models keep one state for the whole text, so a conversation cannot go
+ * back to where a new prompt differs. For these, bookmarks keep the state at a few points.
  */
 class ChatEngine {
 public:
@@ -71,8 +74,14 @@ public:
 
 private:
     struct Job;
+    /// A copy of the memory at an earlier point of a conversation, to go on from there.
+    struct Bookmark {
+        int32_t sequence = 0;
+        size_t tokens = 0;             ///< From the beginning
+    };
     struct Conversation {
         int32_t sequence = 0;
+        std::vector<Bookmark> bookmarks;  ///< In order. Only for models that need them
         std::string owner;
         std::vector<int32_t> tokens;   ///< What the context holds
         size_t prompt_size = 0;        ///< Of the latest request; the rest is the reply
@@ -86,7 +95,11 @@ private:
     void work();
     void start_waiting_jobs();
     bool start(Job& job);
-    Conversation& place(const Job& job, size_t& reused);
+    Conversation& place(Job& job);
+    size_t reusable_tokens(const Conversation& conversation, size_t shared) const;
+    int32_t free_sequence(const Conversation* except, int32_t needed);
+    void remove_bookmark(Conversation& conversation, size_t index);
+    void set_bookmark(Conversation& conversation);
     bool drop_oldest(const Conversation* except = nullptr);
     void erase(Conversation& conversation);
     size_t memory_in_use() const;
@@ -101,6 +114,7 @@ private:
     const size_t conversation_size_;
     const size_t memory_;              ///< Tokens that all conversations have together
     const size_t max_conversations_;
+    const bool divisible_;             ///< Any number of tokens can be taken back or shared
     const size_t longest_draft_;       ///< Wrong guesses that the model can take back
 
     mutable std::mutex mutex_;
