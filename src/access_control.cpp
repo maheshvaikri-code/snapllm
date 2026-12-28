@@ -702,15 +702,18 @@ std::shared_ptr<void> UsageStore::reserve(const Payer& payer, const std::string&
     std::lock_guard<std::mutex> lock(mutex_);
     if (payer.key_limit > 0.0 &&
         total_locked(month, payer.key_id).cost + reserved_by_key_[payer.key_id] + cost > payer.key_limit) {
+        refused_[{Budget::Key, payer.key_id}] = {month, payer.key_limit};
         error = "The budget of this API key for this month does not cover another chat with a cloud model";
         return nullptr;
     }
     if (payer.team_limit > 0.0 && !payer.team.empty() &&
         team_total_locked(month, payer.team).cost + reserved_by_team_[payer.team] + cost > payer.team_limit) {
+        refused_[{Budget::Team, payer.team}] = {month, payer.team_limit};
         error = "The budget of the team for this month does not cover another chat with a cloud model";
         return nullptr;
     }
     if (server_limit > 0.0 && server_cost_locked(month, server) + reserved_by_server_[server] + cost > server_limit) {
+        refused_[{Budget::Server, server}] = {month, server_limit};
         error = "The budget of '" + server + "' for this month does not cover this chat";
         return nullptr;
     }
@@ -728,6 +731,13 @@ std::shared_ptr<void> UsageStore::reserve(const Payer& payer, const std::string&
     if (!payer.team.empty()) reserved_by_team_[payer.team] += cost;
     reserved_by_server_[server] += cost;
     return std::shared_ptr<void>(static_cast<void*>(this), release);
+}
+
+bool UsageStore::budget_refused(Budget kind, const std::string& id, double limit) const {
+    const std::string month = date().substr(0, 8) + "01";
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = refused_.find({kind, id});
+    return found != refused_.end() && found->second == std::pair(month, limit);
 }
 
 double UsageStore::server_cost(const std::string& server) const {

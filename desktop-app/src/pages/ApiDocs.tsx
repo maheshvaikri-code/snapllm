@@ -425,6 +425,28 @@ data: [DONE]`,
   -H "Authorization: Bearer $VIEWER_KEY"`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/guardrails',
+      description: 'Choose what happens to secrets and personal data in requests (admin key needed). Each rule is off, mask or block. applies_to is cloud, servers or all. GET shows the rules and how often they were used; POST /api/v1/guardrails/test shows what a model would get of a text.',
+      requestBody: JSON.stringify({ applies_to: 'cloud', rules: { secrets: 'mask', cards: 'block' }, words: ['Project Falcon'] }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', applies_to: 'cloud', rules: { secrets: 'mask', cards: 'block', ibans: 'off', us_ssn: 'off', emails: 'off', words: 'off' }, words: ['Project Falcon'] }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/guardrails \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"rules": {"secrets": "mask", "cards": "block"}}'`,
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/alerts/webhooks',
+      description: 'Add a webhook that gets alerts (admin key needed). format is json, slack, discord or microsoft_teams; topics are limits, servers, errors and security. Messages in json are signed with signing_secret, which is shown only in this reply. GET /api/v1/alerts lists webhooks and recent alerts; POST /api/v1/alerts/webhooks/{id}/test sends a test.',
+      requestBody: JSON.stringify({ name: 'Ops', url: 'https://hooks.example.com/abc', format: 'json', topics: ['limits', 'servers'] }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', webhook: { id: 'webhook_1a2b3c4d5e6f7a8b', name: 'Ops', enabled: true, address: 'https://hooks.example.com:443' }, signing_secret: 'whsec_...' }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/alerts/webhooks \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "Ops", "url": "https://hooks.example.com/abc", "format": "slack"}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/audit',
       description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the role viewer or higher.',

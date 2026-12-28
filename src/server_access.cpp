@@ -407,7 +407,15 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     text.family("snapllm_uptime_seconds", "gauge", "Seconds since the server started");
     text.sample(std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time_).count());
     text.family("snapllm_errors_total", "counter", "Requests to models that failed, also after a reply began");
-    text.sample(count(total_errors_.load()));
+    text.sample(count(model_failures_.load()));
+
+    text.family("snapllm_guardrail_findings_total", "counter", "Values that were masked, and requests that were refused");
+    for (size_t i = 0; i < guardrails::kRuleCount; ++i) {
+        const std::string rule(guardrails::kRuleNames[i]);
+        const auto& found = guardrails_->counts().rules[i];
+        text.sample(count(found.masked.load()), {{"rule", rule}, {"action", "mask"}});
+        text.sample(count(found.blocked.load()), {{"rule", rule}, {"action", "block"}});
+    }
 
     const auto gate = inference_gate_.state();
     text.family("snapllm_inferences_active", "gauge", "Requests that a local model works on");

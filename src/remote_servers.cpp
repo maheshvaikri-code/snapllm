@@ -584,7 +584,7 @@ RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
     return status;
 }
 
-void RemoteServers::set_status(uint64_t revision, RemoteServerStatus status) {
+void RemoteServers::set_status(uint64_t revision, RemoteServerStatus status, bool check_soon) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& slot : slots_) {
         if (slot.revision != revision) continue;
@@ -595,6 +595,7 @@ void RemoteServers::set_status(uint64_t revision, RemoteServerStatus status) {
                       << (online ? "online" : "offline: " + status.error) << std::endl;
         }
         slot.entry.status = std::move(status);
+        slot.check_soon = check_soon;
         return;
     }
 }
@@ -632,7 +633,7 @@ void RemoteServers::check_all(bool all) {
     for (const auto& slot : slots) {
         if (!slot.entry.server.enabled) continue;
         const auto& status = slot.entry.status;
-        if (slot.entry.server.cloud && status.checked_at > 0 && !all) {
+        if (slot.entry.server.cloud && status.checked_at > 0 && !slot.check_soon && !all) {
             const bool online = status.state == RemoteServerStatus::State::Online;
             const int64_t age = unix_time() - status.checked_at;
             if (age < (online ? kCheckProviderSeconds : kCheckOfflineProviderSeconds)) continue;
@@ -754,7 +755,7 @@ void RemoteServers::fail(const Target& target, const Failure& failure, ChatStats
         offline.state = RemoteServerStatus::State::Offline;
         offline.error = failure.offline;
         offline.checked_at = unix_time();
-        set_status(target.slot.revision, std::move(offline));  // Until the next check
+        set_status(target.slot.revision, std::move(offline), true);  // Until the next check
     }
     if (!failure.passing) return;
     stats.may_retry = true;

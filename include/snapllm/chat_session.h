@@ -62,6 +62,7 @@ struct ChatStats {
     std::string raw_reply;         ///< Reply including any reasoning markup
     std::string error;             ///< Empty on success
     int error_status = 400;        ///< HTTP status for the error
+    bool refused_by_rule = false;  ///< By the guardrails. A shorter text would not help
     bool may_retry = false;        ///< The error may be gone a moment later
     double cost = 0.0;             ///< US dollars, for cloud models
     std::shared_ptr<void> reserved_budget;  ///< Hold it until the cost is recorded

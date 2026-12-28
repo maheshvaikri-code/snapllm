@@ -281,8 +281,11 @@ void SnapLLMServer::handle_document_add(const httplib::Request& req, httplib::Re
     }
     document.text.erase(std::remove_if(document.text.begin(), document.text.end(), [](char c) { return c == '\r' || c == '\0'; }),
                         document.text.end());
-    const auto choice = pick_embedding_models(collection->model, caller, req, res);
+    auto choice = pick_embedding_models(collection->model, caller, req, res);
     if (choice.models.empty()) return;
+    // The whole text, since a value could be in two passages
+    std::vector<guardrails::Match> matches;
+    if (!guard_parts(choice, document.text, matches, res)) return;
 
     size_t size = collection->passage_size;
     std::string model_hash;
@@ -291,13 +294,13 @@ void SnapLLMServer::handle_document_add(const httplib::Request& req, httplib::Re
         if (document.passages.empty()) return send_error(res, "The document has no text. Scanned pages have to be turned into text first");
         if (document.passages.size() > DocumentStore::kMaxPassages) return send_documents_error(res, "The document is too long", true);
         std::vector<std::string> texts;
-        for (size_t i = 0; i < document.passages.size(); ++i) {
-            texts.push_back(collection->prefixes.document + document.passage_text(i));
+        for (const auto& passage : document.passages) {
+            texts.push_back(collection->prefixes.document + guardrails::mask_part(document.text, passage.start, passage.start + passage.size, matches));
         }
         ChatStats stats;
         if (embed_for_collection(req, caller, *collection, choice, texts, document.vectors, document.dimensions, model_hash, stats)) break;
         // Models differ in how long a text they read, and other servers do not say it
-        if (stats.error_status == 400 && size / 2 >= kMinPassageBytes) continue;
+        if (stats.error_status == 400 && !stats.refused_by_rule && size / 2 >= kMinPassageBytes) continue;
         return send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error", stats.error_status);
     }
     bool replaced = false;
@@ -312,16 +315,19 @@ std::optional<std::vector<FoundPassage>> SnapLLMServer::find_passages(
     const auto collection = usable_collection(caller, id, res, false);
     if (!collection) return std::nullopt;
     if (collection->documents.empty()) return std::vector<FoundPassage>{};
-    const auto choice = pick_embedding_models(collection->model, caller, req, res);
+    auto choice = pick_embedding_models(collection->model, caller, req, res);
     if (choice.models.empty()) return std::nullopt;
+    std::vector<guardrails::Match> matches;
+    const std::string whole = shortened(question, kMaxQuestionBytes);
+    if (!guard_parts(choice, whole, matches, res)) return std::nullopt;
     std::vector<float> vector;
     size_t dimensions = 0;
     std::string model_hash;
     for (size_t size = kMaxQuestionBytes;; size /= 2) {
         ChatStats stats;
-        if (embed_for_collection(req, caller, *collection, choice, {collection->prefixes.question + shortened(question, size)},
+        if (embed_for_collection(req, caller, *collection, choice, {collection->prefixes.question + guardrails::mask_part(whole, 0, shortened(whole, size).size(), matches)},
                                  vector, dimensions, model_hash, stats)) break;
-        if (stats.error_status == 400 && size / 2 >= kMinPassageBytes) continue;
+        if (stats.error_status == 400 && !stats.refused_by_rule && size / 2 >= kMinPassageBytes) continue;
         send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error", stats.error_status);
         return std::nullopt;
     }

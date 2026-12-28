@@ -203,6 +203,9 @@ public:
     /// nothing and explains why.
     std::shared_ptr<void> reserve(const Payer& payer, const std::string& server,
                                   double server_limit, double cost, std::string& error);
+    enum class Budget { Key, Team, Server };
+    /// Whether a chat was refused this month because the rest of this budget was too small.
+    bool budget_refused(Budget kind, const std::string& id, double limit) const;
     /// This month's cost of the models called "<server>/...".
     double server_cost(const std::string& server) const;
 
@@ -248,6 +251,7 @@ private:
     std::map<std::string, double> reserved_by_key_;
     std::map<std::string, double> reserved_by_team_;
     std::map<std::string, double> reserved_by_server_;
+    std::map<std::pair<Budget, std::string>, std::pair<std::string, double>> refused_;  ///< Month and limit. Not stored
     bool changed_ = false;
     bool keep_file_ = false;           ///< It is from a newer version, so do not write it
     bool stopping_ = false;

@@ -10,6 +10,7 @@ access rules are checked; with a small chat model also the token accounting.
 import base64
 import csv
 import hashlib
+import hmac
 import http.client
 import http.server
 import io
@@ -1988,6 +1989,365 @@ def check_accounting(server, model):
     return after["rows"], cy
 
 
+class Receiver:
+    """Gets alerts. `status` is what it answers."""
+
+    def __init__(self):
+        owner = self
+        self.status, self.got = 204, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                owner.got.append((self.path, self.headers, body))
+                self.send_response(owner.status)
+                if owner.status == 302:
+                    self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}/hook/token-in-path?v=a%20b%2Fc,=="
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def wait(self, count, seconds=20):
+        deadline = time.time() + seconds
+        while len(self.got) < count and time.time() < deadline:
+            time.sleep(0.05)
+        return [json.loads(body) for _, _, body in self.got]
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def check_alerts(binary, home):
+    """Limits, wrong keys and their way to a webhook."""
+    folder = home / "alerting"
+    folder.mkdir()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    path, receiver = "/api/v1/alerts", Receiver()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        call = server.call
+        operator = call("POST", "/api/v1/keys", {"name": "Operator", "role": "operator"}, ADMIN)[1]["api_key"]
+        hook = {"name": "Ops", "url": receiver.url}
+        for method, target in (("GET", path), ("POST", path), ("POST", path + "/webhooks"), ("POST", path + "/webhooks/x"),
+                               ("POST", path + "/webhooks/x/test"), ("DELETE", path + "/webhooks/x")):
+            check(call(method, target, hook)[0] == 401 and call(method, target, hook, operator)[0] == 403, "only admins", target)
+        for bad in ({}, [], {"name": "x"}, {**hook, "url": "ftp://a"}, {**hook, "url": "https://user:pw@a/"}, {**hook, "topics": []},
+                    {**hook, "topics": ["x"]}, {**hook, "topics": "limits"}, {**hook, "format": "email"}, {**hook, "enabled": 1},
+                    {**hook, "secret": "mine"}, {**hook, "name": ""}, {**hook, "url": 5}):
+            check(call("POST", path + "/webhooks", bad, ADMIN)[0] == 400, "bad webhook", bad)
+        for bad in ({}, {"warn_at_percent": 0}, {"warn_at_percent": 101}, {"warn_at_percent": "80"}, {"warn_at_percent": 5.5}):
+            check(call("POST", path, bad, ADMIN)[0] == 400, "bad percent", bad)
+
+        status, made, _ = call("POST", path + "/webhooks", hook, ADMIN)
+        secret, own = made["signing_secret"], path + "/webhooks/" + made["webhook"]["id"]
+        check(status == 201 and secret.startswith("whsec_") and len(made["webhook"]["topics"]) == 4, "create a webhook", made)
+        shown = json.dumps(call("GET", path, key=ADMIN)[1])
+        check("token-in-path" not in shown and "whsec_" not in shown and "127.0.0.1" in shown, "secrets are not shown", shown)
+        check(call("POST", own + "/test", {}, ADMIN)[1] == {"status": "success", "problem": None}, "test")
+        target, headers, body = receiver.got[0]
+        signed = f"{headers['webhook-id']}.{headers['webhook-timestamp']}.".encode() + body
+        expected = base64.b64encode(hmac.new(base64.b64decode(secret[6:]), signed, "sha256").digest()).decode()
+        check(target == "/hook/token-in-path?v=a%20b%2Fc,==" and headers["webhook-signature"] == "v1," + expected and
+              abs(int(headers["webhook-timestamp"]) - time.time()) < 60, "signature", headers.items())
+
+        # It does not go where it should not
+        receiver.status = 302
+        reply = call("POST", own + "/test", {}, ADMIN)[1]
+        check("302" in reply["problem"] and len(receiver.got) == 2, "redirects are not followed", reply)
+        receiver.status = 204
+        for url in ("http://169.254.169.254/latest", "http://1.1.1.1/", "http://[fe80::1]/"):
+            other = call("POST", path + "/webhooks", {"name": "Other", "url": url, "enabled": False}, ADMIN)[1]["webhook"]["id"]
+            reply = call("POST", f"{path}/webhooks/{other}/test", {}, ADMIN)[1]
+            check(reply["problem"] and "status" not in reply["problem"], "address not allowed", (url, reply))
+            check(call("DELETE", f"{path}/webhooks/{other}", key=ADMIN)[0] == 200, "delete a webhook")
+        check(call("DELETE", path + "/webhooks/none", key=ADMIN)[0] == 404 and
+              call("POST", path + "/webhooks/none", {}, ADMIN)[0] == 404 and
+              call("POST", path + "/webhooks/none/test", {}, ADMIN)[0] == 404, "no such webhook")
+
+        # Refused requests are no failures of a model, whoever sends them
+        for _ in range(12):
+            check(call("POST", "/v1/chat/completions", {"model": "x", "messages": []}, operator, more={"X-SnapLLM-Via": ",,,,"})[0] == 508,
+                  "too many servers")
+        check("snapllm_errors_total 0\n" in call("GET", "/api/v1/metrics", key=ADMIN)[1], "no failures")
+
+        # Slack, which has no signature, and back
+        reply = call("POST", own, {"format": "slack"}, ADMIN)[1]
+        check("signing_secret" not in reply and call("POST", own + "/test", {}, ADMIN)[1]["problem"] is None, "slack", reply)
+        check(set(json.loads(receiver.got[-1][2])) == {"text"} and "webhook-signature" not in receiver.got[-1][1], "slack text")
+        check(call("POST", own, {"format": "json"}, ADMIN)[1]["signing_secret"] != secret, "a new signing secret")
+        check("signing_secret" not in call("POST", own, {"name": "Night shift"}, ADMIN)[1], "the secret is shown once")
+
+        # An alert waits while the webhook has a problem
+        receiver.got.clear()
+        receiver.status = 500
+        for _ in range(22):
+            call("GET", "/api/v1/me", key="wrong-key")
+        receiver.wait(1)
+        deadline = time.time() + 10
+        while not call("GET", path, key=ADMIN)[1]["webhooks"][0]["problem"] and time.time() < deadline:
+            time.sleep(0.05)
+        state = call("GET", path, key=ADMIN)[1]
+        check("500" in state["webhooks"][0]["problem"] and state["webhooks"][0]["waiting"] == 1 and
+              state["recent"][0]["type"] == "access.many_wrong_keys", "a problem is shown", state)
+        receiver.status = 204
+        call("POST", own, {"enabled": True}, ADMIN)
+        got = receiver.wait(2)
+        check(len(got) == 2 and got[0] == got[1] and got[1]["data"]["address"] == "127.0.0.1" and
+              receiver.got[0][1]["webhook-id"] == receiver.got[1][1]["webhook-id"], "sent again", got)
+
+        team = call("POST", "/api/v1/teams", {"name": "Support", "tokens_per_month": 1000}, ADMIN)[1]["team"]["id"]
+        log = call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"]
+        found = [(e["action"], e["target"]) for e in log]
+        check(any(a == "webhook.create" and t.startswith("Ops, to http://127.0.0.1:") for a, t in found) and
+              any(a == "webhook.delete" and t.endswith(" Other") for a, t in found) and
+              any(a == "webhook.update" and t.endswith("Ops, format slack") for a, t in found) and
+              not any("/test" in t for _, t in found) and
+              "token-in-path" not in json.dumps(log), "audit log", log[:5])
+    finally:
+        server.stop()
+
+    # Usage is there when the server starts
+    amount = {"requests": 1, "input_tokens": 800, "cached_tokens": 0, "output_tokens": 50, "latency_ms": 1.0, "cost": 0.0}
+    (folder / "usage.json").write_text(json.dumps({"version": 2, "last_used": {}, "rows": [
+        {"date": time.strftime("%Y-%m-%d"), "key_id": "admin", "model": "m", "team": team, **amount}]}))
+    (folder / "usage.json").chmod(0o600)
+    receiver.got.clear()
+    for start in range(2):
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        try:
+            if start == 0:
+                got = receiver.wait(1)
+                check(len(got) == 1 and got[0]["type"] == "limit.warning" and got[0]["data"]["name"] == "Support" and
+                      got[0]["data"]["percent"] == 85, "a team is near its limit", got)
+                check(server.call("POST", path, {"warn_at_percent": 90}, ADMIN)[0] == 200, "change the percent")
+                server.call("POST", path, {"warn_at_percent": 70}, ADMIN)
+                time.sleep(1)
+            else:
+                time.sleep(2)
+                before = len(receiver.got)
+                check(all(alert["type"] == "limit.warning" for alert in receiver.wait(before)) and before <= 2,
+                      "a restart does not report it again", receiver.wait(before))
+                check(server.call("GET", path, key=ADMIN)[1]["recent"][-1]["type"] == "access.many_wrong_keys", "recent alerts stay")
+        finally:
+            started = time.time()
+            server.stop()
+            check(time.time() - started < 10, "the server stops quickly")
+    (folder / "alerts.json").write_text('{"version": 99}')
+    (folder / "alerts.json").chmod(0o600)
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        check("newer version" in server.call("GET", path, key=ADMIN)[1]["problem"], "unreadable settings are shown")
+    finally:
+        server.stop()
+    receiver.stop()
+
+
+def check_guardrails(binary, home):
+    """What a provider, a server in the network and nobody gets of a request with secrets."""
+    folder = home / "guarding"
+    folder.mkdir()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    path, cloud, near = "/api/v1/guardrails", OtherServer(), OtherServer()
+    price = {"input_price": 1, "output_price": 1}
+    names = ("org/chat", "embed", "rank")
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+
+    def call(target, body=None, key=ADMIN, method="POST"):
+        return server.call(method, target, body, key)[:2]
+
+    def chat(model, text, **more):
+        return call("/v1/chat/completions", {"model": model, "max_tokens": 9, "messages": [
+            {"role": "system", "content": "Be brief"}, {"role": "user", "content": text}], **more})
+
+    def got(from_server):
+        """All text that this server got since the last time."""
+        text = json.dumps([body for body, _ in from_server.requests], ensure_ascii=False)
+        headers = [headers for _, headers in from_server.requests]
+        from_server.requests.clear()
+        return text, headers
+
+    card, email, secret = "4111 1111 1111 1111", "ann@example.com", "sk-" + "a1B2c3D4e5" * 4
+    try:
+        call("/api/v1/config", {"cloud_providers": True})
+        check(call("/api/v1/servers", {"name": "cloud", "url": cloud.url, "api_key": OtherServer.KEY, "cloud": True,
+                                       "cloud_models": [{"name": name, **price} for name in names]})[0] == 200, "a provider")
+        check(call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY})[0] == 200, "a server")
+        operator = call("/api/v1/keys", {"name": "Operator", "role": "operator"})[1]["api_key"]
+        for method, target in (("GET", path), ("POST", path), ("POST", path + "/test")):
+            check(call(target, {}, None, method)[0] == 401 and call(target, {}, operator, method)[0] == 403, "only admins", target)
+        for bad in ([], {"x": 1}, {"applies_to": "none"}, {"applies_to": 1}, {"rules": []}, {"rules": {"x": "mask"}}, {"rules": {"cards": "hide"}},
+                    {"rules": {"cards": True}}, {"words": "x"}, {"words": [1]}, {"words": ["x"]}, {"words": ["w%d" % i for i in range(201)]}):
+            check(call(path, bad)[0] == 400, "bad guardrails", bad)
+        for bad in ({}, {"text": 1}, {"text": "x" * 100001}):
+            check(call(path + "/test", bad)[0] == 400, "bad test", bad)
+
+        everything = f"{card}, {email}, {secret}, project  FALCON"
+        status, state = call(path, method="GET")
+        check(status == 200 and set(state["rules"].values()) == {"off"} and state["applies_to"] == "cloud", "off at first", state)
+        check(chat("cloud/org/chat", everything)[0] == 200 and email in got(cloud)[0], "nothing is masked while off")
+
+        status, state = call(path, {"rules": {"emails": "mask", "secrets": "mask", "cards": "block", "words": "mask"}, "words": ["Project Falcon"]})
+        check(status == 200 and state["rules"]["emails"] == "mask" and state["rules"]["ibans"] == "off", "save", state)
+        for more in ({}, {"stream": True}):
+            check(chat("cloud/org/chat", f"{email} {secret} {email} project\nFALCON {email}x", **more)[0] == 200, "a chat goes on")
+            text, _ = got(cloud)
+            check("[email address 1 removed] [secret 1 removed] [email address 1 removed] [private term 1 removed] [email address 2 removed]" in text and
+                  "example.com" not in text and "Be brief" in text, "masked for a provider", text)
+        for endpoint, body in (("/v1/messages", {"messages": [{"role": "user", "content": [{"type": "text", "text": email}]}], "system": secret}),
+                               ("/v1/responses", {"input": email, "instructions": secret})):
+            check(call(endpoint, {"model": "cloud/org/chat", "max_tokens": 9, "max_output_tokens": 20, **body})[0] in (200, 400), endpoint)
+            text, _ = got(cloud)
+            check(email not in text and secret not in text, "masked in " + endpoint, text)
+        # Tools, their arguments and their results
+        tools = [{"type": "function", "function": {"name": "find", "description": "Ask " + email, "parameters": {"type": "object"}}}]
+        talk = [{"role": "user", "content": "x"}, {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "find", "arguments": json.dumps({"q": "a\n" + secret})}}]},
+            {"role": "tool", "tool_call_id": "c", "content": "Found " + email}]
+        check(call("/v1/chat/completions", {"model": "cloud/org/chat", "messages": talk, "tools": tools})[0] == 200, "tools")
+        text, _ = got(cloud)
+        check(email not in text and secret not in text and "removed]" in text, "masked in tools", text)
+
+        status, reply = chat("cloud/org/chat", f"{card} {email}")
+        message = reply["error"]["message"]
+        check(status == 400 and "payment card number" in message and "email" not in message and "4111" not in message and not cloud.requests,
+              "refused for a provider", reply)
+        check("payment card" in chat("cloud/org/chat", card, stream=True)[1] and not cloud.requests, "refused in a stream")
+        form = {"type": "json_schema", "json_schema": {"name": "n", "schema": {"type": "object", "description": email}}}
+        check(chat("cloud/org/chat", "x", response_format=form)[0] == 400 and not cloud.requests, "a schema cannot be masked")
+        status, reply = call("/v1/embeddings", {"model": "cloud/embed", "input": ["x", email]})
+        check(status == 200 and "[email address 1 removed]" in got(cloud)[0], "masked for embeddings", reply)
+        status, reply = call("/v1/rerank", {"model": "cloud/rank", "query": email, "documents": ["y", "z " + email], "return_documents": True})
+        text, _ = got(cloud)
+        check(status == 200 and "example.com" not in text and text.count("[email address 1 removed]") == 2 and email in json.dumps(reply),
+              "masked for ranking", (text, reply))
+        check(call("/v1/embeddings", {"model": "cloud/embed", "input": card})[0] == 400 and
+              call("/v1/rerank", {"model": "cloud/rank", "query": card, "documents": ["y"]})[0] == 400 and not cloud.requests, "refused for both")
+
+        check(call("/v1/chat/completions", {"model": "cloud/org/chat", "messages": [{"role": email, "content": "x"}]})[0] == 400 and
+              not cloud.requests, "a role is not a place for text")
+        # A document is not cut until a value does not fit into one part
+        def collection(model):
+            return "/api/v1/collections/" + call("/api/v1/collections", {"name": "Papers", "embedding_model": model})[1]["collection"]["id"]
+        papers, before = collection("cloud/embed"), call(path, method="GET")[1]["counts"]["cards"]["blocked"]
+        filler = "The parties signed the contract by hand. " * 9
+        status, reply = call(papers + "/documents", {"name": "A", "text": filler + card + " " + filler})
+        after = call(path, method="GET")[1]["counts"]["cards"]["blocked"]
+        check(status == 400 and "card number" in reply["error"]["message"] and not cloud.requests and after == before + 1, "a refused document", reply)
+        check(call(papers + "/documents", {"name": "B", "text": filler + email})[0] in (201, 409), "a masked document")
+        check("[email address removed]" in got(cloud)[0], "parts are masked")
+
+        # A server in the network gets everything, but may not pass it on
+        check(chat("near/org/chat", everything)[0] == 200, "a server in the network")
+        text, headers = got(near)
+        check(card in text and email in text and headers[0].get("X-SnapLLM-Local-Only"), "it must not pass it on", (text, headers))
+        check(chat("near/org/chat", "Hello")[0] == 200 and "X-SnapLLM-Local-Only" not in got(near)[1][0], "other requests can be passed on")
+        call("/api/v1/routes", {"name": "smart", "models": ["cloud/org/chat", "near/org/chat"]})
+        check(chat("smart", card)[0] == 200 and card in got(near)[0] and not cloud.requests, "a route goes on to a model that may get it")
+        check(chat("smart", email)[0] == 200 and "[email" in got(cloud)[0] and not near.requests, "or masks it")
+        call(path, {"applies_to": "servers"})
+        check(chat("near/org/chat", email)[0] == 200 and email not in got(near)[0] and chat("smart", card)[0] == 400 and not near.requests,
+              "rules for all other servers")
+
+        status, reply = call(path + "/test", {"text": f"Hi {email} and {email}"})
+        check(reply == {"status": "success", "found": {"emails": 2}, "blocked": False, "message": None,
+                        "text": "Hi [email address 1 removed] and [email address 1 removed]"}, "test", reply)
+        reply = call(path + "/test", {"text": card})[1]
+        check(reply["blocked"] and reply["text"] is None and "card" in reply["message"], "test a refusal", reply)
+
+        counts = call(path, method="GET")[1]["counts"]
+        check(counts["cards"]["blocked"] == 7 and counts["cards"]["masked"] == 0 and counts["emails"]["masked"] > 5 and
+              counts["emails"]["blocked"] == 1, "counts", counts)
+        text = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
+        check('snapllm_guardrail_findings_total{rule="cards",action="block"} 7' in text and "snapllm_errors_total 0\n" in text, "metrics", text[:900])
+        for mistake in ({"rules": {"Project Falcon": "mask"}}, {"rules": {"words": "Project Falcon"}}, {"applies_to": "Project Falcon"}):
+            check(call(path, mistake)[0] == 400, "a word in the wrong place")
+        log = server.call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"]
+        found = [entry["target"] for entry in log if entry["action"] == "guardrails.save" and entry["status"] == 200]
+        check(found[-1] == "emails mask, secrets mask, cards block, words mask, 1 words" and found[0] == "models servers" and "Falcon" not in json.dumps(log),
+              "audit log", found)
+    finally:
+        server.stop()
+    # Values must not be in files or the log, but the own words are in the settings
+    for file in folder.rglob("*"):
+        if file.is_file():
+            content = file.read_bytes()
+            check(not any(value.encode() in content for value in (card, email, secret)), "found values are not stored", file)
+
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        state = call(path, method="GET")[1]
+        check(state["applies_to"] == "servers" and state["words"] == ["Project Falcon"], "after a restart", state)
+    finally:
+        server.stop()
+    (folder / "guardrails.json").write_text('{"version": 99}')
+    (folder / "guardrails.json").chmod(0o600)
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        cloud.requests.clear()
+        near.requests.clear()
+        check("newer version" in call(path, method="GET")[1]["problem"] and call(path, {"rules": {}})[0] == 400, "unreadable rules are shown")
+        for model in ("cloud/org/chat", "near/org/chat"):
+            check(chat(model, "Hello")[0] == 502 and not cloud.requests and not near.requests, "nothing leaves without rules", model)
+    finally:
+        server.stop()
+        cloud.stop()
+        near.stop()
+
+
+def check_local_guardrails(server):
+    """Rules that are also for models on this computer."""
+    path, email = "/api/v1/guardrails", "ann@example.com"
+
+    def call(target, body):
+        return server.call("POST", target, body, ADMIN)[:2]
+
+    requests = [("/v1/chat/completions", {"messages": [{"role": "user", "content": email}]}),
+                ("/v1/messages", {"messages": [{"role": "user", "content": email}]}),
+                ("/v1/responses", {"input": email, "max_output_tokens": 20}),
+                ("/api/v1/generate", {"prompt": email}),
+                ("/api/v1/generate/batch", {"prompts": ["x", email]}),
+                ("/api/v1/generate/batch", {"items": [{"prompt": "x", "system_prompt": email}]}),
+                ("/api/v1/generate/batch", {"items": [{"messages": [{"role": "user", "content": email}]}]}),
+                ("/api/v1/contexts/ingest", {"content": email, "name": "Mail", "model_id": "small"})]
+    requests = [(target, {"model": "small", "max_tokens": 5, **body}) for target, body in requests]
+    call(path, {"rules": {"emails": "block"}})
+    check(all(call(target, body)[0] in (200, 201) for target, body in requests[:4]), "local models are not checked at first")
+    call(path, {"applies_to": "all"})
+    for target, body in requests:
+        status, reply = call(target, body)
+        check(status == 400 and "email address" in reply["error"]["message"], "refused for a local model", (target, reply))
+    context = call("/api/v1/contexts/ingest", {"content": "a", "name": "Dog", "model_id": "small"})[1]["context_id"]
+    question = f"/api/v1/contexts/{context}/query"
+    for more in ({}, {"stream": True}):
+        check(call(question, {"query": email, "max_tokens": 5, **more})[0] == 400, "refused for a context")
+    call(path, {"rules": {"emails": "mask"}})
+    for target, body in requests:
+        status, reply = call(target, body)
+        too_long = "tokens" in json.dumps(reply.get("error"))  # The test model reads only 96
+        check((status in (200, 201) or too_long) and email not in json.dumps(reply), "masked for a local model", (target, reply))
+    # Masked text is reused like any other
+    talk = [{"role": "user", "content": "Hi " + email}]
+    reply = call("/v1/chat/completions", {"model": "small", "max_tokens": 5, "temperature": 0, "messages": talk})[1]
+    talk += [reply["choices"][0]["message"], {"role": "user", "content": "Go on"}]
+    reply = call("/v1/chat/completions", {"model": "small", "max_tokens": 5, "temperature": 0, "messages": talk})[1]
+    check(reply["usage"]["context_tokens"] > 60, "a masked conversation is reused", reply)
+    tool = {"type": "function", "function": {"name": "send", "parameters": {"type": "object", "properties": {"to": {"enum": [email]}},
+                                                                            "required": ["to"], "additionalProperties": False}}}
+    status, reply = call("/v1/chat/completions", {"model": "small", "max_tokens": 50, "tools": [tool], "tool_choice": "required",
+                                                  "messages": [{"role": "user", "content": "x"}]})
+    check(status == 400 and "email address" in reply["error"]["message"], "a model must not be made to write it", reply)
+    call(path, {"applies_to": "cloud", "rules": {"emails": "off"}})
+    server.call("DELETE", "/api/v1/contexts/" + context, key=ADMIN)
+
+
 class LoginProvider:
     """Stands in for Google, Entra or Keycloak. `claims` is who signs in next."""
 
@@ -2441,6 +2801,8 @@ def main():
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
         check_first_start(binary, home)
+        check_alerts(binary, home)
+        check_guardrails(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
@@ -2456,9 +2818,10 @@ def main():
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
               b"box-secret" not in stored and b"cloud-secret" not in stored and
-              b"client-secret" not in stored, "no secrets or prompts on disk")
+              b"client-secret" not in stored and b"token-in-path" not in stored and b"whsec_" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key"):
+            for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key", "alerts.json",
+                         "alerts_state.json", "guardrails.json"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:
@@ -2477,6 +2840,7 @@ def main():
                 check_guessing(server)
                 check_routed_replies(server, local)
                 check_connected_snapllm(server, binary, home)
+                check_local_guardrails(server)
                 check_contexts(server)
             finally:
                 server.stop()

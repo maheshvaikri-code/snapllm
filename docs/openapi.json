@@ -1846,6 +1846,332 @@
         }
       }
     },
+    "/api/v1/guardrails": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getGuardrails",
+        "summary": "Rules for secrets and personal data in requests",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/GuardrailState"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveGuardrails",
+        "summary": "Change the rules",
+        "description": "Only what the request has is changed. `words` replaces the whole list.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/GuardrailSettings"},
+              "example": {"applies_to": "cloud", "rules": {"secrets": "mask", "cards": "block"}, "words": ["Project Falcon"]}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "applies_to", "rules", "words"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+                    "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+                    "words": {"$ref": "#/components/schemas/GuardrailWords"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/guardrails/test": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "testGuardrails",
+        "summary": "Show what a model in the cloud would get",
+        "description": "Uses the saved rules. No model gets the text, and it is not stored or counted.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "description": "At most 100 KB"}}},
+              "example": {"text": "Write to ann@example.com"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "found", "blocked", "message", "text"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "found": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "How many values each rule found"},
+                    "blocked": {"type": "boolean"},
+                    "message": {"type": ["string", "null"], "description": "The error that a client would get"},
+                    "text": {"type": ["string", "null"], "description": "The text with masked values, or null if it is blocked"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getAlerts",
+        "summary": "Webhooks and the latest alerts",
+        "description": "Alerts are about limits, budgets, connected servers, failing requests and wrong API keys.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "warn_at_percent", "webhooks", "recent", "https_supported", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "warn_at_percent": {"type": "integer"},
+                    "webhooks": {"type": "array", "items": {"$ref": "#/components/schemas/Webhook"}},
+                    "recent": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}, "description": "At most 50, newest first"},
+                    "problem": {"type": ["string", "null"], "description": "Why the settings could not be read. No alerts are sent then"},
+                    "https_supported": {"type": "boolean", "description": "False if this build cannot use https:// addresses"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveAlerts",
+        "summary": "Choose when limits are reported",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "required": ["warn_at_percent"], "properties": {"warn_at_percent": {"type": "integer", "minimum": 1, "maximum": 100}}},
+              "example": {"warn_at_percent": 80}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "warn_at_percent"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "warn_at_percent": {"type": "integer"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/alerts/webhooks": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "createWebhook",
+        "summary": "Add a webhook",
+        "description": "Without topics it gets all alerts. There can be at most 10.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"allOf": [{"$ref": "#/components/schemas/WebhookSettings"}, {"required": ["name", "url"]}]},
+              "example": {"name": "Ops", "url": "https://hooks.example.com/abc", "format": "slack"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "webhook"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "webhook": {"$ref": "#/components/schemas/Webhook"},
+                    "signing_secret": {"type": "string", "description": "Shown only now, and only if it is new. For the format json"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/alerts/webhooks/{id}": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "updateWebhook",
+        "summary": "Change a webhook",
+        "description": "Fields that are left out stay as they are.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/WebhookSettings"},
+              "example": {"enabled": false}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "webhook"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "webhook": {"$ref": "#/components/schemas/Webhook"},
+                    "signing_secret": {"type": "string", "description": "Shown only now, and only if it is new. For the format json"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Access"],
+        "operationId": "deleteWebhook",
+        "summary": "Delete a webhook",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id", "name"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "id": {"type": "string"},
+                    "name": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/alerts/webhooks/{id}/test": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "testWebhook",
+        "summary": "Send a test alert now",
+        "description": "Waits up to 15 seconds for the answer.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "problem": {"type": ["string", "null"], "description": "Why it did not arrive"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": ["Access"],
@@ -4906,6 +5232,57 @@
           }
         }
       },
+      "Alert": {
+        "type": "object",
+        "required": ["id", "type", "time", "message"],
+        "properties": {
+          "id": {"type": "string"},
+          "type": {
+            "type": "string",
+            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys"]
+          },
+          "time": {"type": "integer", "description": "Unix time"},
+          "message": {"type": "string"}
+        }
+      },
+      "WebhookSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 100},
+          "url": {"type": "string", "description": "Needs https:// outside this network. Stored encrypted and not shown again", "maxLength": 2000},
+          "enabled": {"type": "boolean"},
+          "format": {"$ref": "#/components/schemas/WebhookFormat"},
+          "topics": {"$ref": "#/components/schemas/WebhookTopics"},
+          "new_signing_secret": {"type": "boolean", "description": "Replaces the signing secret"}
+        }
+      },
+      "WebhookFormat": {
+        "type": "string",
+        "enum": ["json", "slack", "discord", "microsoft_teams"],
+        "description": "json is signed as in the Standard Webhooks specification"
+      },
+      "WebhookTopics": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {"type": "string", "enum": ["limits", "servers", "errors", "security"]}
+      },
+      "Webhook": {
+        "type": "object",
+        "required": ["id", "name", "enabled", "format", "topics", "address", "last_success", "problem", "waiting"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "enabled": {"type": "boolean"},
+          "format": {"$ref": "#/components/schemas/WebhookFormat"},
+          "topics": {"$ref": "#/components/schemas/WebhookTopics"},
+          "address": {"type": ["string", "null"], "description": "Without its path, which can be a secret. Null if it cannot be decrypted"},
+          "last_success": {"type": ["integer", "null"], "description": "Unix time, since the server started"},
+          "problem": {"type": ["string", "null"], "description": "Of the last try"},
+          "waiting": {"type": "integer", "description": "Alerts that are not sent yet"}
+        }
+      },
       "Team": {
         "type": "object",
         "required": [
@@ -5934,7 +6311,41 @@
           }
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys"]}
+      "GuardrailAction": {"type": "string", "enum": ["off", "mask", "block"]},
+      "GuardrailCount": {"type": "object", "required": ["masked", "blocked"], "properties": {"masked": {"type": "integer"}, "blocked": {"type": "integer"}}},
+      "GuardrailReach": {"type": "string", "enum": ["cloud", "servers", "all"], "description": "Models in the cloud, all models on other servers, or also the local ones"},
+      "GuardrailWords": {"type": "array", "items": {"type": "string"}, "maxItems": 200, "description": "Words and phrases for the rule `words`. Capital and small letters are the same"},
+      "GuardrailRules": {
+        "type": "object",
+        "description": "What happens when a request has such a value",
+        "properties": {"secrets": {"$ref": "#/components/schemas/GuardrailAction"}, "cards": {"$ref": "#/components/schemas/GuardrailAction"}, "ibans": {"$ref": "#/components/schemas/GuardrailAction"}, "us_ssn": {"$ref": "#/components/schemas/GuardrailAction"}, "emails": {"$ref": "#/components/schemas/GuardrailAction"}, "words": {"$ref": "#/components/schemas/GuardrailAction"}}
+      },
+      "GuardrailSettings": {
+        "type": "object",
+        "properties": {
+          "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+          "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+          "words": {"$ref": "#/components/schemas/GuardrailWords"}
+        }
+      },
+      "GuardrailState": {
+        "type": "object",
+        "required": ["status", "applies_to", "rules", "words", "counts", "problem"],
+        "properties": {
+          "status": {"const": "success"},
+          "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+          "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+          "words": {"$ref": "#/components/schemas/GuardrailWords"},
+          "counts": {
+            "type": "object",
+            "description": "Masked values and refused requests since the server started",
+            "required": ["secrets", "cards", "ibans", "us_ssn", "emails", "words"],
+            "properties": {"secrets": {"$ref": "#/components/schemas/GuardrailCount"}, "cards": {"$ref": "#/components/schemas/GuardrailCount"}, "ibans": {"$ref": "#/components/schemas/GuardrailCount"}, "us_ssn": {"$ref": "#/components/schemas/GuardrailCount"}, "emails": {"$ref": "#/components/schemas/GuardrailCount"}, "words": {"$ref": "#/components/schemas/GuardrailCount"}}
+          },
+          "problem": {"type": ["string", "null"], "description": "Why the rules could not be read. Nothing is sent to other servers then"}
+        }
+      },
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails"]}
     }
   }
 }

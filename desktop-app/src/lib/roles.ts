@@ -33,6 +33,8 @@ const PAGES: Record<string, Role[]> = {
   '/contexts': [],
   '/keys': [],
   '/teams': [],
+  '/alerts': [],
+  '/guardrails': [],
   '/sign-on': [],
 };
 

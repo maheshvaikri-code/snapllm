@@ -27,6 +27,8 @@ import BatchProcessing from './pages/BatchProcessing';
 import Metrics from './pages/Metrics';
 import ApiKeys from './pages/ApiKeys';
 import Teams from './pages/Teams';
+import Alerts from './pages/Alerts';
+import Guardrails from './pages/Guardrails';
 import Usage from './pages/Usage';
 import Audit from './pages/Audit';
 import SignOn from './pages/SignOn';
@@ -79,6 +81,8 @@ function App() {
               {/* Access */}
               <Route path="/keys" element={<ApiKeys />} />
               <Route path="/teams" element={<Teams />} />
+              <Route path="/alerts" element={<Alerts />} />
+              <Route path="/guardrails" element={<Guardrails />} />
               <Route path="/sign-on" element={<SignOn />} />
               <Route path="/usage" element={<Usage />} />
               <Route path="/audit" element={<Audit />} />

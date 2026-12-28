@@ -22,6 +22,8 @@ const routes = [
   ['/metrics', 'Metrics'],
   ['/keys', 'API Keys'],
   ['/teams', 'Teams'],
+  ['/alerts', 'Alerts'],
+  ['/guardrails', 'Guardrails'],
   ['/sign-on', 'Single Sign-On'],
   ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
@@ -79,6 +81,8 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Metrics', '/metrics'],
     ['API Keys', '/keys'],
     ['Teams', '/teams'],
+    ['Alerts', '/alerts'],
+    ['Guardrails', '/guardrails'],
     ['Single Sign-On', '/sign-on'],
     ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
@@ -476,6 +480,113 @@ test('a team is created, paused and deleted', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete Support' }).click();
   await page.getByRole('button', { name: 'Delete team' }).click();
   await expect(page.getByText('People who sign in get this team')).toBeVisible();
+});
+
+test('a webhook is added, tested, changed and deleted', async ({ page }) => {
+  let webhooks: Array<Record<string, unknown>> = [];
+  let percent = 80;
+  const sent: Array<Record<string, unknown>> = [];
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/alerts', (route) => {
+    if (route.request().method() === 'POST') percent = route.request().postDataJSON().warn_at_percent;
+    return route.fulfill({ json: { warn_at_percent: percent, webhooks, https_supported: true, recent: [
+      { id: 'a1', type: 'limit.warning', time: 1770000000, message: "The team 'Support' used 80% of its tokens." },
+    ] } });
+  });
+  await page.route('**/api/v1/alerts/webhooks', (route) => {
+    sent.push(route.request().postDataJSON());
+    webhooks = [{ ...sent[0], url: undefined, id: 'w1', enabled: true, address: 'https://hooks.example.com:443', last_success: null, problem: null, waiting: 0 }];
+    return route.fulfill({ status: 201, json: { webhook: webhooks[0], signing_secret: 'whsec_abc' } });
+  });
+  await page.route('**/api/v1/alerts/webhooks/w1', (route) => {
+    if (route.request().method() === 'DELETE') webhooks = [];
+    else sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { webhook: webhooks[0] } });
+  });
+  await page.route('**/api/v1/alerts/webhooks/w1/test', (route) => route.fulfill({ json: { problem: 'hooks.example.com answered with status 404' } }));
+
+  await page.goto('/alerts');
+  await expect(page.getByText("The team 'Support' used 80% of its tokens.")).toBeVisible();
+  await page.getByLabel(/Warn when/).selectOption('90');
+  await expect.poll(() => percent).toBe(90);
+
+  await page.getByRole('button', { name: 'Add webhook' }).click();
+  const dialog = page.getByRole('dialog');
+  const add = dialog.getByRole('button', { name: 'Add webhook' });
+  await expect(add).toBeDisabled();
+  await dialog.getByLabel('Name', { exact: true }).fill('Ops');
+  await dialog.getByLabel('Sends to').selectOption('json');
+  await dialog.getByLabel('Address', { exact: true }).fill('https://hooks.example.com/abc');
+  await dialog.getByRole('checkbox', { name: /Wrong API keys/ }).uncheck();
+  await add.click();
+  await expect(page.getByRole('textbox', { name: 'Signing secret' })).toHaveValue('whsec_abc');
+  expect(sent[0]).toEqual({ name: 'Ops', url: 'https://hooks.example.com/abc', format: 'json', topics: ['limits', 'servers', 'errors'] });
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  await page.getByRole('button', { name: 'Send test' }).click();
+  await expect(page.getByText(/answered with status 404/)).toBeVisible();
+  await page.getByRole('button', { name: 'Edit Ops' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Night');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => sent[1]).toEqual({ name: 'Night', format: 'json', topics: ['limits', 'servers', 'errors'] });
+  await page.getByRole('button', { name: 'Delete Ops' }).click();
+  await page.getByRole('button', { name: 'Delete webhook' }).click();
+  await expect(page.getByText('No webhooks yet')).toBeVisible();
+});
+
+test('guardrails are turned on, changed and tried', async ({ page }) => {
+  const names = ['secrets', 'cards', 'ibans', 'us_ssn', 'emails', 'words'];
+  const state = {
+    applies_to: 'cloud', words: [] as string[], problem: null as string | null,
+    rules: Object.fromEntries(names.map((name) => [name, 'off'])),
+    counts: Object.fromEntries(names.map((name) => [name, { masked: 0, blocked: name === 'cards' ? 1 : 0 }])),
+  };
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/guardrails', (route) => {
+    if (route.request().method() === 'POST') {
+      const { rules, ...others } = route.request().postDataJSON();
+      Object.assign(state, others);
+      Object.assign(state.rules, rules);
+    }
+    return route.fulfill({ json: state });
+  });
+  await page.route('**/api/v1/guardrails/test', (route) => {
+    const blocked = route.request().postDataJSON().text === 'card';
+    return route.fulfill({ json: blocked
+      ? { found: { cards: 1 }, blocked, message: 'It has a card', text: null }
+      : { found: { emails: 1 }, blocked, message: null, text: 'Hi [email address 1 removed]' } });
+  });
+
+  await page.goto('/guardrails');
+  await page.getByRole('button', { name: 'Turn on these rules' }).click();
+  await expect(page.getByLabel('Payment cards')).toHaveValue('mask');
+  await expect(page.getByLabel('Email addresses')).toHaveValue('off');
+  await expect(page.getByText('All rules are off')).toHaveCount(0);
+  await expect(page.getByText('1 request refused')).toBeVisible();
+  await page.getByLabel('Email addresses').selectOption('block');
+  await expect.poll(() => state.rules.emails).toBe('block');
+  await page.getByLabel('Check requests to').selectOption('all');
+  await expect.poll(() => state.applies_to).toBe('all');
+
+  const save = page.getByRole('button', { name: 'Save words' });
+  await expect(save).toBeDisabled();
+  await page.getByLabel('Words and phrases').fill('Falcon\n\n Eagle ');
+  await expect(page.getByText(/These words are allowed at the moment/)).toBeVisible();
+  await save.click();
+  await expect.poll(() => state.words).toEqual(['Falcon', ' Eagle ']);
+  await expect(save).toBeDisabled();
+
+  await page.getByLabel('Try it').fill('Hi ann@example.com');
+  await page.getByRole('button', { name: 'Check text' }).click();
+  await expect(page.getByText('Hi [email address 1 removed]')).toBeVisible();
+  await page.getByLabel('Try it').fill('card');
+  await page.getByRole('button', { name: 'Check text' }).click();
+  await expect(page.getByText('It has a card')).toBeVisible();
+
+  state.problem = 'guardrails.json is damaged.';
+  await page.reload();
+  await expect(page.getByText('Nothing is sent to other servers')).toBeVisible();
+  await expect(page.getByLabel('Payment cards')).toBeDisabled();
 });
 
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {

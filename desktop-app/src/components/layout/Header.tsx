@@ -49,6 +49,8 @@ const pageTitles: Record<string, string> = {
   '/metrics': 'Metrics',
   '/keys': 'API Keys',
   '/teams': 'Teams',
+  '/alerts': 'Alerts',
+  '/guardrails': 'Guardrails',
   '/sign-on': 'Single Sign-On',
   '/usage': 'Usage',
   '/audit': 'Audit Log',
