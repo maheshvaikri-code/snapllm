@@ -61,6 +61,23 @@ bool add_tool_calls(const json& calls, std::string& text, std::map<std::string, 
     return true;
 }
 
+/// The model has to call a tool; the one with this name if it is not empty.
+bool require_tool(const std::string& name, ToolRequest& request, std::string& error) {
+    if (!name.empty()) {
+        // The model only learns about the tool it has to call
+        request.tools.erase(std::remove_if(request.tools.begin(), request.tools.end(),
+                                           [&](const ToolDefinition& tool) { return tool.name != name; }),
+                            request.tools.end());
+    }
+    if (request.tools.empty()) {
+        error = name.empty() ? "'tool_choice' demands a tool but there are none"
+                             : "'tool_choice' names a tool that is not in 'tools'";
+        return false;
+    }
+    request.required = true;
+    return true;
+}
+
 }  // namespace
 
 bool read_text_content(const json& value, std::string& text) {
@@ -164,19 +181,22 @@ bool read_openai_tools(const json& body, ToolRequest& request, std::string& erro
         error = "'tool_choice' must be 'auto', 'none', 'required' or a function";
         return false;
     }
-    if (!name.empty()) {
-        // The model only learns about the tool it has to call
-        request.tools.erase(std::remove_if(request.tools.begin(), request.tools.end(),
-                                           [&](const ToolDefinition& tool) { return tool.name != name; }),
-                            request.tools.end());
+    return require_tool(name, request, error);
+}
+
+bool read_anthropic_tool_choice(const json& body, ToolRequest& request, std::string& error) {
+    if (!has(body, "tool_choice")) return true;
+    const json& choice = body["tool_choice"];
+    const json type = choice.is_object() ? choice.value("type", json()) : json();
+    const json name = choice.is_object() ? choice.value("name", json()) : json();
+    if (type == "auto" || type == "none" || type == "any" || (type == "tool" && name.is_string() && name != "")) {
+        if (type == "none") request.tools.clear();
+        request.parallel = choice.value("disable_parallel_tool_use", json()) != true;
+        if (type == "auto" || type == "none") return true;
+        return require_tool(type == "tool" ? name.get<std::string>() : "", request, error);
     }
-    if (request.tools.empty()) {
-        error = name.empty() ? "'tool_choice' is 'required' but there are no tools"
-                             : "'tool_choice' names a function that is not in 'tools'";
-        return false;
-    }
-    request.required = true;
-    return true;
+    error = "'tool_choice' must have the type 'auto', 'any', 'none', or 'tool' with a 'name'";
+    return false;
 }
 
 bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std::string& error,

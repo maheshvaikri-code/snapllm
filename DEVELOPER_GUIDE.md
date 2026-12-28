@@ -634,9 +634,55 @@ POST /v1/chat/completions
 | `tools` | array | No | - | Functions the model may call, at most 64 |
 | `tool_choice` | string or object | No | `auto` | `auto`, `none`, `required`, or one function |
 | `parallel_tool_calls` | boolean | No | true | Allow several calls in one reply |
+| `response_format` | object | No | - | Make sure that the answer is JSON, see [below](#json-answers) |
 
 Message `content` can be a string or an array of text parts. Images are not supported
 here; use the [Vision API](#vision-api-multimodal).
+
+#### JSON Answers
+
+With `response_format`, the model can only write text that fits. It is not just asked to.
+
+```json
+{
+  "model": "your-model-name",
+  "messages": [{"role": "user", "content": "Anna is 31 and lives in Rome."}],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "person",
+      "strict": true,
+      "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "age": {"type": "integer"}},
+        "required": ["name", "age"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
+```
+
+- `{"type": "json_object"}` allows any JSON object.
+- The form is guaranteed, not the content: a model can still write a wrong age.
+- Check `finish_reason`: if it is `length`, the answer was cut off and is not complete JSON.
+- The model answers without reasoning first. If you want it to explain, make that the first
+  property. Properties are written in the order of the schema.
+- Guaranteed are types, `properties`, `required`, `enum`, `const`, `items`, `anyOf`, `$ref` inside
+  the schema, lengths up to 1000, and the formats `date`, `time`, `date-time` and `uuid`.
+  Properties that the schema does not name are never written.
+- Other rules, such as `pattern` or `minimum`: with `"strict": true` the request is refused with
+  status 400. Without it, the model only reads them.
+- Limits: 64 KB, 1000 parts, 32 levels, 100 properties in an object, 250 choices. Objects that can
+  contain themselves must differ in their first property, for example by a `const`.
+- With `tools`, the model either calls a tool or writes such an answer.
+- For models on other servers the setting is passed on, and the result is up to that server.
+  With `tools` it is not passed on; the model is only asked.
+
+`"tool_choice": "required"` works the same way: a local model always calls one of the tools, with
+arguments that fit their `parameters`. Rules that cannot be guaranteed are only shown to the model.
+
+In the Anthropic API, use `output_config.format`, and `tool_choice` with the type `any` or `tool`.
 
 #### Response
 

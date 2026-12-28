@@ -412,6 +412,10 @@ def check_servers(server):
     check([(row["model"], row["input_tokens"], row["output_tokens"]) for row in own] == [("gpu/org/chat", 11, 7)],
           "counted for the key", own)
     check(chat("gpu/think", key)[0] == 403, "other models are not allowed")
+    wanted = {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": {"type": "object"}}}
+    check(chat("gpu/org/chat", response_format=wanted)[0] == 200 and
+          other.requests[-1][0]["response_format"] == wanted, "the format is passed on", other.requests[-1][0])
+    check("response_format" not in other.requests[-2][0], "only if it was sent")
 
     status, reply = chat("gpu/org/chat", stream=True)
     check(status == 200 and '"content":"Hel"' in reply and reply.endswith("data: [DONE]\n\n"), "stream", reply)
@@ -1025,6 +1029,77 @@ def check_tools(server):
         check(status == 400 and reply["error"]["message"], name, reply)
 
 
+def check_formats(server):
+    """Small models do not write JSON by themselves, so this shows that they have to."""
+    ask = {"model": "small", "max_tokens": 60, "messages": [{"role": "user", "content": "Once upon a time"}]}
+    schema = {"type": "object", "properties": {"size": {"enum": ["small", "large"]}, "age": {"type": "integer"},
+                                               "done": {"type": "boolean"}},
+              "required": ["size", "age", "done"], "additionalProperties": False}
+
+    def chat(**extra):
+        return server.call("POST", "/v1/chat/completions", {**ask, **extra}, ADMIN)[:2]
+
+    def as_schema(wanted, **more):
+        return {"type": "json_schema", "json_schema": {"name": "answer", "schema": wanted, **more}}
+
+    def fits(text):
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return False
+        return (list(value) == ["size", "age", "done"] and value["size"] in ("small", "large") and
+                type(value["age"]) is int and type(value["done"]) is bool)
+
+    status, plain = chat()
+    check(status == 200 and not fits(plain["choices"][0]["message"]["content"]), "free text without a format", plain)
+    status, reply = chat(response_format=as_schema(schema, strict=True))
+    check(status == 200 and fits(reply["choices"][0]["message"]["content"]) and
+          reply["choices"][0]["finish_reason"] == "stop", "answer that matches the schema", reply)
+    status, text = chat(response_format=as_schema(schema), stream=True)
+    pieces = [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+    check(fits("".join(piece["choices"][0]["delta"].get("content") or "" for piece in pieces)), "streamed", text)
+
+    # Next to each other, and with chats that may write anything
+    results = [None] * 8
+    def run(index):
+        results[index] = chat(**({"response_format": as_schema(schema)} if index % 2 else {}))
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(len(results))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    check(all(status == 200 and fits(reply["choices"][0]["message"]["content"]) == bool(index % 2)
+              for index, (status, reply) in enumerate(results)), "several at once", results)
+
+    tool = {"type": "function", "function": {"name": "note", "parameters": schema}}
+    status, reply = chat(tools=[tool], tool_choice="required", parallel_tool_calls=False, max_tokens=200)
+    calls = reply["choices"][0]["message"].get("tool_calls", [])
+    check(len(calls) == 1 and calls[0]["function"]["name"] == "note" and
+          set(json.loads(calls[0]["function"]["arguments"])) == {"size", "age", "done"}, "required tool", reply)
+
+    messages = {"output": {"output_config": {"format": {"type": "json_schema", "schema": schema}}},
+                "tool": {"tools": [{"name": "note", "input_schema": schema}],
+                         "tool_choice": {"type": "tool", "name": "note", "disable_parallel_tool_use": True}}}
+    replies = {name: server.call("POST", "/v1/messages", {**ask, "max_tokens": 200, **extra}, ADMIN)[1]
+               for name, extra in messages.items()}
+    check(fits(replies["output"]["content"][0]["text"]), "Anthropic format", replies["output"])
+    check(replies["tool"]["stop_reason"] == "tool_use" and replies["tool"]["content"][0]["name"] == "note",
+          "Anthropic tool choice", replies["tool"])
+
+    for name, wrong in {
+        "unknown type": {"response_format": {"type": "xml"}},
+        "no schema": {"response_format": {"type": "json_schema"}},
+        "rule that is not guaranteed": {"response_format": as_schema({"type": "string", "pattern": "a"}, strict=True)},
+        "schema from another place": {"response_format": as_schema({"$ref": "http://127.0.0.1/x"})},
+        "schema that only contains itself": {"response_format": as_schema({"$ref": "#"})},
+    }.items():
+        status, reply = chat(**wrong)
+        check(status == 400 and reply["error"]["message"], name, reply)
+    status, reply = server.call("POST", "/v1/messages", {**ask, "tool_choice": {"type": "any"}}, ADMIN)[:2]
+    check(status == 400, "tool choice without tools", reply)
+    check(chat()[0] == 200, "still works after wrong schemas")
+
+
 def check_stop(server):
     def chat(**extra):
         ask = {"model": "small", "messages": [{"role": "user", "content": "Count from one to twenty in words."}],
@@ -1617,6 +1692,7 @@ def main():
                 check(server.call("GET", "/v1/models", key=working_key)[0] == 200, "key after restart")
                 server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
                 check_tools(server)
+                check_formats(server)
                 check_stop(server)
                 check_parallel_chats(server)
                 check_routed_replies(server, local)

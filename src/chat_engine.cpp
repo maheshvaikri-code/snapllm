@@ -3,6 +3,7 @@
 #include "llama.h"
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -40,6 +41,52 @@ Sampler make_sampler(const llama_vocab* vocab, const ChatOptions& options) {
     return sampler;
 }
 
+/// Null if llama.cpp does not accept the grammar.
+Sampler make_grammar(const llama_vocab* vocab, const std::string& grammar) {
+    try {
+        return Sampler(llama_sampler_init_grammar(vocab, grammar.c_str(), "root"));
+    } catch (const std::exception& error) {
+        std::cerr << "[Chat] Grammar: " << error.what() << std::endl;
+        return nullptr;
+    }
+}
+
+/// The next token that fits the grammar, or -1 if there is none.
+int32_t sample_with_grammar(llama_sampler* sampler, llama_sampler* grammar, llama_context* context,
+                            int32_t output) {
+    const llama_vocab* vocab = llama_model_get_vocab(llama_get_model(context));
+    const float* logits = llama_get_logits_ith(context, output);
+    if (!logits) return -1;
+    const auto fits = [](const llama_token_data& entry) { return !std::isinf(entry.logit) && !std::isnan(entry.logit); };
+    const auto choose = [&](std::vector<llama_token_data>& entries) {
+        llama_token_data_array array = {entries.data(), entries.size(), -1, false};
+        llama_sampler_apply(sampler, &array);
+        return array.selected < 0 ? -1 : array.data[array.selected].id;
+    };
+    // Checking every token takes long, and most of the time the model's own choice fits
+    for (const bool only_fitting : {false, true}) {
+        std::vector<llama_token_data> entries(static_cast<size_t>(llama_vocab_n_tokens(vocab)));
+        for (size_t i = 0; i < entries.size(); ++i) entries[i] = {static_cast<llama_token>(i), logits[i], 0.0f};
+        if (only_fitting) {
+            llama_token_data_array array = {entries.data(), entries.size(), -1, false};
+            llama_sampler_apply(grammar, &array);
+            entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                         [&](const auto& entry) { return !fits(entry); }), entries.end());
+            if (entries.empty()) return -1;
+        }
+        const int32_t token = choose(entries);
+        if (token < 0) return -1;
+        llama_token_data single = {token, 1.0f, 0.0f};
+        llama_token_data_array array = {&single, 1, -1, false};
+        llama_sampler_apply(grammar, &array);
+        if (!fits(single)) continue;
+        llama_sampler_accept(sampler, token);
+        if (!llama_vocab_is_eog(vocab, token)) llama_sampler_accept(grammar, token);
+        return token;
+    }
+    return -1;
+}
+
 /// Tokens of several conversations that are computed in one step.
 class Batch {
 public:
@@ -75,6 +122,7 @@ struct ChatEngine::Job {
     // Used by the engine's thread only
     Conversation* conversation = nullptr;
     Sampler sampler;
+    Sampler grammar;
     int32_t next_token = -1;       ///< Written, but not computed yet
     int written = 0;
     Clock::time_point started;
@@ -145,6 +193,13 @@ void ChatEngine::run(const std::vector<int32_t>& prompt, const ChatOptions& opti
                      const Callback& callback, ChatStats& stats) {
     stats.prompt_tokens = prompt.size();
     const auto job = std::make_shared<Job>(prompt, options);
+    if (!options.grammar.empty() && options.max_tokens > 0) {
+        job->grammar = make_grammar(llama_model_get_vocab(model()), options.grammar);
+        if (!job->grammar) {
+            stats.error = "The JSON schema cannot be used. Make it simpler";
+            return;
+        }
+    }
     std::unique_lock<std::mutex> lock(mutex_);
     if (broken_) {
         stats.error = "The model stopped unexpectedly";
@@ -402,7 +457,12 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
         llama_synchronize(context_);
         for (auto& step : steps) {
             if (step.output < 0 || !step.job->sampler) continue;
-            step.token = llama_sampler_sample(step.job->sampler.get(), context_, step.output);
+            if (step.job->grammar) {
+                step.token = sample_with_grammar(step.job->sampler.get(), step.job->grammar.get(), context_, step.output);
+                if (step.token < 0) continue;
+            } else {
+                step.token = llama_sampler_sample(step.job->sampler.get(), context_, step.output);
+            }
             char piece[256];
             const int length = llama_token_to_piece(vocab, step.token, piece, sizeof(piece), 0, true);
             step.piece.assign(piece, static_cast<size_t>(std::max(length, 0)));
@@ -433,6 +493,7 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
             }
         }
         if (step.output < 0) continue;
+        if (step.token < 0 && job.grammar) job.error = "The model found no way to continue in the required format";
         if (step.token < 0 || llama_vocab_is_eog(vocab, step.token)) {
             finish(job);
             continue;

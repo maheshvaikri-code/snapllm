@@ -101,6 +101,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
+| **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
 | **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
@@ -200,6 +201,29 @@ sequenceDiagram
 ```
 
 A conversation is reused only by the API key that started it.
+
+### An answer in a fixed format
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Model as Local model
+
+    App->>Snap: Chat with a JSON schema
+    alt The schema has a rule that cannot be guaranteed
+        Snap-->>App: Refused, with the reason
+    else
+        Snap->>Snap: Turn the schema into a grammar
+        loop Until the JSON is complete
+            Model-->>Snap: Likely next words
+            Snap->>Snap: Keep only those that fit
+        end
+        Snap-->>App: JSON that matches the schema
+    end
+```
+
+This guarantees the form, not that the content is right.
 
 ### A chat with a cloud provider
 
