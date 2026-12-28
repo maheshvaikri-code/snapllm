@@ -830,7 +830,7 @@ def check_documents_again(server, mine, load, workspace):
         files = [p for p in (workspace / "documents").rglob("*") if p.is_file()]
         check(len(files) == 3 and all(p.stat().st_mode & 0o077 == 0 for p in files), "private files of documents", files)
         content = b"".join(p.read_bytes() for p in files)
-        check(b"thing number" not in content and b"name" not in content, "documents are encrypted")
+        check(b"thing number" not in content and b"created_at" not in content, "documents are encrypted")
     call("POST", "/api/v1/models/load", load, ADMIN)
     status, reply, _ = call("POST", mine + "/search", {"question": "thing number 888"})
     check(status == 200 and any("888" in p["text"] for p in reply["passages"]), "search after a restart", reply)

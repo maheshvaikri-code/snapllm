@@ -198,14 +198,14 @@ void check_encrypted_files(const fs::path& folder) {
     const fs::path earlier = folder / "earlier" / made.id;
     fs::create_directories(earlier);
     std::ofstream(earlier / (first + ".document"), std::ios::binary) << document_to_file(readable);
-    std::ofstream(earlier / "collection.json") << R"({"version":1,"id":")" + made.id + R"(","name":"Old","owner":"a","shared":false,)"
+    std::ofstream(earlier / "collection.json") << R"({"version":1,"id":")" + made.id + R"(","name":"Old plans","owner":"a","shared":false,)"
         R"("created_at":1,"model":"m","model_hash":"","dimensions":2,"passage_size":500,"document_prefix":"","question_prefix":"",)"
         R"("documents":[{"id":")" + first + R"(","name":"merger.txt","created_at":1,"bytes":18,"passages":1}]})";
     for (int start = 0; start < 2; ++start) {
         DocumentStore store(folder / "earlier", keys);
         const auto documents = store.open(made.id, error);
         check(documents && documents->size() == 1 && documents->front()->text == "We buy the harbour", "earlier files", error);
-        check(read(earlier / "collection.json").find("Old") == std::string::npos &&
+        check(read(earlier / "collection.json").find("Old plans") == std::string::npos &&
                   read(earlier / (first + ".document")).find("harbour") == std::string::npos, "are encrypted now");
     }
 }

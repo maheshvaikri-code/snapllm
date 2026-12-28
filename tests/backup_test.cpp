@@ -223,7 +223,10 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");
     const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
     check(!text.empty(), "create " + error);
-    check(text.find("Ann") == std::string::npos && text.find("server-secret") == std::string::npos, "encrypted");
+    // Only texts with characters that base64 does not have: others can be in it by chance.
+    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "schema_version"}) {
+        check(text.find(content) == std::string::npos, std::string("encrypted ") + content);
+    }
     check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
     check(!backup::open("{}", passphrase, error) && !backup::open("", passphrase, error), "other file");
     for (const char* field : {"memory_kib", "passes", "salt"}) {
