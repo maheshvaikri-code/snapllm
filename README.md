@@ -92,7 +92,7 @@ until an admin allows them.
 | **Ask your documents** (new) | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
-| **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model (new) |
+| **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba (new) |
 | **Uses your hardware** | NVIDIA GPUs with CUDA, Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
@@ -382,6 +382,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   and lets the model check it. A quote was 2.6 times as fast, JSON 1.4 times, and a story about the
   same. With three other chats at once, those became at most 4% slower. Qwen3.5 2B (Q4_K_M) wrote the
   code with 262 instead of 80 tokens/s; there, the three other chats became 11% slower.
+- **Follow-ups with Qwen3.5** (27 December, one run): in a chat with 6,700 tokens, the first word of a
+  follow-up came after 38 ms with Qwen3.5 2B (Q4_K_M). Reading the whole chat takes 2.1 s, which
+  was needed for every message before.
 - **Ranking** (27 December): sorting 10 passages of our guides took 0.25 s with
   bge-reranker-v2-m3 (Q8_0) and 0.33 s with Qwen3-Reranker 0.6B (Q8_0).
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.

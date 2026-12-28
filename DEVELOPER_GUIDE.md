@@ -592,6 +592,13 @@ Finished conversations stay in memory until the room is needed, so a follow-up o
 the new message. A conversation is reused only by the API key that started it. Without
 API keys, or with the admin key, all chats count as the same person's.
 
+Hybrid and recurrent models, such as Qwen3.5, Qwen4, LFM2 and Mamba, keep one state for the whole
+text, which cannot go back to any point. For these, SnapLLM keeps up to three bookmarks per
+conversation: shortly before each of the last two replies, and where chats with the same beginning
+differ. The next message goes on from the closest one. Chats share the same system prompt from the
+third one on, because the second shows where they differ. Bookmarks use the places of finished
+conversations, so fewer of those stay in memory than with other models: about 4 instead of 12.
+
 The same question can now and then get a slightly different reply, even with `temperature`
 0, because results are rounded differently depending on what is computed together.
 

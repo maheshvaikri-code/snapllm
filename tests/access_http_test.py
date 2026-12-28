@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import openapi_check
 import tiny_embedding_model
+import tiny_hybrid_model
 
 ADMIN = "a" * 40
 failures = 0
@@ -1575,6 +1576,66 @@ def check_guessing(server):
     check(same >= 10, "the same replies with and without guessing", same)
 
 
+def check_hybrid_model(server, models):
+    """Models with one state for the whole text go on from bookmarks."""
+    call = server.call
+    path = models / "hybrid.gguf"
+    tiny_hybrid_model.write_model(path)
+    status, reply, _ = call("POST", "/api/v1/models/load", {"model_id": "hybrid", "file_path": str(path)}, ADMIN)
+    check(status in (200, 201), "load the hybrid model", reply)
+    others = iter([call("POST", "/api/v1/keys", {"name": f"reader {i}"}, ADMIN)[1]["api_key"] for i in range(12)])
+    system = {"role": "system", "content": "You answer questions about ships. Be brief and exact. " * 4}
+    compared = []
+
+    def ask(messages, key=ADMIN, tokens=30):
+        status, reply, _ = call("POST", "/v1/chat/completions", {
+            "model": "hybrid", "messages": messages, "max_tokens": tokens, "temperature": 0}, key)
+        check(status == 200, "hybrid chat", reply)
+        return reply["choices"][0]["message"]["content"], reply["usage"]["context_tokens"], reply["usage"]["prompt_tokens"]
+
+    def ask_and_compare(messages):
+        text, reused, prompt = ask(messages)
+        # Another key reuses nothing, so this one reads everything
+        plain, none, _ = ask(messages, next(others))
+        check(none == 0, "nothing of others is reused", none)
+        compared.append(text == plain)
+        return text, reused, prompt
+
+    chat = [system, {"role": "user", "content": "How long is the ferry?"}]
+    text, reused, prompt = ask_and_compare(chat)
+    check(reused == 0, "nothing to reuse yet", reused)
+    first = list(chat)
+    before = prompt
+    for question in ("And how wide is it?", "Who built it?", "When was that?"):
+        chat += [{"role": "assistant", "content": text}, {"role": "user", "content": question}]
+        text, reused, prompt = ask_and_compare(chat)
+        check(reused >= before - 4, "a follow-up reads only what is new", (reused, before, prompt))
+        before = prompt
+    _, reused, prompt = ask_and_compare(chat)
+    check(reused == prompt - 4, "the same question again", (reused, prompt))
+    changed = chat[:-1] + [{"role": "user", "content": "Where is it now?"}]
+    _, reused, prompt = ask_and_compare(changed)
+    check(reused >= len(system["content"]), "a changed question goes on from an earlier point", (reused, prompt))
+
+    # The second chat shows where the beginnings differ, and the next ones go on from there
+    ask([system, {"role": "user", "content": "What is a keel?"}])
+    _, reused, _ = ask_and_compare([system, {"role": "user", "content": "Name three knots."}])
+    check(reused >= len(system["content"]), "chats share the same beginning", reused)
+    check(sum(compared) >= len(compared) - 1, "the same replies with and without reuse", compared)
+
+    # More chats at once than there is room for bookmarks
+    questions = [[system, {"role": "user", "content": f"{i} ships, please."}] for i in range(24)]
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(pool.map(ask, questions))
+        again = list(pool.map(ask, questions))
+    same = sum(a[0] == b[0] for a, b in zip(answers, again))
+    check(same >= 20, "the same replies when many chat at once", same)
+    check(call("GET", "/health", key=ADMIN)[0] == 200, "the server is still there")
+    call("POST", "/api/v1/config", {"runtime": {"guess_ahead": False}}, ADMIN)
+    check(ask(first)[1] == 0, "a new memory without room for guesses")
+    check(ask(first)[1] > 0, "bookmarks work without guessing")
+
+
 def check_accounting(server, model):
     call = server.call
     status, reply, _ = call("POST", "/api/v1/models/load",
@@ -2051,6 +2112,13 @@ def main():
                 local = workspace / "models" / "small.gguf"
                 shutil.copyfile(model, local)
                 rows, working_key = check_accounting(server, local)
+        finally:
+            server.stop()
+        hybrid_home = home / "hybrid"
+        (hybrid_home / "workspace" / "models").mkdir(parents=True)
+        server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)
+        try:
+            check_hybrid_model(server, hybrid_home / "workspace" / "models")
         finally:
             server.stop()
         check_key_sharing(binary, home)

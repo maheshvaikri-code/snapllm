@@ -23,6 +23,12 @@ constexpr double kReadingStepMs = 200.0;
 /// The start of a reply is part of its prompt, and may look different in later prompts.
 constexpr size_t kChangedEnd = 4;
 
+/// Fewer tokens are read again faster than a bookmark is worth.
+constexpr size_t kWorthBookmark = 64;
+
+/// The beginning that chats have in common, and the last two prompts.
+constexpr size_t kBookmarks = 3;
+
 /// Guessed tokens in one step, of all chats together.
 constexpr size_t kDraftedTokens = 32;
 
@@ -136,6 +142,7 @@ struct ChatEngine::Job {
     int32_t next_token = -1;       ///< Written, but not computed yet
     Drafter drafter;
     int written = 0;
+    std::vector<size_t> bookmarks; ///< Where to set them while the prompt is read, in order
     Clock::time_point started;
 
     // Shared; protected by the mutex
@@ -178,10 +185,8 @@ uint32_t tokens_to_take_back(const llama_model* model) {
 
 namespace {
 
-size_t longest_draft(const llama_context* context) {
-    const llama_model* model = llama_get_model(context);
-    if (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) return llama_n_rs_seq(context);
-    return kDraftedTokens;
+bool keeps_one_state(const llama_model* model) {
+    return llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
 }
 
 }  // namespace
@@ -190,7 +195,8 @@ ChatEngine::ChatEngine(llama_context* context, std::shared_ptr<void> lease, size
     : context_(context), lease_(std::move(lease)),
       conversation_size_(std::min<size_t>(conversation_size, llama_n_ctx(context))),
       memory_(llama_n_ctx(context)), max_conversations_(llama_n_seq_max(context)),
-      longest_draft_(longest_draft(context)),
+      divisible_(!keeps_one_state(llama_get_model(context))),
+      longest_draft_(divisible_ ? kDraftedTokens : llama_n_rs_seq(context)),
       thread_([this] { work(); }) {}
 
 ChatEngine::~ChatEngine() {
@@ -338,6 +344,7 @@ size_t ChatEngine::memory_in_use() const {
 }
 
 void ChatEngine::erase(Conversation& conversation) {
+    while (!conversation.bookmarks.empty()) remove_bookmark(conversation, conversation.bookmarks.size() - 1);
     llama_memory_seq_rm(llama_get_memory(context_), conversation.sequence, -1, -1);
     conversations_.remove_if([&](const Conversation& entry) { return &entry == &conversation; });
 }
@@ -382,7 +389,7 @@ bool ChatEngine::start(Job& job) {
 
     if (reply > 0) job.sampler = make_sampler(llama_model_get_vocab(model()), job.options);
     job.started = Clock::now();
-    Conversation& conversation = place(job, job.reused);
+    Conversation& conversation = place(job);
     conversation.keep = job.options.reuse_session;
     conversation.busy = true;
     conversation.reserved = needed;
@@ -391,19 +398,75 @@ bool ChatEngine::start(Job& job) {
     return true;
 }
 
+/// How much of `shared` tokens the memory can go on from.
+size_t ChatEngine::reusable_tokens(const Conversation& conversation, size_t shared) const {
+    if (divisible_ || shared == conversation.tokens.size()) return shared;
+    size_t tokens = 0;
+    for (const auto& bookmark : conversation.bookmarks) {
+        if (bookmark.tokens <= shared) tokens = bookmark.tokens;
+    }
+    return tokens;
+}
+
+void ChatEngine::remove_bookmark(Conversation& conversation, size_t index) {
+    const auto entry = conversation.bookmarks.begin() + static_cast<std::ptrdiff_t>(index);
+    llama_memory_seq_rm(llama_get_memory(context_), entry->sequence, -1, -1);
+    conversation.bookmarks.erase(entry);
+}
+
+/// A sequence that nothing uses. If there is none, the oldest finished conversation goes, or a
+/// bookmark. Keeps the conversation `except` and the sequence `needed`. -1 if nothing can go.
+int32_t ChatEngine::free_sequence(const Conversation* except, int32_t needed) {
+    while (true) {
+        std::vector<bool> taken(max_conversations_, false);
+        for (const auto& conversation : conversations_) {
+            taken[static_cast<size_t>(conversation.sequence)] = true;
+            for (const auto& bookmark : conversation.bookmarks) taken[static_cast<size_t>(bookmark.sequence)] = true;
+        }
+        const auto free = std::find(taken.begin(), taken.end(), false);
+        if (free != taken.end()) return static_cast<int32_t>(free - taken.begin());
+        if (drop_oldest(except)) continue;
+        bool removed = false;
+        for (auto& conversation : conversations_) {
+            for (size_t i = 0; i < conversation.bookmarks.size() && !removed; ++i) {
+                if (conversation.bookmarks[i].sequence == needed) continue;
+                remove_bookmark(conversation, i);
+                removed = true;
+            }
+            if (removed) break;
+        }
+        if (!removed) return -1;
+    }
+}
+
+/// Remembers the memory of a conversation as it is now.
+void ChatEngine::set_bookmark(Conversation& conversation) {
+    auto& bookmarks = conversation.bookmarks;
+    if (!bookmarks.empty() && bookmarks.back().tokens == conversation.tokens.size()) return;
+    if (bookmarks.size() >= kBookmarks) remove_bookmark(conversation, 1);
+    const int32_t sequence = free_sequence(&conversation, -1);
+    if (sequence < 0) return;
+    // llama.cpp copies the state only when one of both goes on
+    llama_memory_seq_cp(llama_get_memory(context_), conversation.sequence, sequence, -1, -1);
+    bookmarks.push_back({sequence, conversation.tokens.size()});
+}
+
 /// Finds or makes a conversation that holds as much of the prompt as possible.
-ChatEngine::Conversation& ChatEngine::place(const Job& job, size_t& reused) {
+ChatEngine::Conversation& ChatEngine::place(Job& job) {
     llama_memory_t memory = llama_get_memory(context_);
     Conversation* source = nullptr;
     size_t keep = 0;
+    size_t most_shared = 0;
     if (job.options.reuse_session) {
         for (auto& conversation : conversations_) {
             // Others could find out what someone has written by how fast it is read
             if (!conversation.keep || conversation.owner != job.options.owner) continue;
             const size_t shared = shared_tokens(conversation, job.prompt);
-            if (shared > keep || (shared == keep && shared > 0 && source->busy)) {
+            const size_t reusable = reusable_tokens(conversation, shared);
+            most_shared = std::max(most_shared, shared);
+            if (reusable > keep || (reusable == keep && reusable > 0 && source->busy)) {
                 source = &conversation;
-                keep = shared;
+                keep = reusable;
             }
         }
     }
@@ -413,38 +476,63 @@ ChatEngine::Conversation& ChatEngine::place(const Job& job, size_t& reused) {
     // Others only have the same beginning, such as a long system prompt. Both stay loaded.
     Conversation* target = source && !source->busy && keep + kChangedEnd >= source->prompt_size
         ? source : nullptr;
-    if (!target && conversations_.size() >= max_conversations_ && !drop_oldest(source)) {
-        target = source;  // The only one that is not busy
+    // Where the memory comes from, if not all of a conversation is kept
+    int32_t from = source ? source->sequence : -1;
+    if (source && !divisible_ && keep < source->tokens.size()) {
+        for (const auto& bookmark : source->bookmarks) {
+            if (bookmark.tokens == keep) from = bookmark.sequence;
+        }
+    }
+    int32_t sequence = -1;
+    if (!target) {
+        sequence = free_sequence(source, from);
+        if (sequence < 0 && !source->busy) {
+            target = source;  // The only one that is not busy
+        } else if (sequence < 0) {
+            keep = 0;         // Its bookmark takes the last sequence
+            sequence = free_sequence(nullptr, -1);
+        }
     }
     if (target) {
-        llama_memory_seq_rm(memory, target->sequence, static_cast<llama_pos>(keep), -1);
-    } else {
-        int32_t sequence = 0;
-        while (std::any_of(conversations_.begin(), conversations_.end(),
-                           [&](const Conversation& entry) { return entry.sequence == sequence; })) {
-            ++sequence;
+        if (divisible_) {
+            llama_memory_seq_rm(memory, target->sequence, static_cast<llama_pos>(keep), -1);
+        } else if (from != target->sequence) {
+            llama_memory_seq_rm(memory, target->sequence, -1, -1);
+            llama_memory_seq_cp(memory, from, target->sequence, -1, -1);
         }
+    } else {
         conversations_.emplace_back();
         target = &conversations_.back();
         target->sequence = sequence;
         target->owner = job.options.owner;
-        // Both use the same memory for what they have in common. Models with one state for the
-        // whole text cannot share a part of it, and llama.cpp ends the program for some of them.
-        const bool divisible = !llama_model_is_recurrent(model()) && !llama_model_is_hybrid(model());
-        if (!divisible) keep = 0;
+        // Both use the same memory for what they have in common. Models with one state can only
+        // share all of a sequence; llama.cpp ends the program if some get a part of one.
         if (keep > 0) {
-            llama_memory_seq_cp(memory, source->sequence, sequence, 0, static_cast<llama_pos>(keep));
+            llama_memory_seq_cp(memory, from, sequence, divisible_ ? 0 : -1,
+                                divisible_ ? static_cast<llama_pos>(keep) : -1);
         }
     }
-    // Some models can only keep all of their memory or nothing
-    if (keep > 0 && (llama_memory_seq_pos_min(memory, target->sequence) != 0 ||
-                     llama_memory_seq_pos_max(memory, target->sequence) != static_cast<llama_pos>(keep) - 1)) {
+    // Some models can only keep all of their memory or nothing. One state has only its last position.
+    const auto last = static_cast<llama_pos>(keep) - 1;
+    if (keep > 0 && (llama_memory_seq_pos_min(memory, target->sequence) != (divisible_ ? 0 : last) ||
+                     llama_memory_seq_pos_max(memory, target->sequence) != last)) {
         keep = 0;
     }
     if (keep == 0) llama_memory_seq_rm(memory, target->sequence, -1, -1);
+    while (!target->bookmarks.empty() && target->bookmarks.back().tokens > keep) {
+        remove_bookmark(*target, target->bookmarks.size() - 1);
+    }
     target->tokens.assign(job.prompt.begin(), job.prompt.begin() + static_cast<std::ptrdiff_t>(keep));
     target->prompt_size = job.prompt.size();
-    reused = keep;
+    job.reused = keep;
+
+    if (!divisible_ && job.options.reuse_session) {
+        // Where this prompt left another one, a third may do the same. The next message of this
+        // chat differs from here on where the reply starts.
+        const size_t end = job.prompt.size() - std::min(job.prompt.size(), kChangedEnd);
+        if (most_shared >= keep + kWorthBookmark && most_shared < end) job.bookmarks.push_back(most_shared);
+        if (end >= kWorthBookmark && end > keep) job.bookmarks.push_back(end);
+    }
     return *target;
 }
 
@@ -487,7 +575,10 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
         if (!job->reading() || room == 0) continue;
         const auto& conversation = *job->conversation;
         const size_t begin = conversation.tokens.size();
-        const size_t count = std::min(room, job->prompt.size() - begin);
+        size_t count = std::min(room, job->prompt.size() - begin);
+        for (const size_t bookmark : job->bookmarks) {
+            if (bookmark > begin) count = std::min(count, bookmark - begin);
+        }
         const bool complete = begin + count == job->prompt.size();
         int32_t last = -1;
         for (size_t i = begin; i < begin + count; ++i) {
@@ -552,6 +643,9 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
         } else {
             const auto begin = job.prompt.begin() + static_cast<std::ptrdiff_t>(tokens.size());
             tokens.insert(tokens.end(), begin, begin + static_cast<std::ptrdiff_t>(step.prompt_tokens));
+            if (std::find(job.bookmarks.begin(), job.bookmarks.end(), tokens.size()) != job.bookmarks.end()) {
+                set_bookmark(*job.conversation);
+            }
             if (step.output >= 0) {
                 job.prefill_ms = elapsed_ms(job.started);
                 job.writing_since = Clock::now();

@@ -12,6 +12,8 @@
   changed, SnapLLM guesses the next words and the model checks many at once. It was 4.4 times as
   fast in our test with code. The setting `guess_ahead` switches it off. This includes Qwen3.5 and
   Qwen4, which need some more memory for it.
+- Continue chats with Qwen3.5 and other hybrid models without reading them again. In a chat with
+  6,700 tokens, the first word of a follow-up came after 38 ms instead of 2.1 s.
 - Add `/v1/rerank` in the format of Cohere, Jina and vLLM, for local ranking models and connected
   servers. It sorts texts by how well they answer a question. SnapLLM recognizes models such as
   bge-reranker-v2-m3 by their layers, because their file does not say what they are for.
