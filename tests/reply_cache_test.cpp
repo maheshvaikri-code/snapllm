@@ -39,7 +39,7 @@ void test_keys() {
         [](auto& o) { o.temperature = 0.0f; }, [](auto& o) { o.top_p = 0.5f; }, [](auto& o) { o.top_k = 7; },
         [](auto& o) { o.repeat_penalty = 1.0f; }, [](auto& o) { o.no_think = true; }, [](auto& o) { o.context_size = 4096; },
         [](auto& o) { o.compaction = false; }, [](auto& o) { o.compaction_percent = 60; }, [](auto& o) { o.grammar = "x"; },
-        [](auto& o) { o.response_format = "x"; }, [](auto& o) { o.ends_at = "x"; }, [](auto& o) { o.allow_cloud = true; },
+        [](auto& o) { o.response_format = "x"; }, [](auto& o) { o.ends_at = "x"; }, [](auto& o) { o.plain = true; }, [](auto& o) { o.allow_cloud = true; },
         [](auto& o) { o.sampling["top_p"] = 0.5; }, [](auto& o) { o.sampling["top_p"] = 0.6; },
         [](auto& o) { o.sampling["temperature"] = 0.5; }};
     for (const auto& change : changes) {

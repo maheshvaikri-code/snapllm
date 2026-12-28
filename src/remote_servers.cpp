@@ -201,6 +201,8 @@ private:
             const std::string content = find_text(*delta, "content");
             if (!content.empty() && (!close_reasoning() || !emit(content))) return false;
         }
+        const std::string text = find_text(choice, "text");  // Of /v1/completions
+        if (!text.empty() && !emit(text)) return false;
         const std::string finish = find_text(choice, "finish_reason");
         if (!finish.empty()) {
             ended_ = true;
@@ -783,7 +785,14 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     size_t prompt_bytes = 0;
     for (const auto& message : messages) {
         prompt_bytes += message.content.size();
-        body["messages"].push_back({{"role", message.role}, {"content", message.content}});
+        if (!options.plain) body["messages"].push_back({{"role", message.role}, {"content", message.content}});
+    }
+    if (options.plain) {
+        body.erase("messages");
+        body["prompt"] = messages[0].content;
+        if (messages.size() > 1) body["suffix"] = messages[1].content;
+        body["max_tokens"] = options.max_tokens;  // Here, all have the old name
+        body.erase("max_completion_tokens");
     }
     // Settings the client left out are up to the server, which knows its model best
     for (const auto& [name, value] : options.sampling) {
@@ -793,7 +802,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         if (name == "repeat_penalty") body["repetition_penalty"] = value;  // vLLM and SGLang
     }
     if (!options.response_format.empty()) body["response_format"] = json::parse(options.response_format);
-    if (options.no_think && !server.cloud) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+    if (options.no_think && !options.plain && !server.cloud) body["chat_template_kwargs"] = {{"enable_thinking", false}};
 
     const auto start = Clock::now();
     std::optional<Clock::time_point> first;
@@ -804,7 +813,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         }
         return callback(text, 0, false);
     });
-    const Reply reply = send(server, "POST", "/v1/chat/completions",
+    const Reply reply = send(server, "POST", options.plain ? "/v1/completions" : "/v1/chat/completions",
                              body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
                              cloud_allowed_, !options.allow_cloud, timeout_seconds_,
                              [&](const char* data, size_t length) { return stream.push(data, length); },

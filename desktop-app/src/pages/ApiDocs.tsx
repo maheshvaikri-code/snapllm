@@ -176,6 +176,17 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/completions',
+      description: 'Go on with a text, for code editors. With suffix, a code model such as Qwen2.5-Coder writes what belongs between prompt and suffix.',
+      requestBody: JSON.stringify({ model: 'coder', prompt: 'def add(a, b):\n    return ', suffix: '\n\nprint(add(1, 2))', max_tokens: 32 }, null, 2),
+      responseBody: JSON.stringify({ id: 'cmpl-123', object: 'text_completion', model: 'coder', choices: [{ index: 0, text: 'a + b', logprobs: null, finish_reason: 'stop' }] }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/completions \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "coder", "prompt": "def add(a, b):", "max_tokens": 32}'`,
+    },
+    {
+      method: 'POST',
       path: '/v1/responses',
       description: 'Generate an answer in the newer format of OpenAI. Supports streaming, function tools, and text.format for JSON. SnapLLM does not store chats, so send the whole conversation in input; previous_response_id is refused.',
       requestBody: JSON.stringify({

@@ -180,6 +180,75 @@
         }
       }
     },
+    "/v1/completions": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "createCompletion",
+        "summary": "Go on with a text or fill a gap, in the format of OpenAI",
+        "description": "Meant for editors. The text goes to the model as it is, without a chat template. With `suffix`, the model writes what belongs between `prompt` and `suffix`; it has to be made for that, such as Qwen2.5-Coder.\n\nOnly one `prompt` and one answer per request. `echo` and `logprobs` are not supported.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {"type": "string", "description": "A model or a route"},
+                  "prompt": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The text, or a list with one text"},
+                  "suffix": {"type": ["string", "null"], "description": "The text after the gap"},
+                  "max_tokens": {"type": ["integer", "null"], "default": 16, "minimum": 1},
+                  "temperature": {"type": ["number", "null"], "minimum": 0, "maximum": 2},
+                  "top_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                  "top_k": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000},
+                  "repeat_penalty": {"type": ["number", "null"], "default": 1, "minimum": 0, "maximum": 10},
+                  "stop": {"type": ["string", "array", "null"], "items": {"type": "string"}},
+                  "stream": {"type": ["boolean", "null"]},
+                  "n": {"type": ["integer", "null"], "description": "Only 1"},
+                  "best_of": {"type": ["integer", "null"], "description": "Only 1"},
+                  "echo": {"type": ["boolean", "null"], "description": "Only false"},
+                  "logprobs": {"type": ["integer", "null"], "description": "Only 0"}
+                }
+              },
+              "example": {"model": "coder", "prompt": "def add(a, b):\n    return ", "suffix": "\n\nprint(add(1, 2))", "max_tokens": 32}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The text",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/Completion"}
+              },
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "The same objects with pieces of the text after `data: `. The last one has `usage`, then comes `data: [DONE]`"},
+                "x-event-schema": {
+                  "oneOf": [
+                    {"$ref": "#/components/schemas/CompletionPiece"},
+                    {"$ref": "#/components/schemas/Error"}
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/v1/responses": {
       "post": {
         "tags": ["Chat"],
@@ -3309,6 +3378,82 @@
           "prefill_ms": {"type": "number", "description": "Time for reading the prompt"},
           "latency_ms": {"type": "number"},
           "context_tokens": {"type": "integer", "description": "Prompt tokens that were still in memory"}
+        }
+      },
+      "Completion": {
+        "type": "object",
+        "required": ["id", "object", "created", "model", "choices", "usage"],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "text_completion"},
+          "created": {"type": "integer"},
+          "model": {"type": "string"},
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "text", "logprobs", "finish_reason"],
+              "properties": {
+                "index": {"const": 0},
+                "text": {"type": "string"},
+                "logprobs": {"type": "null"},
+                "finish_reason": {"enum": ["stop", "length", null]}
+              }
+            }
+          },
+          "usage": {
+            "type": "object",
+            "required": ["prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details"],
+            "properties": {
+              "prompt_tokens": {"type": "integer"},
+              "completion_tokens": {"type": "integer"},
+              "total_tokens": {"type": "integer"},
+              "prompt_tokens_details": {
+                "type": "object",
+                "required": ["cached_tokens"],
+                "properties": {"cached_tokens": {"type": "integer"}}
+              }
+            }
+          },
+          "saved_reply": {"const": true, "description": "Only there if no model was asked, because the same request was answered before"}
+        }
+      },
+      "CompletionPiece": {
+        "type": "object",
+        "required": ["id", "object", "created", "model", "choices"],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "text_completion"},
+          "created": {"type": "integer"},
+          "model": {"type": "string"},
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "text", "logprobs", "finish_reason"],
+              "properties": {
+                "index": {"const": 0},
+                "text": {"type": "string"},
+                "logprobs": {"type": "null"},
+                "finish_reason": {"enum": ["stop", "length", null]}
+              }
+            }
+          },
+          "usage": {
+            "type": "object",
+            "required": ["prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details"],
+            "properties": {
+              "prompt_tokens": {"type": "integer"},
+              "completion_tokens": {"type": "integer"},
+              "total_tokens": {"type": "integer"},
+              "prompt_tokens_details": {
+                "type": "object",
+                "required": ["cached_tokens"],
+                "properties": {"cached_tokens": {"type": "integer"}}
+              }
+            }
+          },
+          "saved_reply": {"const": true, "description": "Only there if no model was asked, because the same request was answered before"}
         }
       },
       "ChatCompletion": {

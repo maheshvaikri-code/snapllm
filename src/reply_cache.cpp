@@ -65,6 +65,7 @@ ReplyCache::Key ReplyCache::key(const std::string& model, const std::vector<Chat
     parts.add(options.grammar);
     parts.add(options.response_format);
     parts.add(options.ends_at);
+    parts.add(options.plain);
     parts.add(options.allow_cloud);
     parts.add(static_cast<uint64_t>(options.sampling.size()));
     for (const auto& [name, value] : options.sampling) {

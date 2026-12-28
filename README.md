@@ -107,6 +107,7 @@ until an admin allows them.
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
+| **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
@@ -212,6 +213,23 @@ sequenceDiagram
 
 An admin turns on the rules on the page **Guardrails**. They help against mistakes, but cannot find
 everything: see [what they do not find](DEVELOPER_GUIDE.md#guardrails).
+
+### A suggestion in an editor
+
+```mermaid
+sequenceDiagram
+    participant Editor
+    participant Snap as SnapLLM
+    participant Model as Code model
+
+    Editor->>Snap: Code before and after the cursor
+    Snap->>Snap: Check key, limits and guardrails
+    Snap->>Model: Both, with the marks of the model for a gap
+    Model-->>Editor: What belongs at the cursor
+    Editor->>Snap: One letter more
+    Note over Snap,Model: The code before the cursor is still in memory
+    Model-->>Editor: Next suggestion
+```
 
 ### The same request again
 
@@ -448,6 +466,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   took 0.7 ms.
 - **Saved answers** (28 December, middle of 5 questions and 100 repeats): a question with 3,200 tokens and an
   answer of 200 tokens took 2.2 s with Qwen3 0.6B (Q8_0). The saved answer came after 0.2 ms.
+- **Suggestions for editors** (28 December, one run): with 1,000 tokens of code around the cursor and
+  Qwen2.5-Coder 0.5B (Q8_0), the first suggestion of up to 16 tokens took 155 ms. After each further letter
+  it took 79 ms, because the code before the cursor stays in memory.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -837,6 +858,7 @@ A key has a role: user, viewer, operator or admin; see
 |--------|----------|-------------|
 | POST | `/v1/chat/completions` | Chat completion (OpenAI) |
 | POST | `/v1/responses` | Chat in the newer format of OpenAI |
+| POST | `/v1/completions` | Go on with a text or fill a gap, for [editors](DEVELOPER_GUIDE.md#completions-for-editors) |
 | POST | `/v1/embeddings` | Texts as vectors (OpenAI) |
 | POST | `/v1/rerank` | Texts sorted by how well they answer a question (Cohere, Jina) |
 | POST | `/v1/messages` | Chat (Anthropic, Claude Code) |

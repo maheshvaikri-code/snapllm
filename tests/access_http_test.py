@@ -412,6 +412,12 @@ class OtherServer:
                     self.wfile.write(b"data: " + json.dumps(event).encode() + b"\r\n\r\n")
                     self.wfile.flush()
 
+                if self.path == "/v1/completions":
+                    for piece in ("\nHel", "lo \u00fc", ""):
+                        choice = {"index": 0, "text": piece, "finish_reason": None if piece else "stop"}
+                        self.wfile.write(b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n")
+                    self.wfile.write(b'data: {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}\n\ndata: [DONE]\n\n')
+                    return
                 if model == "endless":
                     try:
                         while True:
@@ -2484,6 +2490,72 @@ def check_saved_replies(binary, home, model):
             check(b"Hello \xc3\xbc" not in file.read_bytes(), "answers are only in memory", file)
 
 
+def check_completions(binary, home):
+    """Going on with a text and filling gaps, as editors ask for it."""
+    folder = home / "completing"
+    models = folder / "workspace" / "models"
+    models.mkdir(parents=True)
+    other, path = OtherServer(), "/v1/completions"
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
+
+    def call(target, body, key=ADMIN):
+        return server.call("POST", target, body, key)[:2]
+
+    def ask(prompt, model="gaps", key=ADMIN, **more):
+        return call(path, {"model": model, "prompt": prompt, "max_tokens": 12, "temperature": 0, **more}, key)
+
+    try:
+        for name, fills in (("plain", False), ("gaps", True)):
+            tiny_hybrid_model.write_model(models / (name + ".gguf"), fills)
+            check(call("/api/v1/models/load", {"model_id": name, "file_path": str(models / (name + ".gguf"))})[0] in (200, 201), "load " + name)
+        status, reply = ask("def add(a, b):")
+        choice, usage = reply["choices"][0], reply["usage"]
+        # Every byte is a token, so nothing was put around the text
+        check(status == 200 and reply["object"] == "text_completion" and usage["prompt_tokens"] == 14, "go on with a text", reply)
+        check(choice["finish_reason"] in ("length", "stop") and usage["completion_tokens"] <= 12, "at most max_tokens", reply)
+        check(ask(["def add(a, b):"], suffix=None, n=1, best_of=1, echo=False, logprobs=None)[1]["choices"] == reply["choices"], "what SDKs send")
+        status, text = ask("def add(a, b):", stream=True)
+        events = [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+        check("".join(e["choices"][0]["text"] for e in events) == choice["text"] and text.endswith("data: [DONE]\n\n") and
+              events[-1]["usage"]["prompt_tokens"] == 14 and events[-1]["choices"][0]["finish_reason"] == choice["finish_reason"], "a stream", text)
+        status, reply = ask("ab", suffix="cde")
+        check(status == 200 and reply["usage"]["prompt_tokens"] == 2 + 3 + 3, "three marks around a gap", reply)
+        check(ask("", suffix="cde")[0] == 200, "a gap at the beginning")
+        status, reply = ask("a<|im_end|>b", suffix="<|fim_middle|>")
+        check(reply["usage"]["prompt_tokens"] == 12 + 14 + 3, "marks in the code around a gap are text", reply)
+        status, reply = ask("ab", "plain", suffix="cde")
+        check(status == 400 and "cannot fill gaps" in reply["error"]["message"], "a model without marks", reply)
+        for bad in ({"prompt": ""}, {"prompt": 5}, {"prompt": ["a", "b"]}, {"prompt": [1, 2]}, {"n": 2}, {"best_of": 3}, {"echo": True},
+                    {"logprobs": 2}, {"stream": 1}, {"max_tokens": 0}, {"suffix": 1}, {"temperature": 3}, {"stop": 5}, {"model": "nobody"}):
+            check(400 <= call(path, {"model": "gaps", "prompt": "x", **bad})[0] < 500, "bad request", bad)
+        check(ask("x" * 9000)[0] == 400, "too long")
+        with ThreadPoolExecutor(6) as pool:
+            check(all(r[0] == 200 for r in pool.map(lambda i: ask("line %d" % i, suffix="end"), range(18))), "many at once")
+
+        # Other servers, routes, rules and saved answers work as for chats
+        call("/api/v1/servers", {"name": "near", "url": other.url, "api_key": OtherServer.KEY})
+        check(ask("one", "near/org/chat", suffix="two")[1]["choices"][0]["text"] == "\nHello \u00fc", "another server")
+        sent = other.requests[-1][0]
+        check(sent["prompt"] == "one" and sent["suffix"] == "two" and sent["max_tokens"] == 12 and "messages" not in sent, "what it gets", sent)
+        check(ask("one", "near/org/chat", stop=["\n"])[1]["choices"][0]["text"] == "", "a line break at the beginning can stop")
+        call("/api/v1/routes", {"name": "code", "models": ["plain", "near/org/chat"]})
+        check(ask("one", "code", suffix="two")[1].get("model") == "near/org/chat", "a route goes on to a model that can")
+        call("/api/v1/guardrails", {"applies_to": "servers", "rules": {"emails": "mask"}})
+        ask("ann@example.com", "near/org/chat", suffix="bob@example.com")
+        check("example.com" not in json.dumps(other.requests[-1][0]), "both texts are masked", other.requests[-1][0])
+        call("/api/v1/config", {"runtime": {"save_replies": True}})
+        texts = [ask("again", suffix="x")[1] for _ in range(2)]
+        check("saved_reply" in texts[1] and texts[0]["choices"] == texts[1]["choices"], "a saved answer", texts)
+        check("saved_reply" not in ask("again")[1], "another one without a gap")
+        viewer = call("/api/v1/keys", {"name": "V", "role": "viewer"})[1]["api_key"]
+        limited = call("/api/v1/keys", {"name": "L", "allowed_models": ["plain"]})[1]["api_key"]
+        check(ask("x", key=viewer)[0] == 403 and ask("x", key=limited)[0] == 403 and ask("x", "plain", key=limited)[0] == 200 and
+              ask("x", key=None)[0] == 401, "roles and models")
+    finally:
+        server.stop()
+        other.stop()
+
+
 def check_local_guardrails(server):
     """Rules that are also for models on this computer."""
     path, email = "/api/v1/guardrails", "ann@example.com"
@@ -2986,6 +3058,7 @@ def main():
         check_alerts(binary, home)
         check_guardrails(binary, home)
         check_saved_replies(binary, home, model)
+        check_completions(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
