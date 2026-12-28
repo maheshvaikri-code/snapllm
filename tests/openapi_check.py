@@ -194,6 +194,7 @@ def source_problems():
     routes |= {("POST", path) for path in re.findall(r'path == "([^"]+)"', posts)}
     prefixes = set(re.findall(r'path\.rfind\("([^"]+)", 0\)', posts))
     endings = {"/api/v1/contexts/": ["{}/" + action for action in re.findall(r'action == "(\w+)"', posts)],
+               "/api/v1/collections/": ["{}", "{}/documents", "{}/search"],
                "/api/v1/servers/": ["{}/check"]}
     for prefix in prefixes:
         routes |= {("POST", prefix + ending) for ending in endings.get(prefix, ["{}"])}

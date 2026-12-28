@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
@@ -54,6 +54,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
       await expect(page.locator('main :is(h1, h2)').first()).toBeVisible();
       await expect(page).toHaveTitle(/ - SnapLLM$/);
+      await page.waitForLoadState('networkidle');  // Lists that arrive later belong to the page too
       found.push(...(await problems(page)).map((text) => `${path} ${text}`));
     }
     expect(found, found.join('\n')).toEqual([]);

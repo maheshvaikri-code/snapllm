@@ -18,6 +18,7 @@ export const roleTitle = (role: Role): string => ROLES.find(({ value }) => value
 const PAGES: Record<string, Role[]> = {
   '/': ['viewer', 'operator'],
   '/chat': ['user', 'operator'],
+  '/documents': ['user', 'operator'],
   '/images': ['user', 'operator'],
   '/vision': ['user', 'operator'],
   '/compare': ['user', 'operator'],

@@ -11,6 +11,7 @@
  *   GET  /v1/models                   - List models (OpenAI format)
  *   POST /v1/chat/completions         - Chat completion (OpenAI format)
  *   POST /v1/embeddings               - Texts as vectors (OpenAI format)
+ *   *    /api/v1/collections           - Documents that can be searched
  *   POST /v1/messages                 - Messages API (Anthropic format) - Claude Code compatible
  *   GET  /api/v1/config               - Live and saved settings
  *   POST /api/v1/config               - Save settings, applying what can be applied live
@@ -57,6 +58,7 @@
 #include "metrics.h"
 #include "audit_log.h"
 #include "model_manager.h"
+#include "document_store.h"
 #include "model_routes.h"
 #include "remote_servers.h"
 #include "request_router.h"
@@ -211,6 +213,7 @@ private:
     std::unique_ptr<encryption::SecretBox> secrets_;  // Used by remote_ and sign_on_
     std::unique_ptr<RemoteServers> remote_;
     std::unique_ptr<sign_on::SignOn> sign_on_;
+    std::unique_ptr<DocumentStore> documents_;
     std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
@@ -297,6 +300,14 @@ private:
     void run_with_fallback(const ModelChoice& choice, const std::string& preferred, uint64_t turn,
                            const Attempt& attempt, const ChatOptions& options, ChatStats& stats,
                            std::string& model);
+    /// The models that make embeddings for this name. Sends an error and returns an empty
+    /// choice if there is none, or if a route has different ones.
+    ModelChoice pick_embedding_models(const std::string& name, const Caller& caller,
+                                      const httplib::Request& req, httplib::Response& res);
+    /// Turns texts into vectors. `stats` has the error, and `model` the one that was used.
+    void embed_texts(const httplib::Request& req, const Caller& caller, const ModelChoice& choice,
+                     const std::vector<std::string>& texts, size_t dimensions,
+                     std::vector<std::vector<float>>& vectors, ChatStats& stats, std::string& model);
     /// Chats with the best model. If it fails before it wrote anything, the next one
     /// takes over. `model` is the one in use, already while the callback runs.
     void chat_with_fallback(const ModelChoice& choice,
@@ -346,6 +357,35 @@ private:
     void handle_routes_list(const httplib::Request& req, httplib::Response& res);
     void handle_route_save(const httplib::Request& req, httplib::Response& res);
     void handle_route_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
+
+    // Collections of documents (server_documents.cpp)
+    void handle_collections_list(const httplib::Request& req, httplib::Response& res);
+    void handle_collection_get(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_collection_create(const httplib::Request& req, httplib::Response& res);
+    void handle_collection_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_collection_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_document_add(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_document_delete(const httplib::Request& req, httplib::Response& res, const std::string& id,
+                                const std::string& document);
+    void handle_document_search(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    std::string collection_json(const DocumentCollection& collection, const Caller& caller, bool with_documents) const;
+    /// Sends an error and returns nothing if the caller may not search or change it.
+    std::optional<DocumentCollection> usable_collection(const Caller& caller, const std::string& id,
+                                                        httplib::Response& res, bool to_change);
+    void send_documents_error(httplib::Response& res, const std::string& error, bool conflict);
+    /// The vectors one after the other. Records the tokens. Returns false with the error in `stats`.
+    bool embed_for_collection(const httplib::Request& req, const Caller& caller, const DocumentCollection& collection,
+                              const ModelChoice& choice, const std::vector<std::string>& texts,
+                              std::vector<float>& vectors, size_t& dimensions, std::string& model_hash,
+                              ChatStats& stats);
+    /// Sends an error and returns nothing if it fails.
+    std::optional<std::vector<FoundPassage>> find_passages(const httplib::Request& req, const Caller& caller,
+                                                           const std::string& id, const std::string& question,
+                                                           size_t limit, httplib::Response& res);
+    /// Adds what a collection says about the last question to its message. `body` is the chat request.
+    std::optional<std::vector<FoundPassage>> add_passages_to_chat(
+        const httplib::Request& req, const Caller& caller, const std::string& id, const std::string& body,
+        std::vector<ChatMessageData>& messages, httplib::Response& res);
 
     // Other servers (server_access.cpp)
     void handle_servers_list(const httplib::Request& req, httplib::Response& res);

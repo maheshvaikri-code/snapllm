@@ -48,6 +48,14 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
     title: 'Everyday use',
     topics: [
       {
+        title: 'Ask about your documents',
+        lines: [
+          'Create a collection under Documents and add PDF, Word or text files. Then choose it in Chat under "Answer from".',
+          'Answers name their passages, like [1]. Open a passage to check the answer: models can make mistakes.',
+        ],
+        link: { path: '/documents', label: 'Open Documents' },
+      },
+      {
         title: 'Create images',
         lines: ['Images need an image model such as Stable Diffusion. Chat models cannot create pictures.'],
         link: { path: '/images', label: 'Open Images' },

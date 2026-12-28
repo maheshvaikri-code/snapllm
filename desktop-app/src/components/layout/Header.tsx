@@ -37,6 +37,7 @@ const pageTitles: Record<string, string> = {
   '/chat': 'Chat',
   '/images': 'Images',
   '/vision': 'Vision',
+  '/documents': 'Documents',
   '/contexts': 'Contexts',
   '/models': 'Models',
   '/compare': 'A/B Compare',

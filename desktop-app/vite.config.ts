@@ -49,6 +49,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           if (/node_modules[\\/](@?react(?:-dom)?|react-router(?:-dom)?)[\\/]/.test(id)) return 'react';
+          if (/pdfjs-dist/.test(id)) return undefined;  // Stays with the code that is loaded for the first PDF
           if (/codemirror|uiw/.test(id)) return 'editor';
           if (/recharts|reactflow/.test(id)) return 'charts';
           if (/react-syntax-highlighter/.test(id)) return 'syntax';

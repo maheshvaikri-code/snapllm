@@ -196,6 +196,22 @@ data: [DONE]`,
   }'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/collections/{id}/search',
+      description: 'Find the passages of a document collection that fit a question. Collections are made on the Documents page or with POST /api/v1/collections. To get an answer from a model instead, add "collection": "<id>" to /v1/chat/completions; the reply then has the passages as sources.',
+      requestBody: JSON.stringify({ question: 'When does the contract with Miller end?', limit: 5 }, null, 2),
+      responseBody: JSON.stringify({
+        status: 'success',
+        passages: [{
+          number: 1, document_id: 'doc_0123456789abcdef', document: 'miller.pdf', page: 2,
+          text: 'The contract with Miller ends in May.', similarity: 0.82,
+        }],
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/collections/col_0123456789abcdef/search \\
+  -H "Content-Type: application/json" \\
+  -d '{"question": "When does the contract with Miller end?"}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/models/cache/stats',
       description: 'Get vPID cache statistics',

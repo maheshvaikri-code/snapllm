@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
+import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { clsx } from 'clsx';
 import {
@@ -56,8 +57,9 @@ import {
   Layers,
   Radio,
 } from 'lucide-react';
-import { listLLMModels, sendChatMessage, StreamingClient, StreamToken } from '../lib/api';
+import { listCollections, listLLMModels, sendChatMessage, StreamingClient, StreamToken, type FoundPassage } from '../lib/api';
 import FirstModel from '../components/FirstModel';
+import { AnswerPassages } from '../components/PassageList';
 import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { filterChainOfThought, extractChainOfThought, hasChainOfThought } from '../utils/chainOfThought';
 import { speed } from '../lib/format';
@@ -87,6 +89,7 @@ interface Message {
   cacheHit?: boolean;
   contextTokens?: number;
   speedup?: string;
+  sources?: FoundPassage[];  // Passages of documents that the model got
 }
 
 interface Attachment {
@@ -172,6 +175,12 @@ export default function Chat() {
   const [showSettings, setShowSettings] = useState(false);
   // On a phone it would cover the chat
   const [showHistory, setShowHistory] = useState(() => window.innerWidth >= 768);
+  useEffect(() => {   // The list would cover the chat when a window gets narrow
+    const narrow = window.matchMedia('(max-width: 767px)');
+    const follow = () => setShowHistory(!narrow.matches);
+    narrow.addEventListener('change', follow);
+    return () => narrow.removeEventListener('change', follow);
+  }, []);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [activePreset, setActivePreset] = useState<string>('balanced');
@@ -210,6 +219,7 @@ export default function Chat() {
   // Refs to maintain current values in async callbacks (prevents stale closure issues)
   const streamingTextRef = useRef('');
   const streamingMetricsRef = useRef({ startTime: 0, tokenCount: 0 });
+  const streamingSourcesRef = useRef<FoundPassage[] | undefined>(undefined);
   const onCompleteCalledRef = useRef(false);
 
   // Expanded thinking state (which message's thinking is expanded)
@@ -220,6 +230,7 @@ export default function Chat() {
     messages: 'snapllm_chat_messages',
     conversations: 'snapllm_conversations',
     activeConversation: 'snapllm_active_conversation',
+    collection: 'snapllm_chat_documents',
   };
 
   // Load persisted data on mount
@@ -326,6 +337,17 @@ export default function Chat() {
   });
 
   const loadedModels = loadedTextModels(modelsResponse?.models);
+
+  // Documents that answers should use
+  const opened = (useLocation().state as { collection?: string } | null)?.collection;
+  const [chosenCollection, setChosenCollection] = useState(() => opened ?? localStorage.getItem(STORAGE_KEYS.collection) ?? '');
+  const { data: collections } = useQuery({ queryKey: ['collections'], queryFn: listCollections, retry: false });
+  const usableCollections = (collections ?? []).filter(({ document_count }) => document_count > 0);
+  const collection = usableCollections.some(({ id }) => id === chosenCollection) ? chosenCollection : '';
+  const chooseCollection = (id: string) => {
+    setChosenCollection(id);
+    localStorage.setItem(STORAGE_KEYS.collection, id);
+  };
   // Snapshot the server-authoritative loaded ids. A conversation can outlive a
   // model unload/switch performed in another tab, so never route a request with
   // an id that is absent from the latest snapshot.
@@ -375,6 +397,7 @@ export default function Chat() {
         cacheHit: data.cache_hit,
         contextTokens: data.usage?.context_tokens,
         speedup: data.speedup,
+        sources: data.sources,
       };
 
       setMessages(prev => [...prev, assistantMessage]);
@@ -435,6 +458,7 @@ export default function Chat() {
         tokensPerSecond: finalTps,
         totalTokens: tokenCount,
         latencyMs: finalElapsed,
+        sources: streamingSourcesRef.current,
       };
       setMessages(prev => [...prev, assistantMessage]);
     }
@@ -576,6 +600,7 @@ export default function Chat() {
       // Initialize streaming metrics and refs for reliable access in callbacks
       const streamStartTime = Date.now();
       let cacheHit: boolean | undefined;
+      streamingSourcesRef.current = undefined;
       streamingTextRef.current = '';
       streamingMetricsRef.current = { startTime: streamStartTime, tokenCount: 0 };
       onCompleteCalledRef.current = false;  // Reset guard for new stream
@@ -698,6 +723,7 @@ export default function Chat() {
           enable_thinking: settings.enable_extended_thinking,
           thinking_budget_tokens: settings.thinking_budget_tokens,
           use_context_cache: settings.use_context_cache,
+          collection,
         },
         (token: StreamToken) => {
           // Append to the ref here, not inside a state updater: React may defer
@@ -780,6 +806,7 @@ export default function Chat() {
                 totalTokens: tokenCount,
                 latencyMs: finalElapsed,
                 cacheHit,
+                sources: streamingSourcesRef.current,
               };
               setMessages(prev => [...prev, assistantMessage]);
               console.log('[Chat] Message saved successfully');
@@ -808,7 +835,8 @@ export default function Chat() {
           streamingTextRef.current = '';
           streamingMetricsRef.current = { startTime: 0, tokenCount: 0 };
           setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
-        }
+        },
+        (sources) => { streamingSourcesRef.current = sources; },
       );
     } else {
       // Use regular mutation with ISON context
@@ -835,6 +863,7 @@ export default function Chat() {
         frequency_penalty: settings.frequency_penalty,
         seed: settings.seed === -1 ? undefined : settings.seed,
         chat_template_kwargs: { enable_thinking: settings.enable_extended_thinking },
+        ...(collection && { collection }),
         // Extended thinking configuration (Anthropic-style)
         ...(settings.enable_extended_thinking && {
           thinking: {
@@ -844,7 +873,7 @@ export default function Chat() {
         }),
       });
     }
-  }, [input, requestModelId, messages, settings, chatMutation, streamingClient]);
+  }, [input, requestModelId, messages, settings, chatMutation, streamingClient, collection]);
 
   // Handle key press
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -1171,9 +1200,13 @@ export default function Chat() {
                       )}
                     </div>
 
+                    {message.role === 'assistant' && message.sources && message.sources.length > 0 && (
+                      <AnswerPassages answer={message.content} passages={message.sources} />
+                    )}
+
                     {/* Message Meta */}
                     <div className={clsx(
-                      'flex items-center gap-3 mt-1.5 text-xs text-surface-500',
+                      'flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-surface-500',
                       message.role === 'user' ? 'justify-end' : ''
                     )}>
                       <span>{message.timestamp.toLocaleTimeString()}</span>
@@ -1214,7 +1247,7 @@ export default function Chat() {
                         message.role === 'user' ? 'order-first' : ''
                       )}>
                         <button
-                          onClick={() => copyMessage(message)}
+                          onClick={() => copyMessage(message)} aria-label="Copy"
                           className="p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded"
                         >
                           {copiedMessageId === message.id
@@ -1321,6 +1354,17 @@ export default function Chat() {
         {/* Input Area */}
         <div className="border-t border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 p-4">
           <div className="max-w-4xl mx-auto">
+            {usableCollections.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 mb-2 text-sm text-surface-600 dark:text-surface-300">
+                <FileText className="w-4 h-4" aria-hidden />
+                <label htmlFor="chat-documents">Answer from</label>
+                <select id="chat-documents" value={collection} onChange={(e) => chooseCollection(e.target.value)}
+                  className="max-w-full rounded-lg py-1.5 pl-3 pr-8 text-sm bg-surface-100 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 focus:outline-none focus:ring-2 focus:ring-brand-500">
+                  <option value="">no documents</option>
+                  {usableCollections.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </div>
+            )}
             <div className="relative">
               <textarea
                   aria-label="Message"

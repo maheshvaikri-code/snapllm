@@ -89,6 +89,7 @@ until an admin allows them.
 |---------|--------------|
 | **For everybody** (new) | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
 | **Easy first start** (new) | Suggests a model that fits your computer, and loads it with one click |
+| **Ask your documents** (new) | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
 | **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model (new) |
@@ -102,6 +103,7 @@ until an admin allows them.
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
+| **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
@@ -137,7 +139,7 @@ until an admin allows them.
   OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
-- Connected servers answer chats only. Images, batches and saved documents use local models.
+- Connected servers answer chats and compute embeddings. Images, batches and contexts use local models.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
   vLLM, SGLang, Ollama or a paid cloud account.
 - Single sign-on was tested with an OpenID Connect server on the same computer, not yet by
@@ -226,9 +228,39 @@ sequenceDiagram
 
 This guarantees the form, not that the content is right.
 
-### Searching your own documents
+### Asking your documents
 
-The program that searches keeps the vectors; SnapLLM computes them and writes the answer.
+```mermaid
+sequenceDiagram
+    actor You
+    participant UI as Web UI
+    participant Snap as SnapLLM
+    participant Embed as Embedding model
+    participant Chat as Chat model
+
+    You->>UI: Add a PDF
+    UI->>UI: Read its text in the browser
+    UI->>Snap: Text with page numbers
+    Snap->>Snap: Cut into passages
+    Snap->>Embed: Passages
+    Embed-->>Snap: One vector for each
+    Note over Snap: Saves both in private files
+    You->>UI: Ask a question
+    UI->>Snap: Chat with this collection
+    Snap->>Embed: The question
+    Embed-->>Snap: Its vector
+    Snap->>Snap: Find passages by meaning and by words
+    Snap->>Chat: The best passages and the question
+    Chat-->>UI: Answer that names its passages
+    Snap-->>UI: The passages, to check the answer
+```
+
+A collection belongs to the person who created it, who can share it with everybody on the server.
+Nothing leaves your computer unless you choose a model on another server.
+
+### Searching documents with your own program
+
+Here, the program keeps the vectors; SnapLLM computes them and writes the answer.
 
 ```mermaid
 sequenceDiagram
@@ -339,6 +371,10 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Embeddings** (27 December, two runs, parts of about 155 tokens): nomic-embed-text v1.5 (Q8_0) made
   about 190 per second and answered a short question in 3 ms. Qwen3-Embedding 0.6B (Q8_0) made about
   60 per second and took 13 ms.
+- **Documents** (27 December): 10 files with 343 KB of text became searchable in 3.2 s with
+  nomic-embed-text v1.5 (Q8_0), and in 9.5 s with Qwen3-Embedding 0.6B (Q8_0). A search took 4 ms
+  and 16 ms. In a test with 24 questions about our own guides, the right passage was among the
+  five that a chat gets for 21 and 20 of them.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -736,6 +772,16 @@ A key has a role: user, viewer, operator or admin; see
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/api/v1/diffusion/generate` | Generate images |
+
+#### Documents
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/collections` | List or create collections |
+| GET, POST, DELETE | `/api/v1/collections/{id}` | Show, rename, share or delete a collection |
+| POST | `/api/v1/collections/{id}/documents` | Add the text of a document |
+| DELETE | `/api/v1/collections/{id}/documents/{document_id}` | Delete a document |
+| POST | `/api/v1/collections/{id}/search` | Find the passages that fit a question |
 
 #### Context API (vPID L2)
 
