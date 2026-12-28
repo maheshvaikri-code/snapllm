@@ -380,7 +380,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Repeated text** (27 December, one run): changing a name in 3.5 KB of code, SnapLLM wrote 174
   instead of 39 tokens/s with Qwen3-4B (Q4_K_M), because it guesses text that the chat already has
   and lets the model check it. A quote was 2.6 times as fast, JSON 1.4 times, and a story about the
-  same. With three other chats at once, those became at most 4% slower.
+  same. With three other chats at once, those became at most 4% slower. Qwen3.5 2B (Q4_K_M) wrote the
+  code with 262 instead of 80 tokens/s; there, the three other chats became 11% slower.
 - **Ranking** (27 December): sorting 10 passages of our guides took 0.25 s with
   bge-reranker-v2-m3 (Q8_0) and 0.33 s with Qwen3-Reranker 0.6B (Q8_0).
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.

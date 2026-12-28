@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -24,6 +25,10 @@ constexpr size_t kChangedEnd = 4;
 
 /// Guessed tokens in one step, of all chats together.
 constexpr size_t kDraftedTokens = 32;
+
+/// The same for one chat with a model that needs memory for every token it can take back.
+/// More is a little faster, but 8 tokens already take 100 MB with Qwen3.5-0.8B.
+constexpr uint32_t kTakenBack = 8;
 
 double elapsed_ms(Clock::time_point since) {
     return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
@@ -159,12 +164,33 @@ struct ChatEngine::Step {
     bool stuck = false;            ///< No token fits after them
 };
 
+uint32_t tokens_to_take_back(const llama_model* model) {
+    // Part of the memory of these models is one state for the whole conversation. llama.cpp can
+    // go back a few tokens by keeping their input and reading the right ones again. For other
+    // models of this kind it copies the state for every token, which takes far too much memory.
+    char architecture[64] = {};
+    llama_model_meta_val_str(model, "general.architecture", architecture, sizeof(architecture));
+    for (const char* supported : {"qwen35", "qwen35moe", "qwen4exp"}) {
+        if (std::strcmp(architecture, supported) == 0) return kTakenBack;
+    }
+    return 0;
+}
+
+namespace {
+
+size_t longest_draft(const llama_context* context) {
+    const llama_model* model = llama_get_model(context);
+    if (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) return llama_n_rs_seq(context);
+    return kDraftedTokens;
+}
+
+}  // namespace
+
 ChatEngine::ChatEngine(llama_context* context, std::shared_ptr<void> lease, size_t conversation_size)
     : context_(context), lease_(std::move(lease)),
       conversation_size_(std::min<size_t>(conversation_size, llama_n_ctx(context))),
       memory_(llama_n_ctx(context)), max_conversations_(llama_n_seq_max(context)),
-      // The others cannot take back single tokens
-      can_draft_(!llama_model_is_recurrent(llama_get_model(context)) && !llama_model_is_hybrid(llama_get_model(context))),
+      longest_draft_(longest_draft(context)),
       thread_([this] { work(); }) {}
 
 ChatEngine::~ChatEngine() {
@@ -425,13 +451,13 @@ ChatEngine::Conversation& ChatEngine::place(const Job& job, size_t& reused) {
 /// Guesses what comes after the token that was written last. Never more than the chat may
 /// still write or has reserved memory for.
 std::vector<int32_t> ChatEngine::draft(Job& job, size_t most) const {
-    if (!can_draft_ || !job.options.guess_ahead) return {};
+    if (longest_draft_ == 0 || !job.options.guess_ahead) return {};
     const auto& conversation = *job.conversation;
     const size_t used = conversation.tokens.size() + 1;
     const auto left = static_cast<size_t>(job.options.max_tokens - job.written);
     if (left <= 1 || conversation.reserved <= used + 1) return {};
     return job.drafter.propose(conversation.tokens, job.next_token,
-                               std::min({most, left - 1, conversation.reserved - used - 1}));
+                               std::min({most, longest_draft_, left - 1, conversation.reserved - used - 1}));
 }
 
 /// Adds a token to every chat that is being written, and parts of the prompts to be read.

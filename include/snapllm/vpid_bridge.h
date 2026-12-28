@@ -516,7 +516,8 @@ private:
         int n_ctx = 2048,
         int n_batch = 512,
         std::optional<CachePrecision> precision = std::nullopt,
-        int max_conversations = 1);
+        int max_conversations = 1,
+        uint32_t taken_back = 0);
     llama_model* find_model(const std::string& model_name, std::string& file_hash) const;
     const float* get_tensor_data(
         const std::string& model_name,
