@@ -8,6 +8,7 @@
 
 #include "http_library.h"  // First: it sets up the Windows socket headers
 #include "found_passages.h"
+#include "limits_json.h"
 #include "openapi.h"
 
 #ifdef _WIN32
@@ -873,7 +874,7 @@ public:
 void SnapLLMServer::record_usage(const Caller& caller, const std::string& model_id,
                                  const UsageAmount& amount) {
     if (model_id.empty()) return;
-    usage_->record(caller.key_id, model_id, amount);
+    usage_->record(caller.key_id, model_id, amount, caller.limits.team);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     auto& metrics = model_metrics_[model_id];
     metrics.requests += amount.requests;
@@ -968,7 +969,7 @@ ModelChoice SnapLLMServer::resolve_model(const std::string& name,
                                          const Caller& caller) {
     return choose_models(
         {name, loaded,
-         [&caller](const std::string& model) { return caller.may_use(model); }},
+         [&caller](const std::string& model, const std::string& route) { return caller.may_use(model, route); }},
         routes_->match(name));
 }
 
@@ -1019,8 +1020,15 @@ void SnapLLMServer::send_choice_error(const ModelChoice& choice, httplib::Respon
 }
 
 bool SnapLLMServer::may_use_cloud(const Caller& caller, const httplib::Request& req) {
-    return (caller.role == Caller::Role::Admin || caller.limits.allow_cloud) &&
-           !req.has_header(RemoteServers::kLocalOnlyHeader);
+    return caller.may_use_cloud() && !req.has_header(RemoteServers::kLocalOnlyHeader);
+}
+
+void SnapLLMServer::bill_to(ChatOptions& options, const Caller& caller, const httplib::Request& req) {
+    options.owner = caller.key_id;
+    options.allow_cloud = may_use_cloud(caller, req);
+    options.cost_per_month = caller.limits.cost_per_month;
+    options.team = caller.limits.team;
+    options.team_cost_per_month = caller.team ? caller.team->limits.cost_per_month : 0.0;
 }
 
 std::vector<std::string> SnapLLMServer::text_models(bool with_cloud) const {
@@ -1040,9 +1048,12 @@ ModelChoice SnapLLMServer::pick_text_models(
         const auto automatic = choose_scheduled_model(request, caller);
         if (automatic.accepted) return {{automatic.model}, {}, {}, {}};
         // The key may be allowed to use routes instead of models
-        for (const auto& name : caller.limits.allowed_models) {
-            const auto choice = resolve_model(name, loaded, caller);
-            if (!choice.models.empty()) return choice;
+        for (const auto* limits : {&caller.limits, caller.team ? &caller.team->limits : nullptr}) {
+            if (!limits) continue;
+            for (const auto& name : limits->allowed_models) {
+                const auto choice = resolve_model(name, loaded, caller);
+                if (!choice.models.empty()) return choice;
+            }
         }
         send_error(res, automatic.error, "route_rejected", 422);
         return {};
@@ -1120,7 +1131,8 @@ void SnapLLMServer::run_with_fallback(
             std::string refusal;
             if (const auto cost = remote_->highest_cost(model, attempt.texts, attempt.bytes, attempt.max_tokens)) {
                 const auto server = remote_->server_of(model);
-                reserved = usage_->reserve(options.owner, options.cost_per_month, server ? server->server.name : "",
+                reserved = usage_->reserve({options.owner, options.cost_per_month, options.team, options.team_cost_per_month},
+                                           server ? server->server.name : "",
                                            server ? server->server.monthly_budget : 0.0, *cost, refusal);
             }
             if (refusal.empty()) {
@@ -1143,7 +1155,7 @@ void SnapLLMServer::run_with_fallback(
             lost.input_tokens = stats.prompt_tokens;
             lost.output_tokens = stats.generated_tokens;
             lost.cost = std::exchange(stats.cost, 0.0);
-            usage_->record(options.owner, model, lost);
+            usage_->record(options.owner, model, lost, options.team);
         }
         LogLine(std::cerr) << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
         if (first_error.empty()) {
@@ -1243,6 +1255,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /ws/stream                   - Unsupported; use SSE streaming\n";
     std::cout << "    POST /api/v1/models/cache/clear   - Unsupported in this runtime\n";
     std::cout << "    GET  /api/v1/keys                 - Named API keys\n";
+    std::cout << "    GET  /api/v1/teams                - Teams with shared limits\n";
     std::cout << "    GET  /api/v1/routes               - Names that stand for models\n";
     std::cout << "    GET  /api/v1/usage                - Token usage per day, key and model\n";
     std::cout << "    GET  /api/v1/metrics              - Counters for Prometheus\n";
@@ -1378,7 +1391,7 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
     const std::string x_api_key = req.get_header_value("X-API-Key");
     // A browser adds the cookie by itself, so a key that was sent on purpose counts first
     if (authorization.empty() && x_api_key.empty()) {
-        if (auto person = signed_in(req)) return *person;
+        if (auto person = signed_in(req)) return with_team(std::move(*person));
     }
     const std::string admin_key = current_api_key();
     Caller admin;
@@ -1399,12 +1412,20 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
         looks_named = true;
         if (const auto key = api_keys_->find(secret)) {
             // Whoever may change limits has none
-            return {key->limits.role, key->id, key->limits.role == Role::Admin ? ApiKeyLimits{} : key->limits};
+            Caller caller{key->limits.role, key->id, key->limits.role == Role::Admin ? ApiKeyLimits{} : key->limits, {}};
+            caller.limits.team = key->limits.team;
+            return with_team(std::move(caller));
         }
     }
     // Without an admin key only local programs can connect, and many of them
     // send a made-up key. A named key that no longer works is still refused.
     return admin_key.empty() && !looks_named ? admin : Caller{};
+}
+
+Caller SnapLLMServer::with_team(Caller caller) const {
+    // The usage of admins counts for their team, but its limits do not apply to them
+    if (caller.role != Role::Admin && !caller.limits.team.empty()) caller.team = api_keys_->team(caller.limits.team);
+    return caller;
 }
 
 bool SnapLLMServer::authorize_request(
@@ -1461,7 +1482,11 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     if (caller.role != Role::Admin && is_model_endpoint(req.method, req.path)) {
-        if (const auto refusal = usage_->admit(caller.key_id, caller.limits)) {
+        if (const auto problem = caller.team_problem(); !problem.empty()) {
+            send_error(res, problem, "permission_error", 403);
+            return false;
+        }
+        if (const auto refusal = usage_->admit(caller)) {
             res.set_header("Retry-After", std::to_string(refusal->retry_after));
             send_error(res, refusal->message, "rate_limit_error", 429);
             return false;
@@ -1535,6 +1560,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path.rfind("/api/v1/keys/", 0) == 0) {
         handle_key_update(req, res, path.substr(std::string("/api/v1/keys/").size()));
+        return true;
+    }
+    if (path == "/api/v1/teams") {
+        handle_team_create(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/teams/", 0) == 0) {
+        handle_team_update(req, res, path.substr(std::string("/api/v1/teams/").size()));
         return true;
     }
     if (path == "/api/v1/backup") {
@@ -1672,6 +1705,9 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/keys", "key.create"},
     {"POST", "/api/v1/keys/", "key.update"},
     {"DELETE", "/api/v1/keys/", "key.delete"},
+    {"POST", "/api/v1/teams", "team.create"},
+    {"POST", "/api/v1/teams/", "team.update"},
+    {"DELETE", "/api/v1/teams/", "team.delete"},
     {"POST", "/api/v1/routes", "route.save"},
     {"DELETE", "/api/v1/routes/", "route.delete"},
     {"POST", "/api/v1/collections", "collection.create"},
@@ -1689,15 +1725,38 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/contexts/", "context.delete"},
 };
 
-/// Who was given which role must be easy to find.
-std::string audit_role(const json& body) {
-    const auto role = body.is_object() && body.contains("role") && body["role"].is_string()
+/// Who was given which role or team must be easy to find.
+std::string audit_role(const json& body, const ApiKeyStore& keys) {
+    if (!body.is_object()) return {};
+    const auto role = body.contains("role") && body["role"].is_string()
         ? parse_role(body["role"].get<std::string>()) : std::nullopt;
-    return role ? std::string(", role ") + role_name(*role) : "";
+    std::string text = role ? std::string(", role ") + role_name(*role) : "";
+    std::string team;
+    std::string ignored;
+    if (body.contains("team") && read_team(body, team, ignored)) {
+        const auto known = keys.team(team);
+        text += team.empty() ? ", no team" : known ? ", team " + known->name : ", unknown team";
+    }
+    return text;
 }
 
-/// Names what a request is about. Values are left out, except for names.
-std::string audit_target(const httplib::Request& req, const std::string& action) {
+/// Limits are no secret, and who raised one must be easy to find.
+std::string audit_limits(const json& body) {
+    std::string text;
+    if (!body.is_object()) return text;
+    for (const char* field : {"requests_per_minute", "tokens_per_day", "tokens_per_month", "allow_cloud", "cost_per_month"}) {
+        if (body.contains(field) && (body[field].is_number() || body[field].is_boolean())) {
+            text += std::string(", ") + field + " " + body[field].dump();
+        }
+    }
+    if (body.contains("allowed_models") && body["allowed_models"].is_array()) {
+        text += body["allowed_models"].empty() ? ", all models" : ", " + std::to_string(body["allowed_models"].size()) + " allowed models";
+    }
+    return text;
+}
+
+/// Names what a request is about. Values are left out, except for names, roles, teams and limits.
+std::string audit_target(const httplib::Request& req, const std::string& action, const ApiKeyStore& keys) {
     const json body = json::parse(req.body, nullptr, false);
     if (!body.is_object()) return {};
     if (action == "config.update") {
@@ -1712,6 +1771,18 @@ std::string audit_target(const httplib::Request& req, const std::string& action)
         return fields;
     }
     if (action == "admin_key.replace") return {};
+    if (action == "sign_on.save") {
+        std::string target = body.contains("name") && body["name"].is_string() ? body["name"].get<std::string>() : "changed";
+        target += audit_role(body, keys) + audit_limits(body);
+        constexpr size_t kMaxRules = 20;
+        const json rules = body.value("rules", json::array());
+        for (size_t i = 0; rules.is_array() && i < rules.size(); ++i) {
+            if (i == kMaxRules) return target + " and " + std::to_string(rules.size() - i) + " more rules";
+            if (!rules[i].is_object() || !rules[i].contains("match") || !rules[i]["match"].is_string()) continue;
+            target += "; " + rules[i]["match"].get<std::string>() + audit_role(rules[i], keys);
+        }
+        return target;
+    }
     if (action == "backup.restore") {
         std::string parts;
         if (!body.contains("parts") || !body["parts"].is_array()) return parts;
@@ -1722,7 +1793,10 @@ std::string audit_target(const httplib::Request& req, const std::string& action)
     }
     for (const char* field : {"name", "model_id", "model", "context_id"}) {
         if (!body.contains(field) || !body[field].is_string()) continue;
-        return body[field].get<std::string>() + (action == "key.create" ? audit_role(body) : "");
+        std::string target = body[field].get<std::string>();
+        if (action == "key.create") target += audit_role(body, keys);
+        if (action == "team.create") target += audit_limits(body);
+        return target;
     }
     return {};
 }
@@ -1736,7 +1810,7 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
         if (req.method != known.method ||
             (has_target ? req.path.rfind(path, 0) != 0 : req.path != path)) continue;
         std::string action = known.action;
-        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, action);
+        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, action, *api_keys_);
         if (action.rfind("collection.", 0) == 0) {
             // Only ids: others can read the log, and names may be private
             const auto part = target.find('/');
@@ -1752,7 +1826,16 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
-            if (req.method == "POST") target += audit_role(json::parse(req.body, nullptr, false));
+            if (req.method == "POST") target += audit_role(json::parse(req.body, nullptr, false), *api_keys_);
+        }
+        if (path == "/api/v1/teams/" && target.rfind("team_", 0) == 0) {
+            const std::string name = api_keys_->team_name_of(target);
+            if (name != target) target += " " + name;
+            const json body = json::parse(req.body, nullptr, false);
+            if (body.is_object() && body.contains("enabled") && body["enabled"].is_boolean()) {
+                target += body["enabled"].get<bool>() ? ", active" : ", paused";
+            }
+            target += audit_limits(body);
         }
         if (path == "/api/v1/people/") {
             if (const auto person = sign_on_->person(target)) {
@@ -1991,6 +2074,10 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_me(req, res);
     });
+    svr_->Get("/api/v1/teams", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_teams_list(req, res);
+    });
     svr_->Get("/api/v1/keys", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_keys_list(req, res);
@@ -2208,6 +2295,11 @@ void SnapLLMServer::setup_routes() {
     svr_->Delete(R"(/api/v1/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_key_delete(req, res, req.matches[1]);
+    });
+
+    svr_->Delete(R"(/api/v1/teams/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_team_delete(req, res, req.matches[1]);
     });
 
     // SPA fallback is a normal final GET route. Keeping it out of the global
@@ -2607,9 +2699,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     options.no_think = !enable_thinking;
     options.grammar = format.grammar;
     options.response_format = format.forwarded;
-    options.owner = caller.key_id;
-    options.allow_cloud = may_use_cloud(caller, req);
-    options.cost_per_month = caller.limits.cost_per_month;
+    bill_to(options, caller, req);
     options.sampling = sent_sampling(body);
     options.via = via;
     if (body.contains("context_compaction")) {
@@ -3005,9 +3095,7 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
                                 const std::vector<std::string>& texts, size_t dimensions,
                                 std::vector<std::vector<float>>& vectors, ChatStats& stats, std::string& model) {
     ChatOptions options;
-    options.owner = caller.key_id;
-    options.allow_cloud = may_use_cloud(caller, req);
-    options.cost_per_month = caller.limits.cost_per_month;
+    bill_to(options, caller, req);
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = texts.size();
@@ -3076,9 +3164,7 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
                                size_t max_document_tokens, std::vector<float>& scores, ChatStats& stats,
                                std::string& model) {
     ChatOptions options;
-    options.owner = caller.key_id;
-    options.allow_cloud = may_use_cloud(caller, req);
-    options.cost_per_month = caller.limits.cost_per_month;
+    bill_to(options, caller, req);
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = documents.size();
@@ -3404,9 +3490,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         options.grammar = format.grammar;
         options.response_format = format.forwarded;
         if (!format.grammar.empty()) options.repeat_penalty = 1.0f;  // JSON has to repeat its signs
-        options.owner = caller.key_id;
-        options.allow_cloud = may_use_cloud(caller, req);
-        options.cost_per_month = caller.limits.cost_per_month;
+        bill_to(options, caller, req);
         options.sampling = sent_sampling(body);
 
         if (stream) {

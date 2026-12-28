@@ -49,7 +49,7 @@ const char* outcome_word(sign_on::SignOn::Outcome outcome) {
     }
 }
 
-json person_json(const sign_on::Person& person, const UsageStore& usage) {
+json person_json(const sign_on::Person& person, const UsageStore& usage, const ApiKeyStore& keys) {
     const auto month = usage.this_month(person.id);
     return {{"id", person.id},
             {"name", person.name},
@@ -57,6 +57,7 @@ json person_json(const sign_on::Person& person, const UsageStore& usage) {
             {"role", role_name(person.role)},
             {"last_sign_in", person.last_sign_in},
             {"blocked", person.blocked},
+            {"team", person.team.empty() ? json(nullptr) : json(keys.team_name_of(person.team))},
             {"tokens_this_month", month.tokens()},
             {"cost_this_month", month.cost}};
 }
@@ -102,14 +103,15 @@ bool read_settings(const json& body, sign_on::Settings& settings, std::string& e
         for (const auto& rule : rules.is_array() ? rules : json::array({nullptr})) {
             std::string match;
             std::string role;
+            std::string team;
             const bool complete = rule.is_object() && read_text(rule, "match", match, error) &&
-                                  read_text(rule, "role", role, error);
+                                  read_text(rule, "role", role, error) && read_team(rule, team, error);
             const auto parsed = complete ? parse_role(role) : std::nullopt;
             if (!parsed) {
                 error = "Each of 'rules' needs 'match' and a 'role': user, viewer, operator or admin";
                 return false;
             }
-            settings.rules.push_back({match, *parsed});
+            settings.rules.push_back({match, *parsed, team});
         }
     }
     return true;
@@ -194,7 +196,10 @@ void SnapLLMServer::handle_sign_out(const httplib::Request& req, httplib::Respon
 void SnapLLMServer::handle_sign_on_get(const httplib::Request&, httplib::Response& res) {
     const auto settings = sign_on_->settings();
     json rules = json::array();
-    for (const auto& rule : settings.rules) rules.push_back({{"match", rule.match}, {"role", role_name(rule.role)}});
+    for (const auto& rule : settings.rules) {
+        rules.push_back({{"match", rule.match}, {"role", role_name(rule.role)},
+                         {"team", rule.team.empty() ? json(nullptr) : json(rule.team)}});
+    }
     json result = {{"enabled", settings.enabled},
                    {"name", settings.name},
                    {"issuer", settings.issuer},
@@ -217,21 +222,37 @@ void SnapLLMServer::handle_sign_on_get(const httplib::Request&, httplib::Respons
 
 void SnapLLMServer::handle_sign_on_save(const httplib::Request& req, httplib::Response& res) {
     const json body = json::parse(req.body, nullptr, false);
+    std::unique_lock<std::mutex> lock(access_changes_);
     auto settings = sign_on_->settings();
     std::string error;
     std::string secret;
-    if (!read_settings(body, settings, error) || !read_text(body, "client_secret", secret, error) ||
+    const auto teams_of = [](const sign_on::Settings& from) {
+        std::vector<std::string> teams{"", from.limits.team};
+        for (const auto& rule : from.rules) teams.push_back(rule.team);
+        return teams;
+    };
+    // A team that is missing already lets nobody use a model. It must not stop an admin from switching sign-on off
+    const auto teams_exist = [&, before = teams_of(settings)] {
+        const auto teams = teams_of(settings);
+        const bool exist = std::all_of(teams.begin(), teams.end(), [&](const std::string& team) {
+            return std::find(before.begin(), before.end(), team) != before.end() || api_keys_->team(team);
+        });
+        if (!exist) error = "There is no such team";
+        return exist;
+    };
+    if (!read_settings(body, settings, error) || !read_text(body, "client_secret", secret, error) || !teams_exist() ||
         !sign_on_->save(settings, body.contains("client_secret") ? std::optional(secret) : std::nullopt, error)) {
         send_error(res, error);
         return;
     }
+    lock.unlock();  // The provider can take a while to answer
     const std::string problem = settings.enabled ? sign_on_->check_provider() : "";
     send_json(res, dump({{"status", "success"}, {"problem", problem.empty() ? json(nullptr) : json(problem)}}));
 }
 
 void SnapLLMServer::handle_people_list(const httplib::Request&, httplib::Response& res) {
     json people = json::array();
-    for (const auto& person : sign_on_->people()) people.push_back(person_json(person, *usage_));
+    for (const auto& person : sign_on_->people()) people.push_back(person_json(person, *usage_, *api_keys_));
     send_json(res, dump({{"status", "success"}, {"people", people}}));
 }
 
@@ -251,7 +272,7 @@ void SnapLLMServer::handle_person_update(const httplib::Request& req, httplib::R
         send_error(res, error, "server_error", 500);
         return;
     }
-    send_json(res, dump({{"status", "success"}, {"person", person_json(*sign_on_->person(id), *usage_)}}));
+    send_json(res, dump({{"status", "success"}, {"person", person_json(*sign_on_->person(id), *usage_, *api_keys_)}}));
 }
 
 }  // namespace snapllm

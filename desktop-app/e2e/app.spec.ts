@@ -21,6 +21,7 @@ const routes = [
   ['/batch', 'Batch Processing'],
   ['/metrics', 'Metrics'],
   ['/keys', 'API Keys'],
+  ['/teams', 'Teams'],
   ['/sign-on', 'Single Sign-On'],
   ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
@@ -77,6 +78,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Batch Processing', '/batch'],
     ['Metrics', '/metrics'],
     ['API Keys', '/keys'],
+    ['Teams', '/teams'],
     ['Single Sign-On', '/sign-on'],
     ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
@@ -384,6 +386,10 @@ test('API keys page creates a key, shows it once and validates limits', async ({
     return reply(route, { status: 'success', key: keys[0] });
   });
 
+  await page.route('**/api/v1/teams', (route) => reply(route, { teams: [
+    { id: 'team_1', name: 'Support', enabled: false, allowed_models: ['demo'], allow_cloud: false },
+  ] }));
+
   await page.goto('/keys');
   await expect(page.getByText('Limits are voluntary on this server')).toBeVisible();
   await page.getByRole('button', { name: 'New key' }).click();
@@ -401,12 +407,13 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await page.getByLabel(/Cloud budget/).fill('7,5');
   await expect(create).toBeDisabled();
   await page.getByLabel(/Cloud budget/).fill('7.5');
+  await page.getByLabel('Team', { exact: true }).selectOption('Support');
   await create.click();
 
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
   expect(sent).toEqual({
     name: 'Chatbot', role: 'user', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
-    allow_cloud: true, cost_per_month: 7.5,
+    allow_cloud: true, cost_per_month: 7.5, team: 'team_1',
   });
   await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
   await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
@@ -414,12 +421,61 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await expect(page.getByText('snapllm_secret_cdef')).toHaveCount(0);
   await expect(page.getByText('900 of 1,000')).toBeVisible();
   await expect(page.getByText('$0 of $7.50')).toBeVisible();
+  await expect(page.getByText('Team paused')).toBeVisible();
+  await expect(page.getByText(/the team may not use cloud providers/)).toBeVisible();
 
   await page.getByRole('switch', { name: 'Chatbot is on' }).click();
   await expect(page.getByText('Off', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Delete Chatbot' }).click();
   await page.getByRole('button', { name: 'Delete key' }).click();
   await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
+test('a team is created, paused and deleted', async ({ page }) => {
+  const amount = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0, cost: 0 };
+  const teams: Array<Record<string, unknown>> = [];
+  let sent: Record<string, unknown> = {};
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/teams', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { teams } });
+    sent = route.request().postDataJSON();
+    teams.push({ ...sent, id: 'team_1', created_at: 1, enabled: true, keys: 2, today: { ...amount, total_tokens: 850 }, this_month: { ...amount, cost: 3 } });
+    return route.fulfill({ status: 201, json: { team: teams[0] } });
+  });
+  await page.route('**/api/v1/teams/team_1', (route) => {
+    if (route.request().method() === 'DELETE') {
+      return route.fulfill({ status: 409, json: { error: { message: 'People who sign in get this team' } } });
+    }
+    Object.assign(teams[0], route.request().postDataJSON());
+    return route.fulfill({ json: { team: teams[0] } });
+  });
+
+  await page.goto('/teams');
+  await page.getByRole('button', { name: 'New team' }).click();
+  const create = page.getByRole('button', { name: 'Create team' });
+  await expect(create).toBeDisabled();
+  await page.getByLabel('Name', { exact: true }).fill(' Support ');
+  await page.getByLabel('Tokens per day').fill('1000');
+  await page.getByRole('switch', { name: 'Allow cloud providers' }).click();
+  await page.getByLabel(/Cloud budget/).fill('20');
+  await create.click();
+  await expect(page.getByText('850 of 1,000')).toBeVisible();
+  await expect(page.getByText('$3 of $20')).toBeVisible();
+  expect(sent).toEqual({
+    name: 'Support', allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0, allow_cloud: true, cost_per_month: 20,
+  });
+  await page.getByRole('switch', { name: 'Support may use models' }).click();
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Delete Support' }).click();
+  await expect(page.getByText(/still has API keys/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete team' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  teams[0].keys = 0;
+  await page.reload();
+  await page.getByRole('button', { name: 'Delete Support' }).click();
+  await page.getByRole('button', { name: 'Delete team' }).click();
+  await expect(page.getByText('People who sign in get this team')).toBeVisible();
 });
 
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {
@@ -497,6 +553,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   const row = (date: string, key: string, model: string, input: number, output: number) => ({
     date, key_id: key, key_name: key === 'admin' ? 'Admin' : 'Chatbot', model, requests: 2,
     input_tokens: input, cached_tokens: input / 2, output_tokens: output, total_tokens: input + output, latency_ms: 5, cost: input / 1000,
+    team_id: key === 'admin' ? null : 'team_1', team_name: key === 'admin' ? null : 'Support',
   });
   let csvUrl = '';
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
@@ -519,6 +576,11 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   await page.getByLabel('API key').selectOption({ label: 'Chatbot' });
   await expect(total).toContainText('234');
   await expect(page.getByText('large')).toHaveCount(0);
+  await page.getByLabel('API key').selectOption({ label: 'All keys' });
+  await expect(total).toContainText('1,734');
+  await page.getByLabel('Team', { exact: true }).selectOption({ label: 'Support' });
+  await expect(total).toContainText('234');
+  await page.getByLabel('API key').selectOption({ label: 'Chatbot' });
   await page.getByRole('button', { name: 'Show table' }).click();
   await expect(page.getByRole('columnheader', { name: 'Day' })).toBeVisible();
 
@@ -526,6 +588,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
   await page.getByRole('button', { name: 'Download CSV' }).click();
   expect((await download).suggestedFilename()).toBe('snapllm-usage-2026-01-01-to-2026-01-30.csv');
   expect(csvUrl).toContain('key_id=key_1');
+  expect(csvUrl).toContain('team_id=team_1');
 });
 
 test('servers page connects, edits and deletes a server', async ({ page }) => {
@@ -784,7 +847,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   const settings = {
     enabled: false, name: '', issuer: '', client_id: '', has_client_secret: false, public_url: '', scopes: 'openid email profile',
     groups_claim: 'groups', allowed: [] as string[], rules: [], role: 'user', session_hours: 8, allowed_models: [],
-    requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0,
+    requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0, team: null,
   };
   let sent: Record<string, unknown> = {};
   let blocked = false;
@@ -798,10 +861,11 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
     return route.fulfill({ json: { settings, configured: settings.issuer !== '', https_supported: true, key_required: true } });
   });
   await page.route('**/api/v1/people', (route) => route.fulfill({ json: { people: [{
-    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, tokens_this_month: 1200, cost_this_month: 0,
+    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
   }] } }));
   await page.route('**/api/v1/people/person_1', (route) => { blocked = route.request().postDataJSON().blocked; return route.fulfill({ json: {} }); });
 
+  await page.route('**/api/v1/teams', (route) => route.fulfill({ json: { teams: [{ id: 'team_1', name: 'Support' }, { id: 'team_2', name: 'Bosses' }] } }));
   await page.goto('/sign-on');
   await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
   await page.getByLabel('Provider', { exact: true }).selectOption('Google');
@@ -815,12 +879,15 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
   await page.getByLabel('Group or email address 1').fill('boss@example.com');
   await page.getByLabel('Role 1', { exact: true }).selectOption('admin');
+  await page.getByLabel('Team 1', { exact: true }).selectOption('Bosses');
+  await page.getByLabel('Their team').selectOption('Support');
   await page.getByLabel('Tokens per day').fill('5000');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('No connection to accounts.google.com')).toBeVisible();
   expect(sent).toMatchObject({
     enabled: true, name: 'Google', client_secret: 'secret', allowed: ['example.com', 'ben@example.org'], role: 'user',
-    rules: [{ match: 'boss@example.com', role: 'admin' }], tokens_per_day: 5000, session_hours: 8,
+    team: 'team_1',
+    rules: [{ match: 'boss@example.com', role: 'admin', team: 'team_2' }], tokens_per_day: 5000, session_hours: 8,
   });
   await expect(page.getByLabel('Client secret')).toHaveValue('');
   await expect(page.getByLabel('Client secret')).toHaveAttribute('placeholder', /Saved/);

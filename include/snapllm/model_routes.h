@@ -62,7 +62,8 @@ struct ModelChoice {
 struct ModelChoiceInput {
     std::string requested;
     std::vector<std::string> loaded;
-    std::function<bool(const std::string&)> may_use;    ///< Models and route names
+    /// Whether a model may be used: by its own name, or as part of a route, if one is given.
+    std::function<bool(const std::string& model, const std::string& route)> may_use;
 };
 
 /// Resolves a requested name. A loaded model with that name comes before a route.

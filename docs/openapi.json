@@ -1706,6 +1706,146 @@
         }
       }
     },
+    "/api/v1/teams": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "listTeams",
+        "summary": "Teams, with their limits and use",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "teams", "server_date"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "teams": {"type": "array", "items": {"$ref": "#/components/schemas/Team"}},
+                    "server_date": {"type": "string", "format": "date"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "createTeam",
+        "summary": "Create a team",
+        "description": "API keys and people in a team share its limits. A request needs room in the limits of the key and of the team.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"allOf": [{"$ref": "#/components/schemas/TeamSettings"}, {"required": ["name"]}]},
+              "example": {"name": "Support", "tokens_per_month": 1000000}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "team"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "team": {"$ref": "#/components/schemas/Team"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/teams/{id}": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "updateTeam",
+        "summary": "Change a team",
+        "description": "Fields that are left out stay as they are.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/TeamSettings"},
+              "example": {"enabled": false}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "team"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "team": {"$ref": "#/components/schemas/Team"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Access"],
+        "operationId": "deleteTeam",
+        "summary": "Delete a team",
+        "description": "Only a team without API keys, that people who sign in do not get.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id"],
+                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": ["Access"],
@@ -1719,12 +1859,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "id", "name", "signed_in", "role"],
+                  "required": ["status", "id", "name", "signed_in", "team", "role"],
                   "properties": {
                     "status": {"const": "success"},
                     "id": {"type": "string"},
                     "name": {"type": "string"},
                     "signed_in": {"type": "boolean"},
+                    "team": {"type": ["string", "null"], "description": "Name of the team"},
                     "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
                   }
                 }
@@ -2049,7 +2190,7 @@
       "get": {
         "tags": ["Monitoring"],
         "operationId": "usage",
-        "summary": "Requests, tokens and cost per day, key and model",
+        "summary": "Requests, tokens and cost per day, key, model and team",
         "description": "Keys with the role `user` see only their own usage.",
         "x-roles": ["user", "viewer", "operator", "admin"],
         "parameters": [
@@ -2067,6 +2208,7 @@
           },
           {"name": "to", "in": "query", "schema": {"type": "string", "format": "date"}},
           {"name": "key_id", "in": "query", "schema": {"type": "string"}},
+          {"name": "team_id", "in": "query", "schema": {"type": "string"}},
           {
             "name": "format",
             "in": "query",
@@ -4532,6 +4674,7 @@
         "type": "object",
         "required": [
           "role",
+          "team",
           "allowed_models",
           "requests_per_minute",
           "tokens_per_day",
@@ -4545,6 +4688,7 @@
             "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
             "enum": ["user", "viewer", "operator", "admin"]
           },
+          "team": {"type": ["string", "null"], "description": "Id of the team whose limits count as well"},
           "allowed_models": {
             "type": "array",
             "description": "Only these models and routes; empty means all",
@@ -4612,6 +4756,7 @@
             "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
             "enum": ["user", "viewer", "operator", "admin"]
           },
+          "team": {"type": ["string", "null"], "description": "Id of the team whose limits count as well"},
           "allowed_models": {
             "type": "array",
             "description": "Only these models and routes; empty means all",
@@ -4660,6 +4805,7 @@
           "today",
           "this_month",
           "role",
+          "team",
           "allowed_models",
           "requests_per_minute",
           "tokens_per_day",
@@ -4681,6 +4827,110 @@
             "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
             "enum": ["user", "viewer", "operator", "admin"]
           },
+          "team": {"type": ["string", "null"], "description": "Id of the team whose limits count as well"},
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": "number",
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "TeamSettings": {
+        "type": "object",
+        "description": "Limits for all members together. Those of each key count as well.",
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 100},
+          "enabled": {"type": "boolean", "description": "When false, the members cannot use models"},
+          "allowed_models": {
+            "type": "array",
+            "description": "Only these models and routes; empty means all",
+            "items": {"type": "string", "maxLength": 4096},
+            "maxItems": 200
+          },
+          "requests_per_minute": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tokens_per_day": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "tokens_per_month": {
+            "type": ["integer", "null"],
+            "description": "0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "allow_cloud": {
+            "type": "boolean",
+            "description": "Whether cloud providers may be used, which cost money"
+          },
+          "cost_per_month": {
+            "type": ["number", "null"],
+            "description": "US dollars for cloud providers per month; 0 means no limit",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "Team": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "enabled",
+          "keys",
+          "today",
+          "this_month",
+          "allowed_models",
+          "requests_per_minute",
+          "tokens_per_day",
+          "tokens_per_month",
+          "allow_cloud",
+          "cost_per_month"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "enabled": {"type": "boolean"},
+          "keys": {"type": "integer", "description": "API keys in this team"},
+          "today": {"$ref": "#/components/schemas/UsageAmount"},
+          "this_month": {"$ref": "#/components/schemas/UsageAmount"},
           "allowed_models": {
             "type": "array",
             "description": "Only these models and routes; empty means all",
@@ -4728,7 +4978,7 @@
           "total": {"$ref": "#/components/schemas/UsageAmount"},
           "rows": {
             "type": "array",
-            "description": "One row per day, key and model",
+            "description": "One row per day, key, model and team",
             "items": {
               "type": "object",
               "required": [
@@ -4736,6 +4986,8 @@
                 "key_id",
                 "key_name",
                 "model",
+                "team_id",
+                "team_name",
                 "requests",
                 "input_tokens",
                 "cached_tokens",
@@ -4749,6 +5001,8 @@
                 "key_id": {"type": "string"},
                 "key_name": {"type": "string"},
                 "model": {"type": "string"},
+                "team_id": {"type": ["string", "null"], "description": "Team of the key when it was used"},
+                "team_name": {"type": ["string", "null"]},
                 "requests": {"type": "integer"},
                 "input_tokens": {"type": "integer"},
                 "cached_tokens": {"type": "integer"},
@@ -4764,7 +5018,35 @@
             "description": "Not for the admin key; the same goes for `today` and `this_month`"
           },
           "today": {"$ref": "#/components/schemas/UsageAmount"},
-          "this_month": {"$ref": "#/components/schemas/UsageAmount"}
+          "this_month": {"$ref": "#/components/schemas/UsageAmount"},
+          "team": {
+            "type": "object",
+            "description": "The shared limits and the use of the caller's team, if it has one",
+            "required": [
+              "name",
+              "enabled",
+              "today",
+              "this_month",
+              "allowed_models",
+              "requests_per_minute",
+              "tokens_per_day",
+              "tokens_per_month",
+              "allow_cloud",
+              "cost_per_month"
+            ],
+            "properties": {
+              "name": {"type": "string"},
+              "enabled": {"type": "boolean"},
+              "today": {"$ref": "#/components/schemas/UsageAmount"},
+              "this_month": {"$ref": "#/components/schemas/UsageAmount"},
+              "allowed_models": {"type": "array", "items": {"type": "string"}},
+              "requests_per_minute": {"type": "integer"},
+              "tokens_per_day": {"type": "integer"},
+              "tokens_per_month": {"type": "integer"},
+              "allow_cloud": {"type": "boolean"},
+              "cost_per_month": {"type": "number"}
+            }
+          }
         }
       },
       "CollectionSettings": {
@@ -5364,7 +5646,8 @@
               "required": ["match", "role"],
               "properties": {
                 "match": {"type": "string", "description": "Group, email domain or address"},
-                "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+                "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
+                "team": {"type": ["string", "null"], "description": "Id of a team. The first rule that fits and has one counts."}
               }
             }
           },
@@ -5375,6 +5658,7 @@
             "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
             "enum": ["user", "viewer", "operator", "admin"]
           },
+          "team": {"type": ["string", "null"], "description": "Id of the team of everybody without another one from `rules`"},
           "allowed_models": {
             "type": "array",
             "description": "Only these models and routes; empty means all",
@@ -5431,6 +5715,7 @@
               "session_hours",
               "has_client_secret",
               "role",
+              "team",
               "allowed_models",
               "requests_per_minute",
               "tokens_per_day",
@@ -5456,10 +5741,11 @@
                 "description": "Roles for groups or people",
                 "items": {
                   "type": "object",
-                  "required": ["match", "role"],
+                  "required": ["match", "role", "team"],
                   "properties": {
                     "match": {"type": "string", "description": "Group, email domain or address"},
-                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
+                    "team": {"type": ["string", "null"], "description": "Id of a team. The first rule that fits and has one counts."}
                   }
                 }
               },
@@ -5470,6 +5756,7 @@
                 "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
                 "enum": ["user", "viewer", "operator", "admin"]
               },
+              "team": {"type": ["string", "null"], "description": "Id of the team of everybody without another one from `rules`"},
               "allowed_models": {
                 "type": "array",
                 "description": "Only these models and routes; empty means all",
@@ -5520,6 +5807,7 @@
           "role",
           "last_sign_in",
           "blocked",
+          "team",
           "tokens_this_month",
           "cost_this_month"
         ],
@@ -5530,6 +5818,7 @@
           "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
           "last_sign_in": {"type": "integer", "description": "Unix time"},
           "blocked": {"type": "boolean"},
+          "team": {"type": ["string", "null"], "description": "Name of the team at the last sign-in"},
           "tokens_this_month": {"type": "integer"},
           "cost_this_month": {"type": "number", "description": "US dollars"}
         }

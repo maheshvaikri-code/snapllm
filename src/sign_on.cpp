@@ -409,6 +409,7 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
         return result;
     }
     person.role = *role;
+    person.team = team_for(current, *identity);
     person.last_sign_in = unix_time();
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -455,7 +456,7 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     if (sessions_.size() >= kMaxSessions) sessions_.erase(oldest_of(true));
 
     result.session = to_base64url(encryption::random_bytes(32));
-    sessions_[sha256(result.session)] = {person.id, person.role, now,
+    sessions_[sha256(result.session)] = {person.id, person.role, person.team, now,
                                          now + std::chrono::hours(current.session_hours)};
     result.person = person;
     result.outcome = Outcome::SignedIn;
@@ -473,6 +474,7 @@ std::optional<Caller> SignOn::find(const std::string& session) const {
     caller.key_id = found->second.person;
     if (caller.role != Role::Admin) caller.limits = content_.settings.limits;  // Admins have none
     caller.limits.role = caller.role;
+    caller.limits.team = found->second.team;  // Saving other settings ends all sessions
     return caller;
 }
 

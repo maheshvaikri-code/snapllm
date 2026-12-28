@@ -165,6 +165,76 @@ def check_access(server):
     return secret
 
 
+def check_teams(server):
+    """Keys of a team share limits, whatever they do about it."""
+    call = server.call
+    path = "/api/v1/teams"
+    check(call("GET", path)[0] == 401 and call("POST", path, {"name": "x"})[0] == 401, "teams need a key")
+    for body in ({}, [], {"name": ""}, {"name": "x", "role": "admin"}, {"name": "x", "team": "team_1"},
+                 {"name": "x", "tokens_per_month": -1}, {"name": "x", "enabled": 1}, {"name": "x", "cost_per_month": "5"}):
+        check(call("POST", path, body, ADMIN)[0] == 400, "bad team", body)
+    status, made, _ = call("POST", path, {"name": "Support", "allowed_models": ["shared"], "requests_per_minute": 3}, ADMIN)
+    check(status == 201 and made["team"]["keys"] == 0 and "role" not in made["team"], "create a team", made)
+    team = made["team"]["id"]
+    check(call("POST", path, {"name": "SUPPORT"}, ADMIN)[0] == 400, "names are unique")
+
+    for bad in ("team_none", 5, ["x"]):
+        check(call("POST", "/api/v1/keys", {"name": "T1", "team": bad}, ADMIN)[0] == 400, "bad team of a key", bad)
+    keys = [call("POST", "/api/v1/keys", {"name": name, "team": team}, ADMIN)[1] for name in ("T1", "T2")]
+    first, second = (made["api_key"] for made in keys)
+    check(call("GET", path, key=ADMIN)[1]["teams"][0]["keys"] == 2, "members are counted")
+    check(call("GET", "/api/v1/me", key=first)[1]["team"] == "Support", "a member sees its team")
+    own = call("GET", "/api/v1/usage", key=first)[1]
+    check(own["team"]["name"] == "Support" and own["team"]["requests_per_minute"] == 3, "and what it shares", own)
+    check(call("GET", "/api/v1/usage?team_id=" + team, key=ADMIN)[0] == 200, "usage of a team")
+    for method, target in (("GET", path), ("POST", path), ("POST", path + "/" + team), ("DELETE", path + "/" + team)):
+        check(call(method, target, {"tokens_per_day": 0} if method == "POST" else None, first)[0] == 403,
+              "members cannot change their team", (method, target))
+    check(call("POST", "/api/v1/keys/" + keys[0]["key"]["id"], {"team": None}, first)[0] == 403, "or leave it")
+
+    ask = {"model": "other", "messages": [{"role": "user", "content": "hi"}]}
+    status, reply, _ = call("POST", "/v1/chat/completions", ask, first)
+    check(status == 403 and reply["error"]["type"] == "permission_error", "the models of the team count", reply)
+    check(call("POST", "/v1/chat/completions", {**ask, "model": "shared"}, second)[0] == 422, "an allowed model")
+    check(call("POST", "/v1/chat/completions", ask, first)[0] == 403, "the third request")
+    status, reply, headers = call("POST", "/v1/chat/completions", ask, second)
+    check(status == 429 and "team" in reply["error"]["message"] and int(headers["Retry-After"]) > 0, "shared limit", reply)
+    third = call("POST", "/api/v1/keys", {"name": "T3", "team": team}, ADMIN)[1]
+    check(call("POST", "/v1/chat/completions", ask, third["api_key"])[0] == 429, "a new key does not help")
+
+    status, reply, _ = call("POST", path + "/" + team, {"enabled": False, "requests_per_minute": 0}, ADMIN)
+    check(status == 200 and reply["team"]["allowed_models"] == ["shared"], "a change keeps the rest", reply)
+    for endpoint in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/api/v1/generate",
+                     "/api/v1/generate/batch", "/api/v1/vision/generate", "/api/v1/diffusion/generate"):
+        status, reply, _ = call("POST", endpoint, {}, first)
+        check(status == 403 and "paused" in json.dumps(reply), "a paused team", (endpoint, reply))
+    check(call("GET", "/v1/models", key=first)[1]["data"] == [], "a paused team sees no models")
+    check(call("DELETE", path + "/" + team, key=ADMIN)[0] == 409, "a team with keys is not deleted")
+    check(call("POST", path + "/team_x", {}, ADMIN)[0] == 404 and call("DELETE", path + "/team_x", key=ADMIN)[0] == 404,
+          "unknown team")
+    text = call("GET", "/api/v1/metrics", key=ADMIN)[1]
+    check('snapllm_team_month_tokens{team="Support"} 0' in text and "snapllm_team_month_budget_dollars{" not in text, "metrics")
+    operator = call("POST", "/api/v1/keys", {"name": "Team operator", "role": "operator", "team": team}, ADMIN)[1]
+    call("POST", path + "/" + team, {"enabled": True}, ADMIN)
+    route = {"name": "shared", "models": ["expensive"]}
+    status, reply, _ = call("POST", "/api/v1/routes", route, operator["api_key"])
+    check(status == 403 and "expensive" in reply["error"]["message"], "no way around the models of a team", reply)
+    check(call("POST", "/api/v1/routes", {"name": "fine", "models": ["shared"]}, operator["api_key"])[0] == 200, "an allowed route")
+    for target in ("/api/v1/routes/fine", "/api/v1/keys/" + operator["key"]["id"]):
+        call("DELETE", target, key=ADMIN)
+    call("POST", "/api/v1/keys/" + keys[0]["key"]["id"], {"team": None}, ADMIN)
+    check(call("GET", "/api/v1/me", key=first)[1]["team"] is None, "a key leaves its team")
+    for made in (*keys, third):
+        call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+    check(call("DELETE", path + "/" + team, key=ADMIN)[0] == 200, "an empty team is deleted")
+    log = [(e["action"], e["target"], e["status"]) for e in call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]["entries"]]
+    for entry in (("team.create", "Support, requests_per_minute 3, 1 allowed models", 201),
+                  ("team.update", team + " Support, paused, requests_per_minute 0", 200),
+                  ("key.create", "T1, team Support", 201), ("key.update", keys[0]["key"]["id"] + " T1, no team", 200),
+                  ("team.delete", team + " Support (deleted)", 200)):
+        check(any(e == (entry[0], entry[1], entry[2]) for e in log), "audit log of teams", (entry, log[:16]))
+
+
 def check_hardening(server):
     call = server.call
     for path, key in (("/health", None), ("/api/v1/config", ADMIN), ("/nothing", ADMIN), ("/api/v1/config", None)):
@@ -720,6 +790,21 @@ def check_documents(server, folder):
         check(call("POST", mine + "/documents", bad, ann)[0] == 400, "bad document", bad)
     check(call("POST", mine + "/documents", {"name": "x", "text": "a" * (8 * 1024 * 1024 + 1)}, ann)[0] == 413, "too large")
 
+    # Pausing a team also stops a long document
+    team = call("POST", "/api/v1/teams", {"name": "Readers"}, ADMIN)[1]["team"]["id"]
+    reader = call("POST", "/api/v1/keys", {"name": "Docs reader", "team": team}, ADMIN)[1]
+    theirs = base + "/" + call("POST", base, {"name": "Long", "embedding_model": "tiny-embed"}, reader["api_key"])[1]["collection"]["id"]
+    with ThreadPoolExecutor(1) as pool:
+        adding = pool.submit(call, "POST", theirs + "/documents", {"name": "long.txt", "text": pages * 300}, reader["api_key"])
+        deadline = time.time() + 30
+        while call("GET", "/api/v1/teams", key=ADMIN)[1]["teams"][0]["today"]["total_tokens"] == 0 and time.time() < deadline:
+            time.sleep(0.02)
+        call("POST", "/api/v1/teams/" + team, {"enabled": False}, ADMIN)
+        status, reply, _ = adding.result()
+    check(status == 403 and "paused" in json.dumps(reply), "a paused team stops a long document", (status, reply))
+    for target in (theirs, "/api/v1/keys/" + reader["key"]["id"], "/api/v1/teams/" + team):
+        call("DELETE", target, key=ADMIN)
+
     def search(question, key=ann, where=mine, **more):
         return call("POST", where + "/search", {"question": question, **more}, key)[:2]
     status, reply = search("what is thing number 2331?")
@@ -1016,6 +1101,9 @@ def check_roles(server):
         ("POST", "/api/v1/servers/none/check", None, "operator admin"),
         ("GET", "/api/v1/keys", None, "admin"),
         ("POST", "/api/v1/keys", {"name": ""}, "admin"),
+        ("GET", "/api/v1/teams", None, "admin"),
+        ("POST", "/api/v1/teams", {"name": ""}, "admin"),
+        ("DELETE", "/api/v1/teams/none", None, "admin"),
         ("GET", "/api/v1/config", None, "operator admin"),
         ("GET", "/api/v1/contexts/stats", None, "viewer operator admin"),
         ("POST", "/api/v1/config", {"cloud_providers": 5}, "admin"),
@@ -1305,6 +1393,30 @@ def check_cloud(server):
         results = sorted(done.result()[0] for done in waiting)
     check(results == [200, 429, 429, 429], "chats at the same time share a budget", results)
     check(spent() <= now + 0.04, "the budget holds", spent())
+
+    # Keys of a team share a budget, and both need permission
+    save(monthly_budget=0)
+    release.clear()
+    team = call("POST", "/api/v1/teams", {"name": "Cloud team", "cost_per_month": 0.04}, ADMIN)[1]["team"]["id"]
+    members = [call("POST", "/api/v1/keys", {"name": f"Member {i}", "team": team, "allow_cloud": True}, ADMIN)[1] for i in range(4)]
+    check(chat(key=members[0]["api_key"])[0] == 403, "the team needs permission for the cloud")
+    call("POST", "/api/v1/teams/" + team, {"allow_cloud": True}, ADMIN)
+    with ThreadPoolExecutor(4) as pool:
+        waiting = [pool.submit(chat, "cloud/slow", made["api_key"], max_tokens=2000) for made in members]
+        deadline = time.time() + 20
+        while sum(done.done() for done in waiting) < 3 and time.time() < deadline:
+            time.sleep(0.05)
+        release.set()
+        results = [done.result() for done in waiting]
+    check(sorted(status for status, _ in results) == [200, 429, 429, 429] and
+          any("budget of the team" in json.dumps(reply) for _, reply in results), "keys share the budget of a team", results)
+    entry = call("GET", "/api/v1/teams", key=ADMIN)[1]["teams"][0]
+    check(abs(entry["this_month"]["cost"] - cost) < 1e-9, "cost of a team", entry)
+    for made in members:
+        call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
+    entry = call("GET", "/api/v1/teams", key=ADMIN)[1]["teams"][0]
+    check(entry["keys"] == 0 and abs(entry["this_month"]["cost"] - cost) < 1e-9, "deleted keys do not refill it", entry)
+    check(call("DELETE", "/api/v1/teams/" + team, key=ADMIN)[0] == 200, "delete the team")
 
     call("POST", "/api/v1/config", {"cloud_providers": False}, ADMIN)
     count = len(seen)
@@ -2040,6 +2152,33 @@ def check_sign_on(server):
         statuses = [browser("POST", "/v1/chat/completions", session, home, chat)[0] for _ in range(3)]
         check(statuses[0] not in (401, 403, 429) and statuses[2] == 429, "limits of people", statuses)
 
+        # Teams from groups
+        teams = {name: server.call("POST", "/api/v1/teams", {"name": name, "requests_per_minute": 1}, ADMIN)[1]["team"]["id"]
+                 for name in ("Everybody", "Lab")}
+        check(server.call("POST", "/api/v1/sign-on", {"team": "team_x"}, ADMIN)[0] == 400, "unknown team")
+        check(server.call("POST", "/api/v1/sign-on", {"rules": [{"match": "lab", "role": "user", "team": "team_x"}]}, ADMIN)[0]
+              == 400, "unknown team in a rule")
+        with_teams = {"team": teams["Everybody"], "requests_per_minute": 0, "rules": [
+            *settings["rules"], {"match": "lab", "role": "user", "team": teams["Lab"]}]}
+        check(server.call("POST", "/api/v1/sign-on", with_teams, ADMIN)[0] == 200, "save teams")
+        plain, lab = sign_in()[1], sign_in(sub="7", email="lee@example.com", groups=["lab"])[1]
+        mates = sign_in(sub="8", email="max@example.com", groups=["lab"])[1]
+        log = browser("GET", "/api/v1/audit?limit=100", None, key=ADMIN)[2]["entries"]
+        check(any(e["action"] == "sign_on.save" and "team Everybody" in e["target"] and "lab, role user, team Lab" in e["target"]
+                  for e in log), "teams of people in the audit log", log[:8])
+        got = [browser("GET", "/api/v1/me", who)[2]["team"] for who in (plain, lab, mates)]
+        check(got == ["Everybody", "Lab", "Lab"], "teams of people", got)
+        statuses = [browser("POST", "/v1/chat/completions", who, home, chat)[0] for who in (lab, mates, plain)]
+        check(statuses[0] not in (401, 403, 429) and statuses[1] == 429 and statuses[2] not in (401, 403, 429),
+              "people share the limits of their team", statuses)
+        check(all(server.call("DELETE", "/api/v1/teams/" + team, key=ADMIN)[0] == 409 for team in teams.values()),
+              "a team that people get is not deleted")
+        server.call("POST", "/api/v1/sign-on", {**settings, "team": None}, ADMIN)
+        check(browser("GET", "/api/v1/me", lab)[0] == 401, "a changed team ends sessions")
+        check(all(server.call("DELETE", "/api/v1/teams/" + team, key=ADMIN)[0] == 200 for team in teams.values()), "delete")
+        everybody = server.call("GET", "/api/v1/people", key=ADMIN)[1]["people"]
+        check({p["email"]: p["team"] for p in everybody}["lee@example.com"] == "Lab (deleted)", "team of a person", everybody)
+
         # What the provider says is checked
         for claims in ({"nonce": "other"}, {"aud": "other"}, {"iss": "http://127.0.0.1:1"}, {"exp": 5}, {"sub": None}):
             check(sign_in(**claims) == ("/?sign_in=failed", None), "bad token", claims)
@@ -2052,7 +2191,7 @@ def check_sign_on(server):
         check(target == "/" and browser("GET", "/api/v1/keys", admin)[0] == 200, "admin through a group")
         provider.userinfo = None
 
-        people = browser("GET", "/api/v1/people", admin)[2]["people"]
+        people = [p for p in browser("GET", "/api/v1/people", admin)[2]["people"] if p["id"] not in {p["id"] for p in everybody[1:]}]
         check([(p["email"], p["role"]) for p in people] == [("ana@example.com", "user"), ("boss@example.com", "admin")],
               "people", people)
         ana = people[0]["id"]
@@ -2252,6 +2391,22 @@ def check_upgrades(binary, home):
     check((folder / "routes.json").read_text() == (folder / "usage.json").read_text() == '{"version": 99}',
           "newer files are kept")
 
+    # Settings whose teams are missing, for example because only they were restored, can still be changed
+    folder = home / "missing-team"
+    folder.mkdir()
+    for name in ("sign_on.json", "encryption_key"):
+        shutil.copyfile(saved / "next-teams" / name, folder / name)
+        (folder / name).chmod(0o600)
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
+    try:
+        kept = server.call("GET", "/api/v1/sign-on", key=ADMIN)[1]["settings"]
+        check(kept["team"] and kept["has_client_secret"], "saved sign-on settings", kept)
+        for change, expected in (({"enabled": False}, 200), ({"team": "team_0000000000000000"}, 400), ({"team": None}, 200)):
+            status, reply, _ = server.call("POST", "/api/v1/sign-on", change, ADMIN)
+            check(status == expected, "sign-on with a missing team", (change, status, reply))
+    finally:
+        server.stop()
+
 
 def main():
     binary = os.path.abspath(sys.argv[1])
@@ -2264,6 +2419,7 @@ def main():
         try:
             check_access(server)
             check_routes(server)
+            check_teams(server)
             check_hardening(server)
             check_roles(server)
             check_documented_roles(server)

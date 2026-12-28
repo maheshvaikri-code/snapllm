@@ -165,23 +165,22 @@ std::optional<ModelRoute> ModelRouteStore::match(const std::string& model) const
 ModelChoice choose_models(const ModelChoiceInput& input, const std::optional<ModelRoute>& route) {
     using Problem = ModelChoice::Problem;
     const std::string not_allowed = "This API key may not use the model '" + input.requested + "'";
-    if (contains(input.loaded, input.requested) && (!route || input.may_use(input.requested))) {
-        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed, {}};
+    if (contains(input.loaded, input.requested) && (!route || input.may_use(input.requested, ""))) {
+        if (!input.may_use(input.requested, "")) return {{}, Problem::NotAllowed, not_allowed, {}};
         return {{input.requested}, Problem::None, {}, {}};
     }
     if (!route) {
-        if (!input.may_use(input.requested)) return {{}, Problem::NotAllowed, not_allowed, {}};
+        if (!input.may_use(input.requested, "")) return {{}, Problem::NotAllowed, not_allowed, {}};
         return {{}, Problem::NotLoaded, "Requested model is not loaded: " + input.requested, {}};
     }
 
     // A key that may use the route may use its models through it
-    const bool whole_route = input.may_use(route->name);
     ModelChoice choice;
     choice.mode = route->mode;
     bool any_allowed = false;
     std::string names;
     for (const auto& model : route->models) {
-        if (!whole_route && !input.may_use(model)) continue;
+        if (!input.may_use(model, route->name)) continue;
         any_allowed = true;
         names += (names.empty() ? "" : ", ") + model;
         if (contains(input.loaded, model)) choice.models.push_back(model);

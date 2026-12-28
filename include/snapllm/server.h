@@ -23,6 +23,10 @@
  *   POST /api/v1/keys                 - Create a named API key
  *   POST /api/v1/keys/:id             - Change a named API key
  *   DELETE /api/v1/keys/:id           - Delete a named API key
+ *   GET  /api/v1/teams                - List teams, whose keys and people share limits
+ *   POST /api/v1/teams                - Create a team
+ *   POST /api/v1/teams/:id            - Change a team
+ *   DELETE /api/v1/teams/:id          - Delete a team without members
  *   GET  /api/v1/routes               - List routes: names that stand for models
  *   POST /api/v1/routes               - Create or change a route
  *   DELETE /api/v1/routes/:name       - Delete a route
@@ -212,6 +216,9 @@ private:
     std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
     std::unique_ptr<ApiKeyStore> api_keys_;
+    /// Held from reading to writing keys, teams and sign-on settings, so that two admins
+    /// cannot undo each other's changes, and a team is not deleted while it is given to someone.
+    std::mutex access_changes_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
     std::unique_ptr<encryption::SecretBox> secrets_;  // Used by the next ones
@@ -282,6 +289,10 @@ private:
     std::vector<std::string> text_models(bool with_cloud = true) const;
     /// Whether a request may use providers on the internet, if they are switched on.
     static bool may_use_cloud(const Caller& caller, const httplib::Request& req);
+    /// Whose limits and budgets a chat counts against.
+    static void bill_to(ChatOptions& options, const Caller& caller, const httplib::Request& req);
+    /// Adds the team that the limits name.
+    Caller with_team(Caller caller) const;
     /// The text models that a request may use. Sends an error and returns an empty
     /// choice if there is none. Models on other servers are only used if the
     /// request names them or a route with them.
@@ -364,6 +375,11 @@ private:
     void handle_sign_out(const httplib::Request& req, httplib::Response& res);
     void handle_sign_on_get(const httplib::Request& req, httplib::Response& res);
     void handle_sign_on_save(const httplib::Request& req, httplib::Response& res);
+    std::map<std::string, size_t> keys_per_team() const;
+    void handle_teams_list(const httplib::Request& req, httplib::Response& res);
+    void handle_team_create(const httplib::Request& req, httplib::Response& res);
+    void handle_team_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_team_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_people_list(const httplib::Request& req, httplib::Response& res);
     void handle_person_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
 
@@ -388,7 +404,7 @@ private:
                                                         httplib::Response& res, bool to_change);
     void send_documents_error(httplib::Response& res, const std::string& error, bool conflict);
     /// The vectors one after the other. Records the tokens. Returns false with the error in `stats`.
-    bool embed_for_collection(const httplib::Request& req, const Caller& caller, const DocumentCollection& collection,
+    bool embed_for_collection(const httplib::Request& req, Caller caller, const DocumentCollection& collection,
                               const ModelChoice& choice, const std::vector<std::string>& texts,
                               std::vector<float>& vectors, size_t& dimensions, std::string& model_hash,
                               ChatStats& stats);

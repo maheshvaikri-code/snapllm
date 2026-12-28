@@ -23,9 +23,11 @@ struct Setup {
 
 ModelChoice choose(const Setup& setup, const std::string& requested, std::optional<ModelRoute> route) {
     return choose_models({requested, setup.loaded,
-        [&](const std::string& name) {
-            return setup.allowed.empty() ||
-                   std::find(setup.allowed.begin(), setup.allowed.end(), name) != setup.allowed.end();
+        [&](const std::string& name, const std::string& through) {
+            const auto listed = [&](const std::string& entry) {
+                return std::find(setup.allowed.begin(), setup.allowed.end(), entry) != setup.allowed.end();
+            };
+            return setup.allowed.empty() || listed(name) || (!through.empty() && listed(through));
         }}, route);
 }
 using Models = std::vector<std::string>;

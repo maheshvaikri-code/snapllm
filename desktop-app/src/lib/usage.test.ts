@@ -5,6 +5,7 @@ import { compactNumber, dailyUsage, groupUsage, sumUsage, tokensOf } from './usa
 const row = (date: string, key: string, model: string, input: number, output: number): UsageRow => ({
   date, key_id: key, key_name: key.toUpperCase(), model, requests: 1,
   input_tokens: input, cached_tokens: 0, output_tokens: output, total_tokens: input + output, latency_ms: 1, cost: 0,
+  team_id: key === 'a' ? 'team_1' : null, team_name: key === 'a' ? 'Support' : null,
 });
 const rows = [
   row('2026-02-27', 'a', 'small', 10, 5),
@@ -18,8 +19,9 @@ describe('usage totals', () => {
     expect(tokensOf(sumUsage([]))).toBe(0);
   });
 
-  it('groups by key or model, most tokens first', () => {
+  it('groups by key, team or model, most tokens first', () => {
     expect(groupUsage(rows, 'key').map((g) => [g.name, tokensOf(g)])).toEqual([['B', 150], ['A', 17]]);
+    expect(groupUsage(rows, 'team').map((g) => [g.id, g.name])).toEqual([['', 'No team'], ['team_1', 'Support']]);
     expect(groupUsage(rows, 'model').map((g) => g.id)).toEqual(['small', 'large']);
   });
 

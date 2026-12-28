@@ -60,6 +60,16 @@ bool read_amount(const json& body, const char* field, double maximum, double& va
 
 }  // namespace
 
+bool read_team(const json& body, std::string& team, std::string& error) {
+    if (!body.contains("team")) return true;
+    if (!body["team"].is_string() && !body["team"].is_null()) {
+        error = "'team' must be the id of a team, or null";
+        return false;
+    }
+    team = body["team"].is_null() ? "" : body["team"].get<std::string>();
+    return true;
+}
+
 bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKeyLimits& limits,
                        std::string& error) {
     if (!body.is_object()) {
@@ -116,7 +126,8 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
         }
         limits.allow_cloud = body["allow_cloud"].get<bool>();
     }
-    return read_limit(body, "requests_per_minute", kMaximumRequestsPerMinute,
+    return read_team(body, limits.team, error) &&
+           read_limit(body, "requests_per_minute", kMaximumRequestsPerMinute,
                       limits.requests_per_minute, error) &&
            read_limit(body, "tokens_per_day", kMaximumTokens, limits.tokens_per_day, error) &&
            read_limit(body, "tokens_per_month", kMaximumTokens, limits.tokens_per_month, error) &&
@@ -125,6 +136,7 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
 
 json limits_json(const ApiKeyLimits& limits) {
     return {{"role", role_name(limits.role)},
+            {"team", limits.team.empty() ? json(nullptr) : json(limits.team)},
             {"allowed_models", limits.allowed_models},
             {"requests_per_minute", limits.requests_per_minute},
             {"tokens_per_day", limits.tokens_per_day},
@@ -157,6 +169,34 @@ json key_json(const ApiKey& key, const UsageStore& usage) {
                    {"this_month", amount_json(usage.this_month(key.id))}};
     result.update(limits_json(key.limits));
     return result;
+}
+
+/// The limits of a team, and what its members used together.
+json team_limits_json(const Team& team, const UsageStore& usage) {
+    json result = limits_json(team.limits);
+    result.erase("role");
+    result.erase("team");
+    result["today"] = amount_json(usage.team_today(team.id));
+    result["this_month"] = amount_json(usage.team_this_month(team.id));
+    return result;
+}
+
+json team_json(const Team& team, const UsageStore& usage, size_t keys) {
+    json result = {{"id", team.id}, {"name", team.name}, {"created_at", team.created_at},
+                   {"enabled", team.enabled}, {"keys", keys}};
+    result.update(team_limits_json(team, usage));
+    return result;
+}
+
+/// Roles belong to keys and people, and teams have no team. Ignoring that could surprise an admin.
+bool read_team_settings(const json& body, Team& team, std::string& error) {
+    for (const char* field : {"role", "team"}) {
+        if (body.is_object() && body.contains(field)) {
+            error = "A team has no '" + std::string(field) + "'";
+            return false;
+        }
+    }
+    return read_key_settings(body, team.name, team.enabled, team.limits, error);
 }
 
 json models_json(const std::vector<CloudModel>& models) {
@@ -267,6 +307,7 @@ void SnapLLMServer::handle_key_create(const httplib::Request& req, httplib::Resp
 
 void SnapLLMServer::handle_key_update(const httplib::Request& req, httplib::Response& res,
                                       const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
     auto key = api_keys_->get(id);
     if (!key) {
         send_error(res, "API key not found", "not_found", 404);
@@ -298,12 +339,63 @@ void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response
     send_json(res, dump({{"status", "success"}, {"id", id}}));
 }
 
+std::map<std::string, size_t> SnapLLMServer::keys_per_team() const {
+    std::map<std::string, size_t> count;
+    for (const auto& key : api_keys_->list()) ++count[key.limits.team];
+    return count;
+}
+
+void SnapLLMServer::handle_teams_list(const httplib::Request&, httplib::Response& res) {
+    json teams = json::array();
+    auto keys = keys_per_team();
+    for (const auto& team : api_keys_->teams()) teams.push_back(team_json(team, *usage_, keys[team.id]));
+    send_json(res, dump({{"status", "success"}, {"teams", teams}, {"server_date", usage_->date()}}));
+}
+
+void SnapLLMServer::handle_team_create(const httplib::Request& req, httplib::Response& res) {
+    const json body = json::parse(req.body, nullptr, false);
+    Team team;
+    std::string error;
+    if (!read_team_settings(body, team, error)) return send_error(res, error);
+    const auto created = api_keys_->create_team(team.name, team.enabled, team.limits, error);
+    if (!created) return send_error(res, error);
+    send_json(res, dump({{"status", "success"}, {"team", team_json(*created, *usage_, 0)}}), 201);
+}
+
+void SnapLLMServer::handle_team_update(const httplib::Request& req, httplib::Response& res, const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    auto team = api_keys_->team(id);
+    if (!team) return send_error(res, "Team not found", "not_found", 404);
+    const json body = json::parse(req.body, nullptr, false);
+    std::string error;
+    if (!read_team_settings(body, *team, error) ||
+        !api_keys_->update_team(id, team->name, team->enabled, team->limits, error)) {
+        return send_error(res, error);
+    }
+    send_json(res, dump({{"status", "success"}, {"team", team_json(*team, *usage_, keys_per_team()[id])}}));
+}
+
+void SnapLLMServer::handle_team_delete(const httplib::Request&, httplib::Response& res, const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    if (!api_keys_->team(id)) return send_error(res, "Team not found", "not_found", 404);
+    const auto settings = sign_on_->settings();
+    if (settings.limits.team == id || std::any_of(settings.rules.begin(), settings.rules.end(),
+                                                  [&](const auto& rule) { return rule.team == id; })) {
+        return send_error(res, "People who sign in get this team. Change that under Single Sign-On first",
+                          "conflict", 409);
+    }
+    std::string error;
+    if (!api_keys_->remove_team(id, error)) return send_error(res, error, "conflict", 409);
+    send_json(res, dump({{"status", "success"}, {"id", id}}));
+}
+
 void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     send_json(res, dump({{"status", "success"},
                          {"id", caller.key_id},
                          {"name", caller_name(caller.key_id)},
                          {"signed_in", sign_on_->person(caller.key_id).has_value()},
+                         {"team", caller.limits.team.empty() ? json(nullptr) : json(api_keys_->team_name_of(caller.limits.team))},
                          {"role", role_name(caller.role)}}));
 }
 
@@ -376,6 +468,22 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
             text.sample(entry.server.monthly_budget, {{"server", entry.server.name}});
         }
     }
+    const auto teams = api_keys_->teams();
+    const auto per_team = [&](const char* name, const char* help, auto value, bool always) {
+        text.family(name, "gauge", help);
+        for (const auto& team : teams) {
+            const double amount = count(value(team));
+            if (always || amount > 0.0) text.sample(amount, {{"team", team.name}});
+        }
+    };
+    per_team("snapllm_team_month_tokens", "Tokens that a team used this month",
+             [&](const Team& team) { return usage_->team_this_month(team.id).tokens(); }, true);
+    per_team("snapllm_team_month_token_limit", "Tokens that a team may use per month, if it has a limit",
+             [](const Team& team) { return team.limits.tokens_per_month; }, false);
+    per_team("snapllm_team_month_cost_dollars", "Calculated cost of the cloud models that a team used this month",
+             [&](const Team& team) { return usage_->team_this_month(team.id).cost; }, true);
+    per_team("snapllm_team_month_budget_dollars", "Monthly budget of a team for cloud models, if it has one",
+             [](const Team& team) { return team.limits.cost_per_month; }, false);
     recorder_.write(text);
     res.set_content(text.take(), "text/plain; version=0.0.4; charset=utf-8");
 }
@@ -441,11 +549,12 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
     const auto name_of = [this](const std::string& id) {
         return id == Caller::kAdminId ? std::string("Admin") : caller_name(id);
     };
-    const auto rows = usage_->rows(from, to, key_id);
+    const auto team_name = [this](const std::string& id) { return api_keys_->team_name_of(id); };
+    const auto rows = usage_->rows(from, to, key_id, req.get_param_value("team_id"));
     if (format == "csv") {
         res.set_header("Content-Disposition",
                        "attachment; filename=\"snapllm-usage-" + from + "-to-" + to + ".csv\"");
-        res.set_content(usage_csv(rows, name_of), "text/csv; charset=utf-8");
+        res.set_content(usage_csv(rows, name_of, team_name), "text/csv; charset=utf-8");
         return;
     }
 
@@ -458,6 +567,8 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
         entry["key_id"] = row.key_id;
         entry["key_name"] = name_of(row.key_id);
         entry["model"] = row.model;
+        entry["team_id"] = row.team.empty() ? json(nullptr) : json(row.team);
+        entry["team_name"] = row.team.empty() ? json(nullptr) : json(team_name(row.team));
         rows_json.push_back(std::move(entry));
     }
     json response = {{"status", "success"},
@@ -470,6 +581,12 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
         response["limits"] = limits_json(caller.limits);
         response["today"] = amount_json(usage_->today(caller.key_id));
         response["this_month"] = amount_json(usage_->this_month(caller.key_id));
+        // Members see the shared budget, so that they know why a request is refused
+        if (caller.team) {
+            response["team"] = team_limits_json(*caller.team, *usage_);
+            response["team"]["name"] = caller.team->name;
+            response["team"]["enabled"] = caller.team->enabled;
+        }
     }
     send_json(res, dump(response));
 }
@@ -520,6 +637,13 @@ void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Resp
     const ModelRoute route{body["name"].get<std::string>(),
                            body["models"].get<std::vector<std::string>>(),
                            *mode};
+    // Lists of allowed models can name routes. Otherwise an operator could put any model behind such a name
+    const Caller caller = identify(req);
+    for (const auto& model : route.models) {
+        if (caller.may_use(model)) continue;
+        send_error(res, "You may not use the model '" + model + "', so you cannot put it into a route", "permission_error", 403);
+        return;
+    }
     std::string error;
     if (!routes_->save(route, body.value("previous_name", ""), error)) {
         send_error(res, error);

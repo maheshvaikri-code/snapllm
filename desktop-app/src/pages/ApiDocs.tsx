@@ -314,7 +314,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/keys',
-      description: 'Create a named API key (admin key needed). The key is shown only in this reply. The role is user, viewer, operator or admin. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars.',
+      description: 'Create a named API key (admin key needed). The key is shown only in this reply. The role is user, viewer, operator or admin. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars. team is the id of a team whose limits count as well.',
       requestBody: JSON.stringify({
         name: 'Website chatbot',
         allowed_models: ['my-model'],
@@ -331,6 +331,17 @@ data: [DONE]`,
   -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"name": "Website chatbot", "tokens_per_day": 100000}'`,
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/teams',
+      description: 'Create a team (admin key needed). API keys and people in it share its limits; those of each key count as well. GET lists the teams with their use; POST /api/v1/teams/{id} changes one, and enabled: false pauses it; DELETE /api/v1/teams/{id} removes one without members.',
+      requestBody: JSON.stringify({ name: 'Support', tokens_per_month: 1000000, allow_cloud: true, cost_per_month: 50 }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', team: { id: 'team_1a2b3c4d5e6f7a8b', name: 'Support', enabled: true, keys: 0 } }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/teams \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "Support", "tokens_per_month": 1000000}'`,
     },
     {
       method: 'POST',

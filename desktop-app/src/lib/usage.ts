@@ -29,14 +29,19 @@ export const sumUsage = (rows: UsageRow[]): UsageTotals => {
   return total;
 };
 
-/** Totals per key or model, most tokens first. */
-export const groupUsage = (rows: UsageRow[], by: 'key' | 'model'): UsageGroup[] => {
+/** Totals per key, model or team, most tokens first. */
+export const groupUsage = (rows: UsageRow[], by: 'key' | 'model' | 'team'): UsageGroup[] => {
+  const of = {
+    key: (row: UsageRow) => [row.key_id, row.key_name],
+    model: (row: UsageRow) => [row.model, row.model],
+    team: (row: UsageRow) => [row.team_id ?? '', row.team_name ?? 'No team'],
+  }[by];
   const groups = new Map<string, UsageGroup>();
   for (const row of rows) {
-    const id = by === 'key' ? row.key_id : row.model;
+    const [id, name] = of(row);
     let group = groups.get(id);
     if (!group) {
-      group = { id, name: by === 'key' ? row.key_name : row.model, ...emptyTotals() };
+      group = { id, name, ...emptyTotals() };
       groups.set(id, group);
     }
     add(group, row);

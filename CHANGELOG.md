@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add teams. API keys and people who sign in can share limits, a list of models and a budget for
+  cloud providers. Both the key and its team have to allow a request. A team can be paused, and
+  Usage, the CSV file and Prometheus show what each team used. A group of the login provider
+  can have its own team.
 - Add document search. The new page Documents takes PDF, Word, web and text files, and a chat
   can answer from them and shows the passages it got, with page numbers. Passages are found by
   meaning and by words. Collections are private or shared, stay on the computer, and can be

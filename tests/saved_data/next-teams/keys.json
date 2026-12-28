@@ -1,0 +1,115 @@
+{
+  "keys": [
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "hash": "68806c77e50238f2189a730748312d732fbb1051b5c3815e6ed68a5122593c42",
+      "hint": "83c4",
+      "id": "key_12d243f5db41e958",
+      "name": "Chatbot",
+      "requests_per_minute": 0,
+      "role": "user",
+      "team": "team_7cbe527f03cc33d6",
+      "tokens_per_day": 1000,
+      "tokens_per_month": 0
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "hash": "536424736286fc2650462739d6994b8093fda783049bc049194bc8703b623b17",
+      "hint": "0bbe",
+      "id": "key_d970f6c66e8c2c15",
+      "name": "Ana",
+      "requests_per_minute": 0,
+      "role": "user",
+      "team": "team_7cbe527f03cc33d6",
+      "tokens_per_day": 0,
+      "tokens_per_month": 0
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "hash": "9f807be401528361d6e72b9af98348e82ef454395a14161253c4d863a403e7ec",
+      "hint": "5fcd",
+      "id": "key_ecfe2b3a75699bb9",
+      "name": "Notebook",
+      "requests_per_minute": 0,
+      "role": "user",
+      "team": "team_58c20acf723e17b4",
+      "tokens_per_day": 0,
+      "tokens_per_month": 0
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "hash": "707e40dcb089e51b1f8888cc41216f1c08151f10e31e421fb92d65f8270de317",
+      "hint": "981b",
+      "id": "key_7b06a0bcfd387e9f",
+      "name": "Dashboard",
+      "requests_per_minute": 0,
+      "role": "viewer",
+      "tokens_per_day": 0,
+      "tokens_per_month": 0
+    }
+  ],
+  "teams": [
+    {
+      "allow_cloud": true,
+      "allowed_models": [
+        "stories"
+      ],
+      "cost_per_month": 50.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "id": "team_7cbe527f03cc33d6",
+      "name": "Support",
+      "requests_per_minute": 0,
+      "tokens_per_day": 200,
+      "tokens_per_month": 100000
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": true,
+      "id": "team_58c20acf723e17b4",
+      "name": "Research",
+      "requests_per_minute": 30,
+      "tokens_per_day": 0,
+      "tokens_per_month": 0
+    },
+    {
+      "allow_cloud": false,
+      "allowed_models": [],
+      "cost_per_month": 0.0,
+      "created_at": 1798476365,
+      "deleted": false,
+      "enabled": false,
+      "id": "team_7a511810982b48b6",
+      "name": "Interns",
+      "requests_per_minute": 0,
+      "tokens_per_day": 0,
+      "tokens_per_month": 5000
+    }
+  ],
+  "version": 3
+}

@@ -1381,6 +1381,13 @@ export const signOut = async (): Promise<void> => {
   window.location.assign('/');
 };
 
+export interface SignOnRule {
+  /** Group or email address */
+  match: string;
+  role: Role;
+  team: string | null;
+}
+
 export interface SignOnSettings extends KeyLimits {
   enabled: boolean;
   name: string;
@@ -1391,8 +1398,10 @@ export interface SignOnSettings extends KeyLimits {
   scopes: string;
   groups_claim: string;
   allowed: string[];
-  rules: Array<{ match: string; role: Role }>;
+  rules: SignOnRule[];
   role: Role;
+  /** Id of the team of everybody without one from `rules` */
+  team: string | null;
   session_hours: number;
 }
 
@@ -1410,6 +1419,8 @@ export interface Person {
   role: Role;
   last_sign_in: number;
   blocked: boolean;
+  /** Name of the team at the last sign-in */
+  team: string | null;
   tokens_this_month: number;
   cost_this_month: number;
 }
@@ -1458,6 +1469,23 @@ export interface KeyLimits {
 export interface ApiKeySettings extends KeyLimits {
   name: string;
   role: Role;
+  /** Id of a team, whose limits count as well */
+  team: string | null;
+}
+
+export interface TeamSettings extends KeyLimits {
+  name: string;
+}
+
+/** API keys and people who share limits */
+export interface Team extends TeamSettings {
+  id: string;
+  created_at: number;
+  /** When false, the members cannot use models */
+  enabled: boolean;
+  keys: number;
+  today: UsageAmount;
+  this_month: UsageAmount;
 }
 
 export interface NamedApiKey extends ApiKeySettings {
@@ -1482,6 +1510,9 @@ export interface UsageRow extends UsageAmount {
   key_id: string;
   key_name: string;
   model: string;
+  /** Of the key when it was used */
+  team_id: string | null;
+  team_name: string | null;
 }
 
 export interface UsageResponse {
@@ -1508,12 +1539,23 @@ export const deleteApiKey = async (id: string): Promise<void> => {
   await api.delete(`/keys/${encodeURIComponent(id)}`);
 };
 
+export const listTeams = async (): Promise<Team[]> => (await api.get('/teams')).data.teams;
+
+export const createTeam = async (settings: TeamSettings): Promise<Team> => (await api.post('/teams', settings)).data.team;
+
+export const updateTeam = async (id: string, changes: Partial<TeamSettings & { enabled: boolean }>): Promise<Team> =>
+  (await api.post(`/teams/${encodeURIComponent(id)}`, changes)).data.team;
+
+export const deleteTeam = async (id: string): Promise<void> => {
+  await api.delete(`/teams/${encodeURIComponent(id)}`);
+};
+
 export const getUsage = async (days: number): Promise<UsageResponse> =>
   (await api.get('/usage', { params: { days } })).data;
 
-export const getUsageCsv = async (days: number, keyId?: string): Promise<Blob> =>
+export const getUsageCsv = async (days: number, keyId?: string, teamId?: string): Promise<Blob> =>
   (await api.get('/usage', {
-    params: { days, format: 'csv', ...(keyId ? { key_id: keyId } : {}) },
+    params: { days, format: 'csv', ...(keyId ? { key_id: keyId } : {}), ...(teamId ? { team_id: teamId } : {}) },
     responseType: 'blob',
   })).data;
 
