@@ -136,12 +136,17 @@ void check_words() {
     assert(masked("Project Falcons", settings) == "Project Falcons" && masked("subproject falcon", settings) == "subproject falcon");
     assert(masked("m\xC3\xBCller ag", settings) == "[private term 1 removed]");
     assert(masked("\xE4\xBF\x9D\xE7\xA7\x98\xE5\x90\x97", settings) == "\xE4\xBF\x9D[private term 1 removed]\xE5\x90\x97");
-    assert(masked(R"({"n":"m\u00fcller ag","p":"Project\nFalcon"})", settings) == R"({"n":"[private term 1 removed]","p":"[private term 2 removed]"})");
+    // Not inside assert, where the compiler of Microsoft cannot read them
+    std::string text = R"({"n":"m\u00fcller ag","p":"Project\nFalcon"})";
+    std::string expected = R"({"n":"[private term 1 removed]","p":"[private term 2 removed]"})";
+    assert(masked(text, settings) == expected);
     const Settings others = all(Action::Mask, {R"(C:\secret)", "fran", "Pr", "\xC5\xA0koda", "\xD0\x81\xD0\xBB\xD0\xBA\xD0\xB8\xD0\xBD", "\xCE\x86\xCE\x9B\xCE\xA6\xCE\x91", "\xC3\x9C" "ber"});
-    assert(masked(R"({"path":"C:\\secret"})", others) == R"({"path":"[private term 1 removed]"})");
-    for (const char* text : {"fran\xC3\xA7" "ais", "Pr\xC3\xBC" "fung", "\xC3\xBC\xC3\xBC" "ber"}) assert(masked(text, others) == text);
-    for (const char* text : {"\xC5\xA1koda", "\xD1\x91\xD0\xBB\xD0\xBA\xD0\xB8\xD0\xBD", "\xCE\xAC\xCE\xBB\xCF\x86\xCE\xB1", "\xC3\xBC" "ber", "FRAN"}) {
-        assert(masked(text, others) == "[private term 1 removed]");
+    text = R"({"path":"C:\\secret"})";
+    expected = R"({"path":"[private term 1 removed]"})";
+    assert(masked(text, others) == expected);
+    for (const char* same_text : {"fran\xC3\xA7" "ais", "Pr\xC3\xBC" "fung", "\xC3\xBC\xC3\xBC" "ber"}) assert(masked(same_text, others) == same_text);
+    for (const char* word : {"\xC5\xA1koda", "\xD1\x91\xD0\xBB\xD0\xBA\xD0\xB8\xD0\xBD", "\xCE\xAC\xCE\xBB\xCF\x86\xCE\xB1", "\xC3\xBC" "ber", "FRAN"}) {
+        assert(masked(word, others) == "[private term 1 removed]");
     }
     assert(masked("in C++.", settings) == "in [private term 1 removed].");
     Settings cyrillic = all(Action::Mask, {"\xD0\xA0\xD0\x90\xD0\xA8"});
@@ -181,7 +186,8 @@ void check_places() {
     assert(look(Reach::Cloud, Place::Cloud, {email, both}) == Result("refused"));
     assert(counts.rules[1].blocked == 1 && counts.rules[4].masked == 1);
     assert(look(Reach::Servers, Place::Server, {email}) == Result("masked") && look(Reach::All, Place::Here, {email}) == Result("masked"));
-    assert(look(Reach::All, Place::Here, {harmless}, R"({"schema":")" + email + "\"}") == Result("refused"));  // Cannot be masked
+    const std::string schema = "{\"schema\":\"" + email + "\"}";
+    assert(look(Reach::All, Place::Here, {harmless}, schema) == Result("refused"));  // Cannot be masked
 
     RequestCheck check(std::make_shared<const Checker>(settings), counts, {both});
     assert(check.look(Place::Cloud).refusal ==
