@@ -141,7 +141,7 @@ std::vector<Alert> Watch::look_at_limits(const std::vector<Level>& levels, int w
 }
 
 std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment moment) {
-    const int64_t time = moment.unix;
+    const int64_t time = moment.wall;
     std::set<std::string> lasting;  // What is not here again is over, also when a new month begins
     std::vector<Alert> alerts = look_at_limits(now.levels, warn_at_percent, time, lasting);
 
@@ -184,7 +184,7 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
 std::optional<Alert> Watch::wrong_keys(const std::string& address, Moment time) {
     if (wrong_keys_reported_ && time.steady - *wrong_keys_reported_ < kWrongKeysPause) return std::nullopt;
     wrong_keys_reported_ = time.steady;
-    return make("access.many_wrong_keys", "security", time.unix,
+    return make("access.many_wrong_keys", "security", time.wall,
                 "The address " + clean(address) + " sent many wrong API keys. See the audit log for others.",
                 {{"address", address}});
 }

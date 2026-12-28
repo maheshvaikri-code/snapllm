@@ -36,7 +36,7 @@ constexpr size_t kMaxSecurityAlerts = 5;        ///< Kept, since anybody can cau
 
 /// The clock on the wall can be changed, so pauses are measured with the other one.
 struct Moment {
-    int64_t unix = 0;
+    int64_t wall = 0;                           ///< Unix time
     int64_t steady = 0;                         ///< Seconds
 };
 
