@@ -408,6 +408,14 @@ bool ContextManager::remove(const ContextHandle& handle) {
         return false;
     }
 
+    {
+        std::unique_lock<std::mutex> encrypting(encrypting_mutex_);
+        if (encrypting_ == handle.id) {
+            stop_encrypting_ = true;
+            encrypting_changed_.wait(encrypting, [&] { return encrypting_ != handle.id; });
+        }
+    }
+
     // Delete persisted state before publishing the in-memory removal.
     std::error_code ec;
     for (const auto& tier : {"hot", "warm", "cold"}) {
@@ -1388,48 +1396,65 @@ void ContextManager::encrypt_earlier_files(const std::vector<std::string>& conte
     }
 }
 
+ContextManager::Copied ContextManager::encrypt_copy(
+    const std::string& context_id, const fs::path& source, const fs::path& copy) {
+    context_file::Reader input(source, context_id, keys_);
+    KVCacheFileHeader header;
+    size_t tensor_size = 0;
+    if (!input.begin(header) ||
+        kv_cache_detail::validate_file_header(header, input.plain_size(), tensor_size) !=
+            kv_cache_detail::HeaderValidationError::None) {
+        return Copied::No;
+    }
+    if (input.encrypted()) return Copied::AlreadyEncrypted;
+    context_file::Writer output(copy, context_id, keys_);
+    KVCacheFileHeader changed = header;
+    changed.data_checksum = 0;
+    changed.header_checksum = kv_cache_detail::compute_header_checksum(changed);
+    bool written = output.begin(changed);
+    kv_cache_detail::CRC32 checksum;
+    std::vector<char> data(4 * 1024 * 1024);
+    for (uint64_t left = header.data_size; written && left > 0;) {
+        if (stopping_ || stop_encrypting_) return Copied::No;
+        const auto count = static_cast<size_t>((std::min<uint64_t>)(left, data.size()));
+        written = input.read(data.data(), count) && output.write(data.data(), count);
+        checksum.update(data.data(), count);
+        left -= count;
+    }
+    // A damaged file stays as it is, so that the damage is still noticed
+    return written && checksum.value() == header.data_checksum && output.finish() ? Copied::Yes : Copied::No;
+}
+
 bool ContextManager::encrypt_earlier_file(const std::string& context_id) {
     fs::path source;
-    for (const auto& tier : {"hot", "warm", "cold"}) {
-        std::error_code ignored;
-        source = paths_.get_context_cache_path(context_id, tier);
-        if (fs::exists(source, ignored)) break;
-    }
     const fs::path destination = paths_.get_context_cache_path(context_id, "cold");
     const fs::path temporary = temporary_cache_path(destination);
-    bool copied = false;
     {
-        // Without the lock, so that contexts can be used meanwhile. The data of a context never changes.
-        context_file::Reader input(source, context_id, keys_);
-        KVCacheFileHeader header;
-        size_t tensor_size = 0;
-        const bool valid = input.begin(header) &&
-            kv_cache_detail::validate_file_header(header, input.plain_size(), tensor_size) ==
-                kv_cache_detail::HeaderValidationError::None;
-        if (valid && !input.encrypted()) {
-            context_file::Writer output(temporary, context_id, keys_);
-            KVCacheFileHeader changed = header;
-            changed.data_checksum = 0;
-            changed.header_checksum = kv_cache_detail::compute_header_checksum(changed);
-            bool written = output.begin(changed);
-            kv_cache_detail::CRC32 checksum;
-            std::vector<char> data(4 * 1024 * 1024);
-            for (uint64_t left = header.data_size; written && left > 0;) {
-                if (stopping_) return false;
-                const auto count = static_cast<size_t>((std::min<uint64_t>)(left, data.size()));
-                written = input.read(data.data(), count) && output.write(data.data(), count);
-                checksum.update(data.data(), count);
-                left -= count;
-            }
-            // A damaged file stays as it is, so that the damage is still noticed
-            copied = written && checksum.value() == header.data_checksum && output.finish();
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        if (contexts_.count(context_id) == 0) return true;  // Deleted meanwhile
+        for (const auto& tier : {"hot", "warm", "cold"}) {
+            std::error_code ignored;
+            source = paths_.get_context_cache_path(context_id, tier);
+            if (fs::exists(source, ignored)) break;
         }
-        if (!copied) {
-            std::shared_lock<std::shared_mutex> lock(mutex_);
-            if (contexts_.count(context_id) == 0) return true;  // Deleted meanwhile
-            if (!valid || !input.encrypted()) return false;
-        }
+        std::lock_guard<std::mutex> encrypting(encrypting_mutex_);
+        encrypting_ = context_id;
+        stop_encrypting_ = false;
     }
+    // Without the lock, so that contexts can be used meanwhile. The data of a context never changes.
+    const auto done = [this] {
+        std::lock_guard<std::mutex> encrypting(encrypting_mutex_);
+        encrypting_.clear();
+        encrypting_changed_.notify_all();
+    };
+    Copied copied = Copied::No;
+    try {
+        copied = encrypt_copy(context_id, source, temporary);
+    } catch (...) {
+        done();
+        throw;
+    }
+    done();
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
     std::error_code problem;
@@ -1438,7 +1463,8 @@ bool ContextManager::encrypt_earlier_file(const std::string& context_id) {
         fs::remove(temporary, problem);
         return true;
     }
-    if (copied) {
+    if (copied == Copied::No) return false;
+    if (copied == Copied::Yes) {
         if (!replace_file_atomically(temporary, destination, problem)) {
             fs::remove(temporary, problem);
             return false;

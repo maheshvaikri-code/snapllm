@@ -10,6 +10,7 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -311,6 +312,8 @@ void test_contexts_of_earlier_versions_are_encrypted() {
     write_earlier("ctx_one", "cold", false);
     write_earlier("ctx_two", "hot", false);
     write_earlier("ctx_damaged", "cold", true);
+    std::map<std::string, uintmax_t> size_before;
+    for (const char* id : {"ctx_one", "ctx_two"}) size_before[id] = fs::file_size(paths.get_context_metadata_path(id));
     const fs::path left_behind = paths.contexts_cold / "ctx_one.kvc.tmp.1234";
     write_file(left_behind, "unfinished");
 
@@ -337,7 +340,12 @@ void test_contexts_of_earlier_versions_are_encrypted() {
         expect(!fs::exists(left_behind), "unfinished files are deleted");
         expect(holds_state(manager, "ctx_two"), "they can be used at once");
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-        while (!(encrypted("ctx_one") && encrypted("ctx_two")) && std::chrono::steady_clock::now() < end) {
+        // Without opening the files: on Windows, they could not be replaced then
+        const auto waiting = [&](const std::string& id) {
+            std::error_code ignored;
+            return fs::file_size(paths.get_context_metadata_path(id), ignored) == size_before.at(id);
+        };
+        while ((waiting("ctx_one") || waiting("ctx_two")) && std::chrono::steady_clock::now() < end) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         expect(encrypted("ctx_one") && encrypted("ctx_two"), "they are encrypted in the background");
@@ -354,6 +362,21 @@ void test_contexts_of_earlier_versions_are_encrypted() {
         damaged.valid = true;
         expect(!manager.get_kv_cache(damaged), "damage is not hidden by encrypting");
         expect(manager.remove(damaged), "a damaged context can be deleted");
+    }
+    for (int delay = 0; delay < 20; ++delay) {
+        write_earlier("ctx_deleted", "cold", delay % 2 == 1);
+        DocumentKeys keys(root / "document_keys.json", secrets);
+        ContextManager manager(nullptr, paths, keys, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+        ContextHandle handle;
+        handle.id = "ctx_deleted";
+        handle.valid = true;
+        expect(manager.remove(handle) && !fs::exists(paths.get_context_cache_path("ctx_deleted", "cold")) &&
+                   !fs::exists(paths.get_context_metadata_path("ctx_deleted")),
+               "a context can be deleted while it is encrypted");
+    }
+    for (const auto& file : fs::directory_iterator(paths.contexts_cold)) {
+        expect(file.path().filename().string().find("ctx_deleted") == std::string::npos, "nothing of it is left");
     }
     const auto details = read_file(paths.get_context_metadata_path("ctx_one"));
     write_file(paths.get_context_metadata_path("ctx_one"), read_file(paths.get_context_metadata_path("ctx_two")));
