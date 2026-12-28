@@ -63,9 +63,10 @@ flowchart LR
     subgraph snap["SnapLLM"]
         access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
         access --> records["Usage, audit log, metrics"]
+        routes --> guard["Guardrails<br/>mask or refuse secrets"]
         records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
-        routes --> engine["Local engine<br/>text, vision, images"]
-        routes --> connect["Connected servers"]
+        guard --> engine["Local engine<br/>text, vision, images"]
+        guard --> connect["Connected servers"]
     end
 
     alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
@@ -122,6 +123,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **Teams** (new) | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
+| **Guardrails** (new) | Masks API keys, card numbers, email addresses or your own words before a model in the cloud gets a request, or refuses it. [Details](DEVELOPER_GUIDE.md#guardrails) |
 | **Alerts** (new) | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
@@ -183,6 +185,31 @@ sequenceDiagram
 In a route with the mode `share`, the server that already has the conversation in memory
 comes first, unless it is full. Otherwise it is the least busy one. A server that fails
 three times in a row is used last for a while.
+
+### Keeping secrets away from the cloud
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Cloud as Model in the cloud
+    participant Local as Local model
+
+    App->>Snap: "Write to ann@example.com"
+    Snap->>Snap: Look for secrets and personal data
+    alt The rule says mask
+        Snap->>Cloud: "Write to [email address 1 removed]"
+        Cloud-->>App: Answer
+    else The rule says refuse, and the route has a local model
+        Snap->>Local: "Write to ann@example.com"
+        Local-->>App: Answer
+    else The rule says refuse
+        Snap-->>App: Error that names the kind of data, but not the value
+    end
+```
+
+An admin turns on the rules on the page **Guardrails**. They help against mistakes, but cannot find
+everything: see [what they do not find](DEVELOPER_GUIDE.md#guardrails).
 
 ### Several chats with one model
 
@@ -395,6 +422,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Saved contexts** (28 December, middle of 5 runs): a document with 6,600 tokens and Qwen3 0.6B (Q8_0)
   takes 384 MB. Loading it from the disk takes 0.21 s, including decryption, instead of about 2 s for
   reading it again. Version 1.18.1 without encryption needed 0.20 s.
+- **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
+  took 0.7 ms.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -766,6 +795,8 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
 | GET | `/api/v1/people` | People who have signed in |
 | POST | `/api/v1/people/{id}` | Block or unblock a person |
+| GET, POST | `/api/v1/guardrails` | Rules for secrets and personal data ([guardrails](DEVELOPER_GUIDE.md#guardrails)) |
+| POST | `/api/v1/guardrails/test` | Shows what a model in the cloud would get of a text |
 | GET, POST | `/api/v1/alerts` | Recent [alerts](DEVELOPER_GUIDE.md#alerts), webhooks, and when to warn |
 | POST, DELETE | `/api/v1/alerts/webhooks`, `/api/v1/alerts/webhooks/{id}` | Add, change or delete a webhook; `/test` at the end sends a test |
 | GET | `/api/v1/audit` | Who changed what, and wrong API keys |
@@ -1054,7 +1085,7 @@ that its role can use.
 | **Overview** | Dashboard |
 | **Use** | Chat, Images, Vision, Contexts, Batch Processing |
 | **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
-| **Access & Usage** (new) | API Keys, Teams, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
+| **Access & Usage** (new) | API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 

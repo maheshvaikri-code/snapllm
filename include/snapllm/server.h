@@ -68,6 +68,7 @@
 #include "model_routes.h"
 #include "remote_servers.h"
 #include "alerts.h"
+#include "guardrails.h"
 #include "request_router.h"
 #include "sign_on.h"
 #include "context_manager.h"
@@ -233,6 +234,7 @@ private:
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
     WrongKeyCounter wrong_keys_;
+    std::unique_ptr<guardrails::Guardrails> guardrails_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
@@ -318,7 +320,7 @@ private:
     struct Attempt {
         std::function<void(const std::string& model, bool remote, const std::function<void()>& wrote)> run;
         size_t texts = 0;          ///< What a provider will charge for at most
-        size_t bytes = 0;
+        std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
         int max_tokens = 0;
     };
     void run_with_fallback(const ModelChoice& choice, const std::string& preferred, uint64_t turn,
@@ -387,6 +389,23 @@ private:
     void handle_team_create(const httplib::Request& req, httplib::Response& res);
     void handle_team_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_team_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    // Guardrails (server_guardrails.cpp)
+    /// Where a model runs, according to its name.
+    guardrails::Place place_of(const std::string& model, bool remote) const;
+    /// Checks texts for a model that runs here and masks them if needed. Sends an error and
+    /// returns false if it must not get them.
+    bool guard_local(const std::vector<std::string*>& texts, httplib::Response& res);
+    /// Leaves out models that must not get this text, before it is cut into parts. Sends an error and
+    /// returns false if none is left. `matches` is what the parts must not have.
+    bool guard_parts(ModelChoice& choice, const std::string& text, std::vector<guardrails::Match>& matches,
+                     httplib::Response& res);
+    /// Shortens a conversation after a reply. The model gets the same text as for the reply.
+    void compact_after_reply(const std::string& model, const std::vector<ChatMessageData>& messages,
+                             const ChatStats& stats, const ChatOptions& options);
+    void handle_guardrails_get(const httplib::Request& req, httplib::Response& res);
+    void handle_guardrails_save(const httplib::Request& req, httplib::Response& res);
+    void handle_guardrails_test(const httplib::Request& req, httplib::Response& res);
+
     // Alerts (server_alerts.cpp)
     alerts::Situation alert_situation() const;
     void handle_alerts_get(const httplib::Request& req, httplib::Response& res);

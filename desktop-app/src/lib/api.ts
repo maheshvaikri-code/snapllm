@@ -1539,6 +1539,42 @@ export const deleteApiKey = async (id: string): Promise<void> => {
   await api.delete(`/keys/${encodeURIComponent(id)}`);
 };
 
+export type GuardrailRule = 'secrets' | 'cards' | 'ibans' | 'us_ssn' | 'emails' | 'words';
+export type GuardrailAction = 'off' | 'mask' | 'block';
+export type GuardrailReach = 'cloud' | 'servers' | 'all';
+
+/** Only what is set is changed. */
+export interface GuardrailSettings {
+  applies_to?: GuardrailReach;
+  rules?: Partial<Record<GuardrailRule, GuardrailAction>>;
+  words?: string[];
+}
+
+export interface GuardrailState {
+  applies_to: GuardrailReach;
+  rules: Record<GuardrailRule, GuardrailAction>;
+  words: string[];
+  counts: Record<GuardrailRule, { masked: number; blocked: number }>;
+  /** Why the rules could not be read. Nothing is sent to other servers then */
+  problem?: string | null;
+}
+
+export interface GuardrailTest {
+  found: Partial<Record<GuardrailRule, number>>;
+  blocked: boolean;
+  message: string | null;
+  text: string | null;
+}
+
+export const getGuardrails = async (): Promise<GuardrailState> => (await api.get('/guardrails')).data;
+
+export const saveGuardrails = async (settings: GuardrailSettings): Promise<void> => {
+  await api.post('/guardrails', settings);
+};
+
+/** What a model would get of this text. */
+export const testGuardrails = async (text: string): Promise<GuardrailTest> => (await api.post('/guardrails/test', { text })).data;
+
 export type AlertTopic = 'limits' | 'servers' | 'errors' | 'security';
 export type WebhookFormat = 'json' | 'slack' | 'discord' | 'microsoft_teams';
 
@@ -1784,7 +1820,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails';
 
 export interface BackupContent {
   created_at: number;

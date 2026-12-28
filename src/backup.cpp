@@ -3,6 +3,7 @@
 #include "snapllm/access_control.h"
 #include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
+#include "snapllm/guardrails.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
@@ -141,6 +142,13 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "guardrails") {
+        try {
+            return guardrails::write(guardrails::read(content));
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+    }
     if (part == "document_keys") {
         std::string problem;
         std::optional<std::string> stored;
@@ -171,7 +179,7 @@ std::optional<size_t> Backup::count(const std::string& part) const {
     if (found == parts.end() || part == "settings") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
     const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys"
-                     : part == "alerts" ? "webhooks" : part.c_str();
+                     : part == "alerts" ? "webhooks" : part == "guardrails" ? "words" : part.c_str();
     if (!content.is_object() || !content.contains(list) || !content[list].is_array()) return std::nullopt;
     if (part != "keys") return content[list].size();
     return static_cast<size_t>(std::count_if(content[list].begin(), content[list].end(), [](const json& key) {

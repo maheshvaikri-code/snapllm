@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
   '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
-  '/batch', '/metrics', '/keys', '/teams', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
+  '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
 /** A server with one model, one key and one route */
@@ -27,6 +27,11 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
         id: 'k1', name: 'My app', hint: 'cdef', role: 'user', enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
         requests_per_minute: 5, tokens_per_day: 1000, tokens_per_month: 0, today: { ...none, total_tokens: 900 }, this_month: none,
       }],
+    }],
+    [/\/api\/v1\/guardrails$/, {
+      applies_to: 'cloud', words: ['Falcon'], problem: null,
+      rules: { secrets: 'mask', cards: 'block', ibans: 'off', us_ssn: 'off', emails: 'off', words: 'off' },
+      counts: Object.fromEntries(['secrets', 'cards', 'ibans', 'us_ssn', 'emails', 'words'].map((rule) => [rule, { masked: 2, blocked: 1 }])),
     }],
     [/\/api\/v1\/alerts$/, {
       warn_at_percent: 80, https_supported: false,

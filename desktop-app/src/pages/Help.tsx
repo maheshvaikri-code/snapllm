@@ -86,6 +86,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/teams', label: 'Open Teams' },
       },
       {
+        title: 'Keep secrets away from the cloud',
+        lines: ['Guardrails mask API keys, card numbers, email addresses or your own words in requests, or refuse those requests.'],
+        link: { path: '/guardrails', label: 'Open Guardrails' },
+      },
+      {
         title: 'Hear about problems early',
         lines: ['SnapLLM can tell Slack, Discord, Microsoft Teams or your own program when a budget is nearly used or a server stops answering.'],
         link: { path: '/alerts', label: 'Open Alerts' },

@@ -1846,6 +1846,112 @@
         }
       }
     },
+    "/api/v1/guardrails": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getGuardrails",
+        "summary": "Rules for secrets and personal data in requests",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/GuardrailState"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveGuardrails",
+        "summary": "Change the rules",
+        "description": "Only what the request has is changed. `words` replaces the whole list.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/GuardrailSettings"},
+              "example": {"applies_to": "cloud", "rules": {"secrets": "mask", "cards": "block"}, "words": ["Project Falcon"]}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "applies_to", "rules", "words"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+                    "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+                    "words": {"$ref": "#/components/schemas/GuardrailWords"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/guardrails/test": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "testGuardrails",
+        "summary": "Show what a model in the cloud would get",
+        "description": "Uses the saved rules. No model gets the text, and it is not stored or counted.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "description": "At most 100 KB"}}},
+              "example": {"text": "Write to ann@example.com"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "found", "blocked", "message", "text"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "found": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "How many values each rule found"},
+                    "blocked": {"type": "boolean"},
+                    "message": {"type": ["string", "null"], "description": "The error that a client would get"},
+                    "text": {"type": ["string", "null"], "description": "The text with masked values, or null if it is blocked"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "tags": ["Access"],
@@ -6205,7 +6311,41 @@
           }
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts"]}
+      "GuardrailAction": {"type": "string", "enum": ["off", "mask", "block"]},
+      "GuardrailCount": {"type": "object", "required": ["masked", "blocked"], "properties": {"masked": {"type": "integer"}, "blocked": {"type": "integer"}}},
+      "GuardrailReach": {"type": "string", "enum": ["cloud", "servers", "all"], "description": "Models in the cloud, all models on other servers, or also the local ones"},
+      "GuardrailWords": {"type": "array", "items": {"type": "string"}, "maxItems": 200, "description": "Words and phrases for the rule `words`. Capital and small letters are the same"},
+      "GuardrailRules": {
+        "type": "object",
+        "description": "What happens when a request has such a value",
+        "properties": {"secrets": {"$ref": "#/components/schemas/GuardrailAction"}, "cards": {"$ref": "#/components/schemas/GuardrailAction"}, "ibans": {"$ref": "#/components/schemas/GuardrailAction"}, "us_ssn": {"$ref": "#/components/schemas/GuardrailAction"}, "emails": {"$ref": "#/components/schemas/GuardrailAction"}, "words": {"$ref": "#/components/schemas/GuardrailAction"}}
+      },
+      "GuardrailSettings": {
+        "type": "object",
+        "properties": {
+          "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+          "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+          "words": {"$ref": "#/components/schemas/GuardrailWords"}
+        }
+      },
+      "GuardrailState": {
+        "type": "object",
+        "required": ["status", "applies_to", "rules", "words", "counts", "problem"],
+        "properties": {
+          "status": {"const": "success"},
+          "applies_to": {"$ref": "#/components/schemas/GuardrailReach"},
+          "rules": {"$ref": "#/components/schemas/GuardrailRules"},
+          "words": {"$ref": "#/components/schemas/GuardrailWords"},
+          "counts": {
+            "type": "object",
+            "description": "Masked values and refused requests since the server started",
+            "required": ["secrets", "cards", "ibans", "us_ssn", "emails", "words"],
+            "properties": {"secrets": {"$ref": "#/components/schemas/GuardrailCount"}, "cards": {"$ref": "#/components/schemas/GuardrailCount"}, "ibans": {"$ref": "#/components/schemas/GuardrailCount"}, "us_ssn": {"$ref": "#/components/schemas/GuardrailCount"}, "emails": {"$ref": "#/components/schemas/GuardrailCount"}, "words": {"$ref": "#/components/schemas/GuardrailCount"}}
+          },
+          "problem": {"type": ["string", "null"], "description": "Why the rules could not be read. Nothing is sent to other servers then"}
+        }
+      },
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails"]}
     }
   }
 }

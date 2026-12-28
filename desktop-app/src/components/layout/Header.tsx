@@ -50,6 +50,7 @@ const pageTitles: Record<string, string> = {
   '/keys': 'API Keys',
   '/teams': 'Teams',
   '/alerts': 'Alerts',
+  '/guardrails': 'Guardrails',
   '/sign-on': 'Single Sign-On',
   '/usage': 'Usage',
   '/audit': 'Audit Log',

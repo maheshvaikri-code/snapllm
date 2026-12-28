@@ -51,6 +51,7 @@ bool read_stop_sequences(const nlohmann::json& body, std::vector<std::string>& s
 
 /// Reads OpenAI messages, including tool calls and results, and adds
 /// `instructions` to the system message.
+bool is_known_role(const std::string& role);
 bool read_openai_messages(const nlohmann::json& messages, const std::string& instructions,
                           std::vector<ChatMessageData>& result, std::string& error);
 

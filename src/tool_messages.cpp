@@ -220,6 +220,10 @@ bool read_stop_sequences(const json& body, std::vector<std::string>& stops, std:
     return valid;
 }
 
+bool is_known_role(const std::string& role) {
+    return role == "system" || role == "developer" || role == "user" || role == "assistant" || role == "tool";
+}
+
 bool read_openai_messages(const json& messages, const std::string& instructions,
                           std::vector<ChatMessageData>& result, std::string& error) {
     result.clear();
@@ -254,6 +258,10 @@ bool read_openai_messages(const json& messages, const std::string& instructions,
             return false;
         }
         std::string role = message.value("role", "user");
+        if (!is_known_role(role)) {
+            error = "The 'role' of a message must be system, developer, user, assistant or tool";
+            return false;
+        }
         if (role == "developer") role = "system";
         const bool calls_tools = role == "assistant" && has(message, "tool_calls");
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add guardrails. SnapLLM can mask API keys and other secrets, card numbers, IBANs, US social security
+  numbers, email addresses and your own words in requests, or refuse those requests. Choose whether that
+  is for models in the cloud, on all other servers, or for all models. Everything is off at first. The
+  new page Guardrails has a field to try the rules.
+- Messages with a `role` other than system, developer, user, assistant or tool are refused. Before, a
+  model got the unknown role.
 - Add alerts. SnapLLM tells Slack, Discord, Microsoft Teams or your own program when a budget or
   token limit is nearly used or reached, a connected server stops answering or comes back, many
   requests to models fail, or an address tries many wrong API keys. Messages to your own program

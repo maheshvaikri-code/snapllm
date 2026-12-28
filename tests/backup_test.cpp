@@ -2,6 +2,7 @@
 #include "snapllm/backup.h"
 #include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
+#include "snapllm/guardrails.h"
 #include "snapllm/encryption.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
@@ -196,7 +197,7 @@ void check_servers_file(const fs::path& folder) {
 void check_backup(const fs::path& from, const fs::path& to) {
     const std::string passphrase = "correct horse battery";
     const fs::path config = from / "config.json";
-    const std::vector<std::string> all = {"alerts", "document_keys", "keys", "routes", "servers", "settings", "sign_on", "usage"};
+    const std::vector<std::string> all = {"alerts", "document_keys", "guardrails", "keys", "routes", "servers", "settings", "sign_on", "usage"};
     std::string error, secret;
     encryption::SecretBox secrets(from), target_secrets(to);
     const auto document = DocumentKeys(from / "document_keys.json", secrets).seal("a contract", "x", error);
@@ -225,6 +226,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
         webhook.topics = {"limits"};
         webhook.url = "https://hooks.example.com/token-in-path";
         webhook.secret = alerts::new_signing_secret();
+        write(from / "guardrails.json", guardrails::write({guardrails::Reach::All, {guardrails::Action::Block}, {"Falcon", "Eagle"}}));
         write(from / "alerts.json", *alerts::write({70, {webhook}}, secrets, error));
     }
 
@@ -232,7 +234,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
     const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
     check(!text.empty(), "create " + error);
     // Only texts with characters that base64 does not have: others can be in it by chance.
-    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "schema_version", "token-in-path"}) {
+    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "schema_version", "token-in-path", "us_ssn"}) {
         check(text.find(content) == std::string::npos, std::string("encrypted ") + content);
     }
     check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
@@ -252,7 +254,8 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(opened && error.empty() && opened->created_at > 0, "open");
     if (!opened) return;
     check(opened->count("keys") == 1u && opened->count("routes") == 1u && opened->count("usage") == 1u &&
-          opened->count("servers") == 1u && opened->count("sign_on") == 1u && opened->count("document_keys") == 1u && opened->count("alerts") == 1u && !opened->count("settings"), "counts");
+          opened->count("servers") == 1u && opened->count("sign_on") == 1u && opened->count("document_keys") == 1u && opened->count("alerts") == 1u &&
+          opened->count("guardrails") == 2u && !opened->count("settings"), "counts");
 
     // Another computer with settings of its own
     const fs::path target = to / "config.json";
@@ -293,6 +296,8 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(read(to / "sign_on.json").find("client-secret") == std::string::npos &&
           sign_on.settings.client_secret == "client-secret" && sign_on.people.at(0).blocked, "sign-on works");
 
+    const auto rules = guardrails::read(read(to / "guardrails.json"));
+    check(rules.applies_to == guardrails::Reach::All && rules.actions[0] == guardrails::Action::Block && rules.words.size() == 2, "guardrails work");
     const std::string stored_alerts = read(to / "alerts.json");
     const auto webhooks = alerts::read(stored_alerts, target_secrets);
     check(webhooks.warn_at_percent == 70 && webhooks.webhooks.at(0).url == "https://hooks.example.com/token-in-path" &&

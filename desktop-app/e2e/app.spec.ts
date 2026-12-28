@@ -23,6 +23,7 @@ const routes = [
   ['/keys', 'API Keys'],
   ['/teams', 'Teams'],
   ['/alerts', 'Alerts'],
+  ['/guardrails', 'Guardrails'],
   ['/sign-on', 'Single Sign-On'],
   ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
@@ -81,6 +82,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['API Keys', '/keys'],
     ['Teams', '/teams'],
     ['Alerts', '/alerts'],
+    ['Guardrails', '/guardrails'],
     ['Single Sign-On', '/sign-on'],
     ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
@@ -530,6 +532,61 @@ test('a webhook is added, tested, changed and deleted', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete Ops' }).click();
   await page.getByRole('button', { name: 'Delete webhook' }).click();
   await expect(page.getByText('No webhooks yet')).toBeVisible();
+});
+
+test('guardrails are turned on, changed and tried', async ({ page }) => {
+  const names = ['secrets', 'cards', 'ibans', 'us_ssn', 'emails', 'words'];
+  const state = {
+    applies_to: 'cloud', words: [] as string[], problem: null as string | null,
+    rules: Object.fromEntries(names.map((name) => [name, 'off'])),
+    counts: Object.fromEntries(names.map((name) => [name, { masked: 0, blocked: name === 'cards' ? 1 : 0 }])),
+  };
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/guardrails', (route) => {
+    if (route.request().method() === 'POST') {
+      const { rules, ...others } = route.request().postDataJSON();
+      Object.assign(state, others);
+      Object.assign(state.rules, rules);
+    }
+    return route.fulfill({ json: state });
+  });
+  await page.route('**/api/v1/guardrails/test', (route) => {
+    const blocked = route.request().postDataJSON().text === 'card';
+    return route.fulfill({ json: blocked
+      ? { found: { cards: 1 }, blocked, message: 'It has a card', text: null }
+      : { found: { emails: 1 }, blocked, message: null, text: 'Hi [email address 1 removed]' } });
+  });
+
+  await page.goto('/guardrails');
+  await page.getByRole('button', { name: 'Turn on these rules' }).click();
+  await expect(page.getByLabel('Payment cards')).toHaveValue('mask');
+  await expect(page.getByLabel('Email addresses')).toHaveValue('off');
+  await expect(page.getByText('All rules are off')).toHaveCount(0);
+  await expect(page.getByText('1 request refused')).toBeVisible();
+  await page.getByLabel('Email addresses').selectOption('block');
+  await expect.poll(() => state.rules.emails).toBe('block');
+  await page.getByLabel('Check requests to').selectOption('all');
+  await expect.poll(() => state.applies_to).toBe('all');
+
+  const save = page.getByRole('button', { name: 'Save words' });
+  await expect(save).toBeDisabled();
+  await page.getByLabel('Words and phrases').fill('Falcon\n\n Eagle ');
+  await expect(page.getByText(/These words are allowed at the moment/)).toBeVisible();
+  await save.click();
+  await expect.poll(() => state.words).toEqual(['Falcon', ' Eagle ']);
+  await expect(save).toBeDisabled();
+
+  await page.getByLabel('Try it').fill('Hi ann@example.com');
+  await page.getByRole('button', { name: 'Check text' }).click();
+  await expect(page.getByText('Hi [email address 1 removed]')).toBeVisible();
+  await page.getByLabel('Try it').fill('card');
+  await page.getByRole('button', { name: 'Check text' }).click();
+  await expect(page.getByText('It has a card')).toBeVisible();
+
+  state.problem = 'guardrails.json is damaged.';
+  await page.reload();
+  await expect(page.getByText('Nothing is sent to other servers')).toBeVisible();
+  await expect(page.getByLabel('Payment cards')).toBeDisabled();
 });
 
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {

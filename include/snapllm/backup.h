@@ -1,6 +1,6 @@
 /**
  * @file backup.h
- * @brief Backup and restore of settings, API keys, sign-on, routes, servers, alerts and usage
+ * @brief Backup and restore of settings, API keys, sign-on, routes, servers, guardrails, alerts and usage
  *
  * A backup is one file, encrypted with a passphrase. Models, contexts, the audit log
  * and the admin API key are not part of it.
@@ -25,7 +25,7 @@ constexpr size_t kMaxPassphraseBytes = 1024;
 
 /// What a backup can contain, in this order.
 inline constexpr std::string_view kParts[] = {"settings", "keys", "sign_on", "routes", "servers", "usage",
-                                              "document_keys", "alerts"};
+                                              "document_keys", "alerts", "guardrails"};
 
 struct Backup {
     int64_t created_at = 0;                     ///< Unix time

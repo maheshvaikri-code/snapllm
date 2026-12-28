@@ -206,6 +206,10 @@ bool validate_text_messages(
             error = "Each message 'role' must be a string";
             return false;
         }
+        if (!is_known_role(message.value("role", "user"))) {
+            error = "The 'role' of a message must be system, developer, user, assistant or tool";
+            return false;
+        }
         const std::size_t content_bytes =
             message["content"].get_ref<const std::string&>().size();
         if (!limits::is_valid_message_size(content_bytes, true) ||
@@ -826,6 +830,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         bridge->set_cache_precision(config_.cache_precision);
     }
 
+    guardrails_ = std::make_unique<guardrails::Guardrails>(access_dir / "guardrails.json");
+    if (!guardrails_->problem().empty()) {
+        std::cerr << "[Guardrails] " << guardrails_->problem() << " Until then nothing is sent to other servers." << std::endl;
+    }
     alerts_ = std::make_unique<alerts::Alerts>(access_dir / "alerts.json", access_dir / "alerts_state.json", *secrets_);
     alerts_->start([this] { return alert_situation(); });
 
@@ -1133,7 +1141,8 @@ void SnapLLMServer::run_with_fallback(
         if (!manager_->is_loaded(model) && remote_->server_of(model)) {
             std::shared_ptr<void> reserved;
             std::string refusal;
-            if (const auto cost = remote_->highest_cost(model, attempt.texts, attempt.bytes, attempt.max_tokens)) {
+            if (const auto cost = remote_->highest_cost(model, attempt.texts, place_of(model, true) == guardrails::Place::Cloud ? attempt.bytes() : 0,
+                                                         attempt.max_tokens)) {
                 const auto server = remote_->server_of(model);
                 reserved = usage_->reserve({options.owner, options.cost_per_month, options.team, options.team_cost_per_month},
                                            server ? server->server.name : "",
@@ -1205,9 +1214,43 @@ void SnapLLMServer::chat_with_fallback(
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
     Attempt attempt;
     attempt.texts = messages.size();
-    for (const auto& message : messages) attempt.bytes += message.content.size();
     attempt.max_tokens = options.max_tokens;
+    std::vector<std::string_view> texts;
+    for (const auto& message : messages) texts.push_back(message.content);
+    auto guard = guardrails_->check(std::move(texts), options.response_format);
+    attempt.bytes = [&] {
+        size_t bytes = 0;
+        for (const auto& message : messages) bytes += message.content.size();
+        size_t masked_bytes = 0;                // Can be more
+        if (const auto* masked = guard.masked()) for (const auto& text : *masked) masked_bytes += text.size();
+        return std::max(bytes, masked_bytes);
+    };
+    std::vector<ChatMessageData> masked;
     attempt.run = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
+        const auto allowed = guard.look(place_of(name, remote));
+        if (!allowed.refusal.empty()) {
+            stats.error = allowed.refusal;
+            stats.error_status = allowed.status;
+            stats.refused_by_rule = true;
+            return;
+        }
+        ChatOptions checked = options;
+        if (allowed.stay_in_network) checked.allow_cloud = false;
+        if (allowed.texts && masked.empty()) {
+            masked = messages;
+            for (size_t i = 0; i < masked.size(); ++i) masked[i].content = (*allowed.texts)[i];
+        }
+        const auto& usable = allowed.texts ? masked : messages;
+        // The grammar makes the model write what is in it
+        if (!remote && !options.grammar.empty()) {
+            const auto grammar = guardrails_->check({}, options.grammar).look(guardrails::Place::Here);
+            if (!grammar.refusal.empty()) {
+                stats.error = grammar.refusal;
+                stats.error_status = grammar.status;
+                stats.refused_by_rule = true;
+                return;
+            }
+        }
         bool started = false;
         const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
             // Errors are handled by the caller
@@ -1215,8 +1258,8 @@ void SnapLLMServer::chat_with_fallback(
             if (!std::exchange(started, true)) wrote();
             return callback(token, token_id, is_done);
         };
-        if (remote) remote_->chat(name, messages, guarded, options, stats);
-        else manager_->chat(name, messages, guarded, options, stats);
+        if (remote) remote_->chat(name, usable, guarded, checked, stats);
+        else manager_->chat(name, usable, guarded, checked, stats);
         if (share && stats.error.empty()) placement_.remember(messages, name);
     };
     run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
@@ -1578,6 +1621,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_team_update(req, res, path.substr(std::string("/api/v1/teams/").size()));
         return true;
     }
+    if (path == "/api/v1/guardrails") {
+        handle_guardrails_save(req, res);
+        return true;
+    }
+    if (path == "/api/v1/guardrails/test") {
+        handle_guardrails_test(req, res);
+        return true;
+    }
     if (path == "/api/v1/alerts") {
         handle_alerts_save(req, res);
         return true;
@@ -1734,6 +1785,7 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/teams", "team.create"},
     {"POST", "/api/v1/teams/", "team.update"},
     {"DELETE", "/api/v1/teams/", "team.delete"},
+    {"POST", "/api/v1/guardrails", "guardrails.save"},
     {"POST", "/api/v1/alerts", "alerts.save"},
     {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
     {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
@@ -1818,6 +1870,23 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         return fields;
     }
     if (action == "admin_key.replace") return {};
+    if (action == "guardrails.save") {
+        std::string changes;
+        const auto add = [&changes](const std::string& change) { changes += (changes.empty() ? "" : ", ") + change; };
+        // Only known names, since a word that is entered in the wrong place must not get into the log
+        if (body.contains("applies_to") && body["applies_to"].is_string() && guardrails::parse_reach(body["applies_to"].get<std::string>())) {
+            add("models " + body["applies_to"].get<std::string>());
+        }
+        if (body.contains("rules") && body["rules"].is_object()) {
+            for (const auto& [rule, value] : body["rules"].items()) {
+                const bool known = std::find(std::begin(guardrails::kRuleNames), std::end(guardrails::kRuleNames), rule) != std::end(guardrails::kRuleNames);
+                if (known && value.is_string() && guardrails::parse_action(value.get<std::string>())) add(rule + " " + value.get<std::string>());
+            }
+        }
+        // Not the words, since more people can read the log
+        if (body.contains("words") && body["words"].is_array()) add(std::to_string(body["words"].size()) + " words");
+        return changes;
+    }
     if (action == "alerts.save") {
         const bool number = body.contains("warn_at_percent") && body["warn_at_percent"].is_number_integer();
         return number ? "warn_at_percent " + body["warn_at_percent"].dump() : "";
@@ -2138,6 +2207,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/teams", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_teams_list(req, res);
+    });
+    svr_->Get("/api/v1/guardrails", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_guardrails_get(req, res);
     });
     svr_->Get("/api/v1/alerts", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -2929,8 +3002,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (stats.error.empty() && !stats.raw_reply.empty()) {
-                        manager_->get_bridge()->compact_chat(
-                            current_model, chat_messages, stats.raw_reply, options);
+                        compact_after_reply(current_model, chat_messages, stats, options);
                     }
                     return false;
                 }
@@ -3129,7 +3201,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
                 sink.done();
                 // The client has the full reply, so this does not delay it
                 if (stats.error.empty() && !stats.raw_reply.empty()) {
-                    manager_->get_bridge()->compact_chat(model, messages, stats.raw_reply, options);
+                    compact_after_reply(model, messages, stats, options);
                 }
                 return false;
             });
@@ -3171,12 +3243,27 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = texts.size();
-    for (const auto& text : texts) attempt.bytes += text.size();
+    auto guard = guardrails_->check({texts.begin(), texts.end()});
+    attempt.bytes = [&] {
+        size_t bytes = 0;
+        for (const auto& text : guard.masked() ? *guard.masked() : texts) bytes += text.size();
+        return bytes;
+    };
     attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
+        const auto allowed = guard.look(place_of(name, remote));
+        if (!allowed.refusal.empty()) {
+            stats.error = allowed.refusal;
+            stats.error_status = allowed.status;
+            stats.refused_by_rule = true;
+            return;
+        }
+        const auto& usable = allowed.texts ? *allowed.texts : texts;
         if (remote) {
-            remote_->embed(name, texts, dimensions, options, vectors, stats);
+            ChatOptions checked = options;
+            if (allowed.stay_in_network) checked.allow_cloud = false;
+            remote_->embed(name, usable, dimensions, checked, vectors, stats);
         } else {
-            manager_->embed(name, texts, dimensions, [&req] { return !req.is_connection_closed(); }, vectors, stats);
+            manager_->embed(name, usable, dimensions, [&req] { return !req.is_connection_closed(); }, vectors, stats);
         }
     };
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
@@ -3240,12 +3327,32 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = documents.size();
-    for (const auto& document : documents) attempt.bytes += query.size() + document.size();
+    std::vector<std::string_view> texts(documents.begin(), documents.end());
+    texts.push_back(query);
+    auto guard = guardrails_->check(std::move(texts));
+    attempt.bytes = [&] {
+        size_t bytes = documents.size() * (guard.masked() ? guard.masked()->back() : query).size();
+        for (size_t i = 0; i < documents.size(); ++i) bytes += (guard.masked() ? (*guard.masked())[i] : documents[i]).size();
+        return bytes;
+    };
     attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
+        const auto allowed = guard.look(place_of(name, remote));
+        if (!allowed.refusal.empty()) {
+            stats.error = allowed.refusal;
+            stats.error_status = allowed.status;
+            stats.refused_by_rule = true;
+            return;
+        }
+        std::vector<std::string> masked;
+        if (allowed.texts) masked.assign(allowed.texts->begin(), allowed.texts->end() - 1);
+        const auto& usable = allowed.texts ? masked : documents;
+        const auto& usable_query = allowed.texts ? allowed.texts->back() : query;
         if (remote) {
-            remote_->rank(name, query, documents, max_document_tokens, options, scores, stats);
+            ChatOptions checked = options;
+            if (allowed.stay_in_network) checked.allow_cloud = false;
+            remote_->rank(name, usable_query, usable, max_document_tokens, checked, scores, stats);
         } else {
-            manager_->rank(name, query, documents, max_document_tokens,
+            manager_->rank(name, usable_query, usable, max_document_tokens,
                            [&req] { return !req.is_connection_closed(); }, scores, stats);
         }
     };
@@ -3700,8 +3807,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     record_chat_metrics(caller, current_model, stats);
                     // The client has the full reply, so this does not delay it
                     if (!stats.raw_reply.empty()) {
-                        manager_->get_bridge()->compact_chat(
-                            current_model, chat_messages, stats.raw_reply, options);
+                        compact_after_reply(current_model, chat_messages, stats, options);
                     }
                     return false;
                 }
@@ -5045,6 +5151,7 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
 
         size_t actual_tokens = 0;
         size_t prompt_tokens = 0;
+        if (!guard_local({&prompt}, res)) return;
         std::string result = manager_->generate_for_model(
             current_model, prompt, static_cast<size_t>(max_tokens), &actual_tokens,
             temperature, top_p, top_k, repeat_penalty, &prompt_tokens
@@ -5263,6 +5370,14 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
 
         auto start_time = std::chrono::high_resolution_clock::now();
 
+        std::vector<std::string*> texts;
+        for (auto& item : items) {
+            texts.push_back(&item.raw_prompt);
+            if (item.system_prompt) texts.push_back(&*item.system_prompt);
+            for (auto& message : item.messages) texts.push_back(&message.content);
+        }
+        if (!guard_local(texts, res)) return;
+
         // Use parallel batch processing
         std::vector<snapllm::BatchResult> results = manager_->generate_batch_for_model(
             current_model, items, default_temp, default_top_p, default_top_k, default_repeat);
@@ -5434,6 +5549,7 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
             return;
         }
 
+        if (!guard_local({&prompt, &negative_prompt}, res)) return;
         ImageGenerationParams params;
         params.prompt = prompt;
         params.negative_prompt = negative_prompt;
@@ -5666,6 +5782,7 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             stbi_image_free(rgb_data);
         }
 
+        if (!guard_local({&prompt}, res)) return;
         // Add image marker to prompt if not present
         std::string full_prompt = prompt;
         std::string marker = multimodal_bridge->get_image_marker();
@@ -5852,6 +5969,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
 
         // Build context spec
         ContextSpec spec;
+        if (!guard_local({&content}, res)) return;
         spec.content = content;
         spec.model_id = model_id;
         spec.name = name;
@@ -6133,6 +6251,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
                 {"speedup", result.cache_hit ? "indexed cache lookup" : "uncached"}
             };
         };
+        if (!guard_local({&query}, res)) return;
         const auto milliseconds_since = [](std::chrono::steady_clock::time_point start) {
             return std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - start).count();

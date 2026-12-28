@@ -381,11 +381,60 @@ and alerts to start from.
 | `snapllm_server_up`, `_paused`, `_chats` | Connected servers, by `server` |
 | `snapllm_provider_month_cost_dollars`, `_budget_dollars` | Cloud providers, by `server` |
 | `snapllm_team_month_tokens`, `_token_limit`, `_cost_dollars`, `_budget_dollars` | Use and limits of [teams](#teams) this month, by `team` |
+| `snapllm_guardrail_findings_total` | Masked values and refused requests of the [guardrails](#guardrails), by `rule` and `action` |
 | `snapllm_build_info`, `snapllm_uptime_seconds` | Version, and time since the start |
 
 Counters start at 0 when the server starts, which Prometheus expects. They contain no
 prompts and no names of API keys; use `/api/v1/usage` for the use per key. `/health` needs
 no key and only tells whether the server runs.
+
+### Guardrails
+
+Guardrails look for secrets and personal data in a request before a model gets it. Only admins can see and
+change them, on the page **Guardrails** or here:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/guardrails \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"applies_to": "cloud", "rules": {"secrets": "mask", "cards": "block", "words": "mask"}, "words": ["Project Falcon"]}'
+```
+
+| Rule | Finds |
+|------|-------|
+| `secrets` | Keys of well-known services such as OpenAI, Anthropic, GitHub, AWS, Google, Slack and Stripe, SnapLLM keys, private keys, JSON Web Tokens, and passwords in addresses such as `postgres://user:password@host` |
+| `cards` | Payment card numbers with a valid check digit |
+| `ibans` | Bank account numbers (IBAN) with the right length and a valid check number |
+| `us_ssn` | US social security numbers, written as 123-45-6789 |
+| `emails` | Email addresses |
+| `words` | Up to 200 words and phrases of your own, in capital or small letters |
+
+Each rule is `off`, `mask` or `block`; all are off at first. `mask` replaces a value with a text such as
+`[email address 1 removed]`. The same value has the same number in the whole request. `block` refuses the
+request with status 400 and names the kind of data, not the value. Only what a request has is changed.
+
+| `applies_to` | Models |
+|--------------|--------|
+| `cloud` | Models of cloud providers. Another server in your network gets the full text, and is told not to pass it on to the cloud |
+| `servers` | All models on other servers |
+| `all` | Also models on this server. This includes contexts, documents, and prompts for pictures |
+
+- **Everything in a request is checked:** all messages, system prompts, tools with their arguments and
+  results, embeddings and ranking. A value that a JSON schema or a required tool call
+  would make the model write always refuses the request. The parts of a document are checked together.
+- **Routes** go on to the next model if one may not get the request. With a local model at the end, a chat
+  with a card number is answered there.
+- **`POST /api/v1/guardrails/test`** with a `text` shows what a model in the cloud would get. No model sees it.
+- **Metrics** count masked values and refused requests: `snapllm_guardrail_findings_total`. The values
+  are not stored or logged. Your own words are in `guardrails.json`, which only the server can read, and not
+  in the audit log.
+- If `guardrails.json` cannot be read, nothing is sent to other servers until it is repaired.
+- **Speed:** a request with 32 KB of text takes 0.7 ms longer (all rules on, 20 words, Apple M6, December 2026).
+
+**Guardrails help against mistakes. They do not find everything:** not names, phone numbers or most passwords,
+not values that somebody hides on purpose, and not values that are split over several messages. They do not
+check pictures, replies of models, or contexts that were read before the rules were turned on. Collections keep the
+full text of documents; only what a model gets of them is checked.
 
 ### Alerts
 
