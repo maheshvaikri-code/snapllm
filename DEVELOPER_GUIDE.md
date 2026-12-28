@@ -595,6 +595,22 @@ API keys, or with the admin key, all chats count as the same person's.
 The same question can now and then get a slightly different reply, even with `temperature`
 0, because results are rounded differently depending on what is computed together.
 
+### Writing Repeated Text Faster
+
+Many answers repeat a part of the conversation: changed code, quotes from a document, or JSON with
+the same fields again and again. SnapLLM looks up what came after the same words before, and lets
+the model check up to 32 of these tokens in one step. What the model would not have written is taken
+back, so a guess never decides what the answer says. This is known as speculative decoding with
+prompt lookup. It needs no second model and no extra memory.
+
+- It is on by default, for `/v1/chat/completions` and `/v1/messages`. Switch it off in Settings with
+  "Write Repeated Text Faster", or with `guess_ahead` in `runtime` of `POST /api/v1/config`.
+- Answers that repeat nothing are written as fast as before: after wrong guesses, SnapLLM waits up to
+  64 tokens before the next one. Chats at the same time share the 32 tokens.
+- Tokens are counted as before, and wrong guesses are not counted.
+- Models that cannot take back single tokens (recurrent and hybrid ones, such as Mamba, Qwen3.5 and Qwen4)
+  write one token at a time, as before.
+
 Images, ingested contexts, `/api/v1/generate`, batches and vision run one at a time, or as
 many as `max_active_inferences` allows. All chats with a model together count as one.
 

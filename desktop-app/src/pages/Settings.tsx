@@ -71,6 +71,7 @@ export type SettingsFormState = {
   parallel_chats: string;
   chat_memory: string;
   context_compaction: boolean;
+  guess_ahead: boolean;
   cloud_providers: boolean;
   compaction_percent: string;
 };
@@ -129,6 +130,7 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     parallel_chats: String(config.parallel_chats ?? 4),
     chat_memory: String(config.chat_memory ?? 1),
     context_compaction: config.context_compaction ?? true,
+    guess_ahead: config.guess_ahead ?? true,
     cloud_providers: config.cloud_providers ?? false,
     compaction_percent: String(config.compaction_percent ?? 75),
   };
@@ -258,6 +260,7 @@ export const buildConfigUpdatePayload = (
       parallel_chats: Number(formState.parallel_chats),
       chat_memory: Number(formState.chat_memory),
       context_compaction: formState.context_compaction,
+      guess_ahead: formState.guess_ahead,
       cloud_providers: formState.cloud_providers,
       compaction_percent: Number(formState.compaction_percent),
     },
@@ -847,6 +850,12 @@ export default function SettingsPage() {
                 onChange={(value) => updateField('context_compaction', value)}
                 label="Summarize Long Chats"
                 description="Older messages are summarized when a chat gets long. When off, the oldest ones are left out once the chat is full."
+              />
+              <Toggle
+                checked={formState?.guess_ahead ?? true}
+                onChange={(value) => updateField('guess_ahead', value)}
+                label="Write Repeated Text Faster"
+                description="Answers that repeat a part of the chat, such as code that is being changed, are written several words at a time. The model still checks every word."
               />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Input

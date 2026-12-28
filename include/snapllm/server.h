@@ -117,6 +117,7 @@ struct ServerConfig {
     int chat_memory = 1;                     ///< Conversations of full size that fit into memory
     bool context_compaction = true;          ///< Summarise older messages of long chats
     int compaction_percent = 75;             ///< Context use that triggers compaction
+    bool guess_ahead = true;                 ///< Write repeated text faster
     std::string api_key_path = "";           ///< File holding the generated API key
     bool api_key_from_environment = false;   ///< Key is owned by SNAPLLM_API_KEY; do not rotate it
     std::string deployment_workspace_root = ""; ///< SNAPLLM_WORKSPACE_ROOT, when set

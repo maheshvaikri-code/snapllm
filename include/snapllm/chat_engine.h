@@ -29,6 +29,9 @@ namespace snapllm {
  * next token of every running chat in one step, which is much faster than one after the
  * other, and reads new prompts in between.
  *
+ * Where a reply repeats a part of the conversation, several tokens are written in one step:
+ * they are guessed, and the model checks them. See Drafter.
+ *
  * The chats also share the memory of the context. Each reserves what it may need before
  * it starts, so running chats never run out of it; a chat that does not fit waits.
  * Finished conversations stay loaded until their space is needed.
@@ -84,6 +87,7 @@ private:
     void erase(Conversation& conversation);
     size_t memory_in_use() const;
     size_t shared_tokens(const Conversation& conversation, const std::vector<int32_t>& prompt) const;
+    std::vector<int32_t> draft(Job& job, size_t most) const;
     void compute(std::unique_lock<std::mutex>& lock);
     void finish(Job& job);
     void fail(const std::string& error);
@@ -93,6 +97,7 @@ private:
     const size_t conversation_size_;
     const size_t memory_;              ///< Tokens that all conversations have together
     const size_t max_conversations_;
+    const bool can_draft_;             ///< The model can take back wrong guesses
 
     mutable std::mutex mutex_;
     std::condition_variable work_;

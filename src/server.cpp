@@ -417,6 +417,7 @@ static json build_persisted_config(const ServerConfig& config) {
             {"parallel_chats", config.parallel_chats},
             {"chat_memory", config.chat_memory},
             {"context_compaction", config.context_compaction},
+            {"guess_ahead", config.guess_ahead},
             {"cloud_providers", config.cloud_providers},
             {"compaction_percent", config.compaction_percent}
         }}
@@ -467,6 +468,7 @@ static json editable_config_json(const ServerConfig& config) {
         {"cache_precision", cache_precision_name(config.cache_precision)},
         {"chat_context_size", config.chat_context_size},
         {"context_compaction", config.context_compaction},
+        {"guess_ahead", config.guess_ahead},
         {"cloud_providers", config.cloud_providers},
         {"compaction_percent", config.compaction_percent}
     };
@@ -901,6 +903,7 @@ ChatOptions SnapLLMServer::default_chat_options() const {
     std::shared_lock<std::shared_mutex> config_lock(config_mutex_);
     options.context_size = config_.chat_context_size;
     options.compaction = config_.context_compaction;
+    options.guess_ahead = config_.guess_ahead;
     options.compaction_percent = config_.compaction_percent;
     return options;
 }
@@ -3645,6 +3648,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         if (!update_int("parallel_chats", updated.parallel_chats, 1, 16)) return;
         if (!update_int("chat_memory", updated.chat_memory, 1, 16)) return;
         if (!update_bool("context_compaction", updated.context_compaction)) return;
+        if (!update_bool("guess_ahead", updated.guess_ahead)) return;
         if (!update_bool("cloud_providers", updated.cloud_providers)) return;
         if (!update_int("compaction_percent", updated.compaction_percent, 50, 90)) return;
 
@@ -3715,6 +3719,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.parallel_chats = updated.parallel_chats;
             config_.chat_memory = updated.chat_memory;
             config_.context_compaction = updated.context_compaction;
+            config_.guess_ahead = updated.guess_ahead;
             config_.compaction_percent = updated.compaction_percent;
             config_.cloud_providers = updated.cloud_providers;
             restart_required = pending_restart_fields(saved_config_, config_);

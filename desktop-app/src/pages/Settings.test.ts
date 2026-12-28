@@ -20,6 +20,7 @@ const form: SettingsFormState = {
   cloud_providers: false,
   chat_memory: '2',
   context_compaction: false,
+  guess_ahead: false,
   compaction_percent: '60',
 };
 
@@ -33,6 +34,7 @@ describe('settings persistence contract', () => {
     expect(payload.runtime?.parallel_chats).toBe(6);
     expect(payload.runtime?.chat_memory).toBe(2);
     expect(payload.runtime?.context_compaction).toBe(false);
+    expect(payload.runtime?.guess_ahead).toBe(false);
     expect(payload.runtime?.compaction_percent).toBe(60);
   });
 
