@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add alerts. SnapLLM tells Slack, Discord, Microsoft Teams or your own program when a budget or
+  token limit is nearly used or reached, a connected server stops answering or comes back, many
+  requests to models fail, or an address tries many wrong API keys. Messages to your own program
+  are signed. The new page Alerts also shows them without a webhook.
+- `snapllm_errors_total` in the metrics counts only failed requests to models, as described. It also
+  counted refused requests, such as those with wrong keys.
 - Add teams. API keys and people who sign in can share limits, a list of models and a budget for
   cloud providers. Both the key and its team have to allow a request. A team can be paused, and
   Usage, the CSV file and Prometheus show what each team used. A group of the login provider

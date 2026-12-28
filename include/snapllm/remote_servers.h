@@ -107,6 +107,7 @@ private:
     struct Slot {
         Entry entry;
         uint64_t revision = 0;          ///< Changes when the server is edited
+        bool check_soon = false;        ///< Offline because of a chat, which can be a short break
         int failures = 0;               ///< Chats in a row
         int pauses = 0;                 ///< Since the last chat that worked
         bool overloaded = false;        ///< It asked for the current pause itself
@@ -149,7 +150,7 @@ private:
     void chat_worked(uint64_t revision);
     /// `busy_seconds` is how long a busy server wants to be left alone, 0 if it failed.
     void chat_failed(uint64_t revision, const std::string& reason, int busy_seconds);
-    void set_status(uint64_t revision, RemoteServerStatus status);
+    void set_status(uint64_t revision, RemoteServerStatus status, bool check_soon = false);
     void monitor();
 
     std::filesystem::path path_;

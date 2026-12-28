@@ -826,6 +826,9 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         bridge->set_cache_precision(config_.cache_precision);
     }
 
+    alerts_ = std::make_unique<alerts::Alerts>(access_dir / "alerts.json", access_dir / "alerts_state.json", *secrets_);
+    alerts_->start([this] { return alert_situation(); });
+
     setup_middleware();
     setup_routes();
 }
@@ -833,6 +836,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
 SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
+    alerts_->stop();
 }
 
 // ============================================================================
@@ -1327,6 +1331,7 @@ bool SnapLLMServer::start() {
 
 void SnapLLMServer::stop() {
     if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
+    alerts_->cancel();                 // A test could wait for a webhook
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -1370,6 +1375,8 @@ void SnapLLMServer::setup_middleware() {
     svr_->set_post_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
         audit_request(req, res);
         recorder_.request(req.method, req.path, res.status);
+        // The status of a stream is sent before anything can fail, so streams count that themselves
+        if (is_model_endpoint(req.method, req.path)) count_model_failure(res.status);
     });
 
     // Exception handler
@@ -1463,6 +1470,7 @@ bool SnapLLMServer::authorize_request(
             if (wrong.report) {
                 audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
                                  req.remote_addr, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
+                if (too_many) alerts_->wrong_keys(req.remote_addr);
             }
             if (too_many) {
                 res.set_header("Retry-After", std::to_string(wrong.retry_after));
@@ -1568,6 +1576,24 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path.rfind("/api/v1/teams/", 0) == 0) {
         handle_team_update(req, res, path.substr(std::string("/api/v1/teams/").size()));
+        return true;
+    }
+    if (path == "/api/v1/alerts") {
+        handle_alerts_save(req, res);
+        return true;
+    }
+    if (path == "/api/v1/alerts/webhooks") {
+        handle_webhook_save(req, res, "");
+        return true;
+    }
+    if (path.rfind("/api/v1/alerts/webhooks/", 0) == 0) {
+        const std::string rest = path.substr(std::string("/api/v1/alerts/webhooks/").size());
+        const size_t slash = rest.find('/');
+        const std::string id = rest.substr(0, slash);
+        if (id.empty()) return false;
+        if (slash == std::string::npos) handle_webhook_save(req, res, id);
+        else if (rest.substr(slash) == "/test") handle_webhook_test(req, res, id);
+        else return false;
         return true;
     }
     if (path == "/api/v1/backup") {
@@ -1708,6 +1734,10 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/teams", "team.create"},
     {"POST", "/api/v1/teams/", "team.update"},
     {"DELETE", "/api/v1/teams/", "team.delete"},
+    {"POST", "/api/v1/alerts", "alerts.save"},
+    {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
+    {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
+    {"DELETE", "/api/v1/alerts/webhooks/", "webhook.delete"},
     {"POST", "/api/v1/routes", "route.save"},
     {"DELETE", "/api/v1/routes/", "route.delete"},
     {"POST", "/api/v1/collections", "collection.create"},
@@ -1755,6 +1785,23 @@ std::string audit_limits(const json& body) {
     return text;
 }
 
+/// Where alerts go must be easy to find. The rest of the address can be a secret.
+std::string audit_webhook(const json& body) {
+    std::string text;
+    if (!body.is_object()) return text;
+    if (body.contains("url") && body["url"].is_string()) text += ", to " + alerts::shown_address(body["url"].get<std::string>());
+    if (body.contains("format") && body["format"].is_string()) text += ", format " + body["format"].get<std::string>();
+    if (body.contains("topics") && body["topics"].is_array()) {
+        text += ", topics";
+        for (const auto& topic : body["topics"]) {
+            if (topic.is_string()) text += " " + topic.get<std::string>();
+        }
+    }
+    if (body.contains("enabled") && body["enabled"].is_boolean()) text += body["enabled"].get<bool>() ? ", active" : ", paused";
+    if (body.contains("new_signing_secret") && body["new_signing_secret"] == json(true)) text += ", new signing secret";
+    return text;
+}
+
 /// Names what a request is about. Values are left out, except for names, roles, teams and limits.
 std::string audit_target(const httplib::Request& req, const std::string& action, const ApiKeyStore& keys) {
     const json body = json::parse(req.body, nullptr, false);
@@ -1771,6 +1818,10 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         return fields;
     }
     if (action == "admin_key.replace") return {};
+    if (action == "alerts.save") {
+        const bool number = body.contains("warn_at_percent") && body["warn_at_percent"].is_number_integer();
+        return number ? "warn_at_percent " + body["warn_at_percent"].dump() : "";
+    }
     if (action == "sign_on.save") {
         std::string target = body.contains("name") && body["name"].is_string() ? body["name"].get<std::string>() : "changed";
         target += audit_role(body, keys) + audit_limits(body);
@@ -1796,6 +1847,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         std::string target = body[field].get<std::string>();
         if (action == "key.create") target += audit_role(body, keys);
         if (action == "team.create") target += audit_limits(body);
+        if (action == "webhook.create") target += audit_webhook(body);
         return target;
     }
     return {};
@@ -1836,6 +1888,15 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target += body["enabled"].get<bool>() ? ", active" : ", paused";
             }
             target += audit_limits(body);
+        }
+        if (path == "/api/v1/alerts/webhooks/") {
+            if (const auto webhook = alerts_->get(target.substr(0, target.find('/')))) target += " " + webhook->name;
+            if (target.find('/') != std::string::npos) return;  // A test changes nothing
+            if (req.method == "POST") {
+                target += audit_webhook(json::parse(req.body, nullptr, false));
+            } else if (const json reply = json::parse(res.body, nullptr, false); reply.is_object() && res.status == 200) {
+                target += " " + reply.value("name", "");
+            }
         }
         if (path == "/api/v1/people/") {
             if (const auto person = sign_on_->person(target)) {
@@ -2078,6 +2139,10 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_teams_list(req, res);
     });
+    svr_->Get("/api/v1/alerts", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_alerts_get(req, res);
+    });
     svr_->Get("/api/v1/keys", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_keys_list(req, res);
@@ -2295,6 +2360,11 @@ void SnapLLMServer::setup_routes() {
     svr_->Delete(R"(/api/v1/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_key_delete(req, res, req.matches[1]);
+    });
+
+    svr_->Delete(R"(/api/v1/alerts/webhooks/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_webhook_delete(req, res, req.matches[1]);
     });
 
     svr_->Delete(R"(/api/v1/teams/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
@@ -2846,6 +2916,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         send_chunk(json::object(), calls > 0 ? "tool_calls" : cut_off ? "length" : "stop", true);
                     } else {
                         total_errors_++;
+                        count_model_failure(stats.error_status);
                         const std::string data = "data: " + dump_response(json{
                             {"error", {{"message", stats.error}, {"type", "server_error"}}}}) + "\n\n";
                         sink.write(data.data(), data.size());
@@ -3006,6 +3077,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
                 },
                 options, stats, model);
             if (!stats.error.empty()) total_errors_++;
+            if (!stats.error.empty() && request.stream) count_model_failure(stats.error_status);
             total_tokens_ += stats.generated_tokens;
             if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, model, stats);
 
@@ -3598,6 +3670,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
                     if (!stats.error.empty()) {
                         total_errors_++;
+                        count_model_failure(stats.error_status);
                         if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
                         send_event("error", {
                             {"type", "error"},
@@ -6113,6 +6186,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
                         send(dump_response(to_json(result, milliseconds_since(start))));
                     } else {
                         total_errors_++;
+                        count_model_failure(error_status(result.status));
                         send(dump_response(json{{"error", {
                             {"message", result.error_message.empty()
                                 ? "Context query failed" : result.error_message},

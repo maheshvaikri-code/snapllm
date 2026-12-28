@@ -6,13 +6,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listTeams, updateApiKey,
   type ApiKeySettings, type NamedApiKey, type Role, type Team,
 } from '../lib/api';
 import { ROLES, roleTitle } from '../lib/roles';
 import { NO_LIMITS, draftOf, isValid, limitsOf } from '../lib/limits';
+import CopyField from '../components/CopyField';
 import LimitFields from '../components/LimitFields';
 import Meter from '../components/Meter';
 import TeamSelect from '../components/TeamSelect';
@@ -297,28 +298,5 @@ function SecretDialog({ name, secret, onClose }: { name: string; secret: string;
         <CopyField label="Address for Anthropic-compatible apps" value={getApiBaseUrl()} />
       </div>
     </Modal>
-  );
-}
-
-function CopyField({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Browsers block this on plain http; the text can still be selected
-    }
-  };
-  return (
-    <div className="flex items-end gap-2">
-      <Input label={label} value={value} readOnly onFocus={(e) => e.target.select()} className="font-mono text-sm" />
-      <IconButton
-        icon={copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-        label={copied ? 'Copied' : `Copy ${label}`}
-        onClick={() => void copy()}
-      />
-    </div>
   );
 }

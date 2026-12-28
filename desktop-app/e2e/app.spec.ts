@@ -22,6 +22,7 @@ const routes = [
   ['/metrics', 'Metrics'],
   ['/keys', 'API Keys'],
   ['/teams', 'Teams'],
+  ['/alerts', 'Alerts'],
   ['/sign-on', 'Single Sign-On'],
   ['/usage', 'Usage'],
   ['/settings', 'Server Settings'],
@@ -79,6 +80,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Metrics', '/metrics'],
     ['API Keys', '/keys'],
     ['Teams', '/teams'],
+    ['Alerts', '/alerts'],
     ['Single Sign-On', '/sign-on'],
     ['Usage', '/usage'],
     ['API Docs', '/docs/api'],
@@ -476,6 +478,58 @@ test('a team is created, paused and deleted', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete Support' }).click();
   await page.getByRole('button', { name: 'Delete team' }).click();
   await expect(page.getByText('People who sign in get this team')).toBeVisible();
+});
+
+test('a webhook is added, tested, changed and deleted', async ({ page }) => {
+  let webhooks: Array<Record<string, unknown>> = [];
+  let percent = 80;
+  const sent: Array<Record<string, unknown>> = [];
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/alerts', (route) => {
+    if (route.request().method() === 'POST') percent = route.request().postDataJSON().warn_at_percent;
+    return route.fulfill({ json: { warn_at_percent: percent, webhooks, https_supported: true, recent: [
+      { id: 'a1', type: 'limit.warning', time: 1770000000, message: "The team 'Support' used 80% of its tokens." },
+    ] } });
+  });
+  await page.route('**/api/v1/alerts/webhooks', (route) => {
+    sent.push(route.request().postDataJSON());
+    webhooks = [{ ...sent[0], url: undefined, id: 'w1', enabled: true, address: 'https://hooks.example.com:443', last_success: null, problem: null, waiting: 0 }];
+    return route.fulfill({ status: 201, json: { webhook: webhooks[0], signing_secret: 'whsec_abc' } });
+  });
+  await page.route('**/api/v1/alerts/webhooks/w1', (route) => {
+    if (route.request().method() === 'DELETE') webhooks = [];
+    else sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { webhook: webhooks[0] } });
+  });
+  await page.route('**/api/v1/alerts/webhooks/w1/test', (route) => route.fulfill({ json: { problem: 'hooks.example.com answered with status 404' } }));
+
+  await page.goto('/alerts');
+  await expect(page.getByText("The team 'Support' used 80% of its tokens.")).toBeVisible();
+  await page.getByLabel(/Warn when/).selectOption('90');
+  await expect.poll(() => percent).toBe(90);
+
+  await page.getByRole('button', { name: 'Add webhook' }).click();
+  const dialog = page.getByRole('dialog');
+  const add = dialog.getByRole('button', { name: 'Add webhook' });
+  await expect(add).toBeDisabled();
+  await dialog.getByLabel('Name', { exact: true }).fill('Ops');
+  await dialog.getByLabel('Sends to').selectOption('json');
+  await dialog.getByLabel('Address', { exact: true }).fill('https://hooks.example.com/abc');
+  await dialog.getByRole('checkbox', { name: /Wrong API keys/ }).uncheck();
+  await add.click();
+  await expect(page.getByRole('textbox', { name: 'Signing secret' })).toHaveValue('whsec_abc');
+  expect(sent[0]).toEqual({ name: 'Ops', url: 'https://hooks.example.com/abc', format: 'json', topics: ['limits', 'servers', 'errors'] });
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  await page.getByRole('button', { name: 'Send test' }).click();
+  await expect(page.getByText(/answered with status 404/)).toBeVisible();
+  await page.getByRole('button', { name: 'Edit Ops' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Night');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => sent[1]).toEqual({ name: 'Night', format: 'json', topics: ['limits', 'servers', 'errors'] });
+  await page.getByRole('button', { name: 'Delete Ops' }).click();
+  await page.getByRole('button', { name: 'Delete webhook' }).click();
+  await expect(page.getByText('No webhooks yet')).toBeVisible();
 });
 
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {

@@ -29,7 +29,7 @@ import {
   Coins,
   Network,
   ScrollText,
-  LogIn, Users2,
+  Bell, LogIn, Users2,
   Waypoints,
 } from 'lucide-react';
 import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
@@ -76,6 +76,7 @@ const navigationGroups = [
       { path: '/sign-on', icon: LogIn, label: 'Single Sign-On' },
       { path: '/usage', icon: Coins, label: 'Usage' },
       { path: '/metrics', icon: BarChart3, label: 'Metrics' },
+      { path: '/alerts', icon: Bell, label: 'Alerts' },
       { path: '/audit', icon: ScrollText, label: 'Audit Log' },
     ],
   },

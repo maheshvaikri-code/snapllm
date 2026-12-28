@@ -1,4 +1,4 @@
-// Backup and restore of settings, API keys, single sign-on, routes, servers and usage
+// Backup and restore of settings, API keys, single sign-on, routes, servers, alerts and usage
 
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -17,6 +17,7 @@ const PARTS: Record<BackupPart, { label: string; note: string; unit?: [string, s
   routes: { label: 'Routes', note: 'Replaces the current routes.', unit: ['route', 'routes'] },
   servers: { label: 'Servers', note: 'With their API keys.', unit: ['server', 'servers'] },
   usage: { label: 'Usage', note: 'Replaces what was counted since the backup.', unit: ['entry', 'entries'] },
+  alerts: { label: 'Alerts', note: 'Webhooks with their addresses.', unit: ['webhook', 'webhooks'] },
   document_keys: { label: 'Key for documents', note: 'Opens copied documents and contexts. Those that are here stay readable.' },
 };
 
@@ -34,8 +35,8 @@ export default function BackupCard({ disabled, canRestart, onRestart }: {
       <div>
         <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Backup</h2>
         <p className="text-sm text-surface-500">
-          One encrypted file with settings, API keys, single sign-on, routes, servers and usage. Models and
-          contexts are not in it. It has the key for your documents, but not the documents: copy the folder
+          One encrypted file with settings, API keys, single sign-on, routes, servers, alerts and usage. Models
+          and contexts are not in it. It has the key for your documents, but not the documents: copy the folder
           "documents" of the workspace as well.
         </p>
       </div>

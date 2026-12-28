@@ -1539,6 +1539,58 @@ export const deleteApiKey = async (id: string): Promise<void> => {
   await api.delete(`/keys/${encodeURIComponent(id)}`);
 };
 
+export type AlertTopic = 'limits' | 'servers' | 'errors' | 'security';
+export type WebhookFormat = 'json' | 'slack' | 'discord' | 'microsoft_teams';
+
+export interface Webhook {
+  id: string;
+  name: string;
+  enabled: boolean;
+  format: WebhookFormat;
+  topics: AlertTopic[];
+  /** Without the path, which can be a secret. Null if it cannot be decrypted */
+  address: string | null;
+  last_success: number | null;
+  problem: string | null;
+  waiting: number;
+}
+
+export interface WebhookSettings {
+  name?: string;
+  url?: string;
+  enabled?: boolean;
+  format?: WebhookFormat;
+  topics?: AlertTopic[];
+  new_signing_secret?: boolean;
+}
+
+export interface AlertState {
+  warn_at_percent: number;
+  webhooks: Webhook[];
+  recent: Array<{ id: string; type: string; time: number; message: string }>;
+  https_supported: boolean;
+  /** Why the settings could not be read. No alerts are sent then */
+  problem?: string | null;
+}
+
+export const getAlerts = async (): Promise<AlertState> => (await api.get('/alerts')).data;
+
+export const setWarnAtPercent = async (percent: number): Promise<void> => {
+  await api.post('/alerts', { warn_at_percent: percent });
+};
+
+/** Returns the signing secret if there is a new one. It cannot be read again. */
+export const saveWebhook = async (id: string | null, settings: WebhookSettings): Promise<string | null> =>
+  (await api.post(`/alerts/webhooks${id ? `/${encodeURIComponent(id)}` : ''}`, settings)).data.signing_secret ?? null;
+
+/** Returns why the test did not arrive, or null. */
+export const testWebhook = async (id: string): Promise<string | null> =>
+  (await api.post(`/alerts/webhooks/${encodeURIComponent(id)}/test`, {}, { timeout: 40000 })).data.problem;
+
+export const deleteWebhook = async (id: string): Promise<void> => {
+  await api.delete(`/alerts/webhooks/${encodeURIComponent(id)}`);
+};
+
 export const listTeams = async (): Promise<Team[]> => (await api.get('/teams')).data.teams;
 
 export const createTeam = async (settings: TeamSettings): Promise<Team> => (await api.post('/teams', settings)).data.team;
@@ -1732,7 +1784,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts';
 
 export interface BackupContent {
   created_at: number;

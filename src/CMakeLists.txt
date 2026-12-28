@@ -27,6 +27,8 @@ set(SNAPLLM_SOURCES
     server_limits.cpp
     answer_format.cpp           # JSON answers and required tool calls
     access_control.cpp          # Named API keys, limits and token usage
+    alert_rules.cpp             # What is worth an alert, and what a webhook gets
+    alerts.cpp                  # Looks for problems and reports them to webhooks
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
     chat_engine.cpp             # Several chats with one model at the same time
@@ -51,6 +53,7 @@ set(SNAPLLM_SOURCES
     sign_on.cpp                 # Signing in with a company account
     sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
+    server_alerts.cpp           # Alert and webhook endpoints
     server_access.cpp           # Named API key and usage endpoints
     server_documents.cpp        # Endpoints for collections of documents
     server_sign_on.cpp          # Single sign-on endpoints
@@ -369,6 +372,7 @@ if(BUILD_TESTING)
     add_executable(snapllm_backup_test
         ${CMAKE_SOURCE_DIR}/tests/backup_test.cpp
         access_control.cpp
+        alert_rules.cpp
         backup.cpp
         document_keys.cpp
         load_balancing.cpp
@@ -420,6 +424,29 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME sign_on COMMAND snapllm_sign_on_test)
+
+    add_executable(snapllm_alert_rules_test
+        ${CMAKE_SOURCE_DIR}/tests/alert_rules_test.cpp
+        alert_rules.cpp
+        remote_address.cpp
+        server_limits.cpp
+    )
+    target_include_directories(snapllm_alert_rules_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_alert_rules_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(WIN32)
+        target_link_libraries(snapllm_alert_rules_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_alert_rules_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_alert_rules_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME alert_rules COMMAND snapllm_alert_rules_test)
 
     add_executable(snapllm_context_persistence_test
         ${CMAKE_SOURCE_DIR}/tests/context_persistence_test.cpp

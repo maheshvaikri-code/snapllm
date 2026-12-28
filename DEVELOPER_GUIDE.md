@@ -373,7 +373,7 @@ and alerts to start from.
 | Metric | Meaning |
 |--------|---------|
 | `snapllm_http_requests_total` | Requests by `method`, `endpoint` and `status` |
-| `snapllm_errors_total` | Requests to models that failed |
+| `snapllm_errors_total` | Requests to models that failed, without refused ones |
 | `snapllm_first_token_seconds`, `snapllm_chat_seconds` | Histograms by `model`: time to the first token, and for the whole reply. Waiting for a free place is not included |
 | `snapllm_inferences_active`, `_waiting`, `_limit` | Requests that local models work on, that wait, and the maximum |
 | `snapllm_model_requests_total`, `_input_tokens_total`, `_cached_tokens_total`, `_output_tokens_total`, `_cost_dollars_total` | Use by `model` |
@@ -386,6 +386,83 @@ and alerts to start from.
 Counters start at 0 when the server starts, which Prometheus expects. They contain no
 prompts and no names of API keys; use `/api/v1/usage` for the use per key. `/health` needs
 no key and only tells whether the server runs.
+
+### Alerts
+
+SnapLLM looks for problems every 30 seconds. It shows them on the **Alerts** page and sends them
+to webhooks. Only admins can see and change this.
+
+```bash
+curl -X POST http://localhost:6930/api/v1/alerts/webhooks \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Ops", "url": "https://hooks.slack.com/services/...", "format": "slack"}'
+```
+
+| Topic | Type | When |
+|-------|------|------|
+| `limits` | `limit.warning` | 80% of a token limit or cloud budget is used. `POST /api/v1/alerts` with `warn_at_percent` changes this |
+| `limits` | `limit.refused` | This much is used, and a chat with a cloud model was refused because it could cost more than the rest |
+| `limits` | `limit.reached` | All of it is used |
+| `limits` | `limit.more` | More than 20 at once: how many others there are |
+| `servers` | `server.offline`, `server.online` | A connected server has not answered for a minute, or answers again |
+| `errors` | `requests.failing` | 10 requests to models failed within 10 minutes. Refused requests and full queues do not count. At most once per hour |
+| `security` | `access.many_wrong_keys` | An address sent more than 20 wrong API keys in a minute. At most once in 10 minutes |
+
+```mermaid
+sequenceDiagram
+    participant Snap as SnapLLM
+    participant Hook as Webhook
+    Snap->>Snap: Look at limits, servers and errors
+    Note over Snap: Only what is new since the last look
+    Snap->>Hook: POST with a signature
+    alt Answer 2xx
+        Hook-->>Snap: Done
+    else No answer, 408, 429 or 5xx
+        Snap->>Hook: Again after 10 s, 30 s, 2 min, 10 min, then every 30 min
+    end
+```
+
+- **Limits** are those of API keys, [teams](#teams), people who sign in, and cloud providers. Each is
+  reported once per day or month, also after a restart.
+- **Cloud providers** are only checked every 10 minutes, or 30 seconds after a chat that got no answer.
+- **`format`** is `json` (if left out), `slack`, `discord` or `microsoft_teams`. For Microsoft Teams,
+  use the address of a Teams workflow that posts to a channel when it gets a webhook request.
+- **`topics`** chooses what a webhook gets; without it, everything.
+- **`POST /api/v1/alerts/webhooks/{id}/test`** sends a test and returns the `problem`, if there is one.
+- An alert is tried for 24 hours, so it can arrive twice or late. Up to 100 wait for each webhook, only
+  in memory: a restart loses them. The Alerts page still shows the latest 50.
+- Alerts contain names of API keys, teams and servers, email addresses of people who are near their
+  limit, and the address that sent wrong keys. They never contain prompts, replies or keys. **Messages
+  leave your network** if the webhook is outside, also while cloud providers are off.
+
+Messages with the format `json` follow [Standard Webhooks](https://www.standardwebhooks.com), which has
+libraries for many languages:
+
+```json
+{"type": "limit.warning", "timestamp": "2026-12-28T17:53:47Z", "data": {
+  "message": "The team 'Support' used 80% of its cloud budget for this month: $40.00 of $50.00.",
+  "scope": "team", "id": "team_1a2b3c4d5e6f7a8b", "name": "Support", "unit": "usd",
+  "period": "month", "period_start": "2026-12-01", "used": 40.0, "limit": 50.0, "percent": 80}}
+```
+
+Check the signature, so that nobody else can send you alerts. The key is `signing_secret`, which is
+shown once when the webhook is created. `new_signing_secret: true` replaces it.
+
+```python
+import base64, hashlib, hmac, time
+
+def is_from_snapllm(headers, body: bytes, secret: str) -> bool:
+    sent = headers["webhook-timestamp"]
+    text = f"{headers['webhook-id']}.{sent}.".encode() + body
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    expected = "v1," + base64.b64encode(hmac.new(key, text, hashlib.sha256).digest()).decode()
+    return abs(time.time() - int(sent)) < 300 and hmac.compare_digest(headers["webhook-signature"], expected)
+```
+
+The same `webhook-id` means the same alert. **Safety:** addresses often contain a secret, so they are
+stored encrypted, and only their host is shown and recorded. Outside your network, `https://` is needed.
+Redirects are not followed, and link-local and cloud metadata addresses are refused.
 
 ### Audit Log
 
@@ -590,7 +667,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-single sign-on, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, webhooks, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -610,7 +687,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage` and `document_keys`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts` and `document_keys`.
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.

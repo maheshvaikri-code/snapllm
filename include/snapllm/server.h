@@ -67,6 +67,7 @@
 #include "document_store.h"
 #include "model_routes.h"
 #include "remote_servers.h"
+#include "alerts.h"
 #include "request_router.h"
 #include "sign_on.h"
 #include "context_manager.h"
@@ -232,6 +233,7 @@ private:
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
     WrongKeyCounter wrong_keys_;
+    std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -241,6 +243,11 @@ private:
     std::atomic<uint64_t> total_requests_{0};
     std::atomic<uint64_t> total_tokens_{0};
     std::atomic<uint64_t> total_errors_{0};
+    /// Without requests that were refused or that found everything busy, which any user could cause.
+    std::atomic<uint64_t> model_failures_{0};
+    void count_model_failure(int status) {
+        if (status == 500 || status == 502 || status == 504) model_failures_++;
+    }
 
     // HTTP-level inference gate: prevents concurrent inference from crashing GPU
     // Requests wait within the configured request budget; overload is rejected
@@ -380,6 +387,14 @@ private:
     void handle_team_create(const httplib::Request& req, httplib::Response& res);
     void handle_team_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_team_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    // Alerts (server_alerts.cpp)
+    alerts::Situation alert_situation() const;
+    void handle_alerts_get(const httplib::Request& req, httplib::Response& res);
+    void handle_alerts_save(const httplib::Request& req, httplib::Response& res);
+    /// Creates one if the id is empty.
+    void handle_webhook_save(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_webhook_test(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_webhook_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_people_list(const httplib::Request& req, httplib::Response& res);
     void handle_person_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
 

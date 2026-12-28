@@ -407,7 +407,7 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     text.family("snapllm_uptime_seconds", "gauge", "Seconds since the server started");
     text.sample(std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time_).count());
     text.family("snapllm_errors_total", "counter", "Requests to models that failed, also after a reply began");
-    text.sample(count(total_errors_.load()));
+    text.sample(count(model_failures_.load()));
 
     const auto gate = inference_gate_.state();
     text.family("snapllm_inferences_active", "gauge", "Requests that a local model works on");

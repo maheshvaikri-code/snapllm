@@ -1,6 +1,7 @@
 #include "snapllm/backup.h"
 
 #include "snapllm/access_control.h"
+#include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
@@ -129,6 +130,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "alerts") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = alerts::write(alerts::read(content, secrets), secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     if (part == "document_keys") {
         std::string problem;
         std::optional<std::string> stored;
@@ -158,7 +170,8 @@ std::optional<size_t> Backup::count(const std::string& part) const {
     const auto found = parts.find(part);
     if (found == parts.end() || part == "settings") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
-    const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys" : part.c_str();
+    const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys"
+                     : part == "alerts" ? "webhooks" : part.c_str();
     if (!content.is_object() || !content.contains(list) || !content[list].is_array()) return std::nullopt;
     if (part != "keys") return content[list].size();
     return static_cast<size_t>(std::count_if(content[list].begin(), content[list].end(), [](const json& key) {
@@ -196,6 +209,15 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = sign_on::write_plain(sign_on);
             }
+            if (part == "alerts") {
+                const auto settings = alerts::read(content, secrets);
+                for (const auto& webhook : settings.webhooks) {
+                    if (webhook.unreadable_url.empty() && webhook.unreadable_secret.empty()) continue;
+                    throw Failure("The webhook '" + webhook.name + "' cannot be decrypted. Enter its address "
+                                  "again and create a new signing secret, or delete it first.");
+                }
+                content = alerts::write_plain(settings);
+            }
             if (part == "document_keys") content = DocumentKeys::to_backup(content, secrets);
             const json parsed = json::parse(content, nullptr, false);
             if (!parsed.is_object()) throw Failure(file.filename().string() + " is damaged");
@@ -218,7 +240,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json, sign_on.json or document_keys.json is damaged";  // Only reading them throws something else
+        error = "servers.json, sign_on.json, alerts.json or document_keys.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }

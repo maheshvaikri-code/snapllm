@@ -10,6 +10,7 @@ access rules are checked; with a small chat model also the token accounting.
 import base64
 import csv
 import hashlib
+import hmac
 import http.client
 import http.server
 import io
@@ -1988,6 +1989,167 @@ def check_accounting(server, model):
     return after["rows"], cy
 
 
+class Receiver:
+    """Gets alerts. `status` is what it answers."""
+
+    def __init__(self):
+        owner = self
+        self.status, self.got = 204, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                owner.got.append((self.path, self.headers, body))
+                self.send_response(owner.status)
+                if owner.status == 302:
+                    self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}/hook/token-in-path?v=a%20b%2Fc,=="
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def wait(self, count, seconds=20):
+        deadline = time.time() + seconds
+        while len(self.got) < count and time.time() < deadline:
+            time.sleep(0.05)
+        return [json.loads(body) for _, _, body in self.got]
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def check_alerts(binary, home):
+    """Limits, wrong keys and their way to a webhook."""
+    folder = home / "alerting"
+    folder.mkdir()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    path, receiver = "/api/v1/alerts", Receiver()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        call = server.call
+        operator = call("POST", "/api/v1/keys", {"name": "Operator", "role": "operator"}, ADMIN)[1]["api_key"]
+        hook = {"name": "Ops", "url": receiver.url}
+        for method, target in (("GET", path), ("POST", path), ("POST", path + "/webhooks"), ("POST", path + "/webhooks/x"),
+                               ("POST", path + "/webhooks/x/test"), ("DELETE", path + "/webhooks/x")):
+            check(call(method, target, hook)[0] == 401 and call(method, target, hook, operator)[0] == 403, "only admins", target)
+        for bad in ({}, [], {"name": "x"}, {**hook, "url": "ftp://a"}, {**hook, "url": "https://user:pw@a/"}, {**hook, "topics": []},
+                    {**hook, "topics": ["x"]}, {**hook, "topics": "limits"}, {**hook, "format": "email"}, {**hook, "enabled": 1},
+                    {**hook, "secret": "mine"}, {**hook, "name": ""}, {**hook, "url": 5}):
+            check(call("POST", path + "/webhooks", bad, ADMIN)[0] == 400, "bad webhook", bad)
+        for bad in ({}, {"warn_at_percent": 0}, {"warn_at_percent": 101}, {"warn_at_percent": "80"}, {"warn_at_percent": 5.5}):
+            check(call("POST", path, bad, ADMIN)[0] == 400, "bad percent", bad)
+
+        status, made, _ = call("POST", path + "/webhooks", hook, ADMIN)
+        secret, own = made["signing_secret"], path + "/webhooks/" + made["webhook"]["id"]
+        check(status == 201 and secret.startswith("whsec_") and len(made["webhook"]["topics"]) == 4, "create a webhook", made)
+        shown = json.dumps(call("GET", path, key=ADMIN)[1])
+        check("token-in-path" not in shown and "whsec_" not in shown and "127.0.0.1" in shown, "secrets are not shown", shown)
+        check(call("POST", own + "/test", {}, ADMIN)[1] == {"status": "success", "problem": None}, "test")
+        target, headers, body = receiver.got[0]
+        signed = f"{headers['webhook-id']}.{headers['webhook-timestamp']}.".encode() + body
+        expected = base64.b64encode(hmac.new(base64.b64decode(secret[6:]), signed, "sha256").digest()).decode()
+        check(target == "/hook/token-in-path?v=a%20b%2Fc,==" and headers["webhook-signature"] == "v1," + expected and
+              abs(int(headers["webhook-timestamp"]) - time.time()) < 60, "signature", headers.items())
+
+        # It does not go where it should not
+        receiver.status = 302
+        reply = call("POST", own + "/test", {}, ADMIN)[1]
+        check("302" in reply["problem"] and len(receiver.got) == 2, "redirects are not followed", reply)
+        receiver.status = 204
+        for url in ("http://169.254.169.254/latest", "http://1.1.1.1/", "http://[fe80::1]/"):
+            other = call("POST", path + "/webhooks", {"name": "Other", "url": url, "enabled": False}, ADMIN)[1]["webhook"]["id"]
+            reply = call("POST", f"{path}/webhooks/{other}/test", {}, ADMIN)[1]
+            check(reply["problem"] and "status" not in reply["problem"], "address not allowed", (url, reply))
+            check(call("DELETE", f"{path}/webhooks/{other}", key=ADMIN)[0] == 200, "delete a webhook")
+        check(call("DELETE", path + "/webhooks/none", key=ADMIN)[0] == 404 and
+              call("POST", path + "/webhooks/none", {}, ADMIN)[0] == 404 and
+              call("POST", path + "/webhooks/none/test", {}, ADMIN)[0] == 404, "no such webhook")
+
+        # Refused requests are no failures of a model, whoever sends them
+        for _ in range(12):
+            check(call("POST", "/v1/chat/completions", {"model": "x", "messages": []}, operator, more={"X-SnapLLM-Via": ",,,,"})[0] == 508,
+                  "too many servers")
+        check("snapllm_errors_total 0\n" in call("GET", "/api/v1/metrics", key=ADMIN)[1], "no failures")
+
+        # Slack, which has no signature, and back
+        reply = call("POST", own, {"format": "slack"}, ADMIN)[1]
+        check("signing_secret" not in reply and call("POST", own + "/test", {}, ADMIN)[1]["problem"] is None, "slack", reply)
+        check(set(json.loads(receiver.got[-1][2])) == {"text"} and "webhook-signature" not in receiver.got[-1][1], "slack text")
+        check(call("POST", own, {"format": "json"}, ADMIN)[1]["signing_secret"] != secret, "a new signing secret")
+        check("signing_secret" not in call("POST", own, {"name": "Night shift"}, ADMIN)[1], "the secret is shown once")
+
+        # An alert waits while the webhook has a problem
+        receiver.got.clear()
+        receiver.status = 500
+        for _ in range(22):
+            call("GET", "/api/v1/me", key="wrong-key")
+        receiver.wait(1)
+        deadline = time.time() + 10
+        while not call("GET", path, key=ADMIN)[1]["webhooks"][0]["problem"] and time.time() < deadline:
+            time.sleep(0.05)
+        state = call("GET", path, key=ADMIN)[1]
+        check("500" in state["webhooks"][0]["problem"] and state["webhooks"][0]["waiting"] == 1 and
+              state["recent"][0]["type"] == "access.many_wrong_keys", "a problem is shown", state)
+        receiver.status = 204
+        call("POST", own, {"enabled": True}, ADMIN)
+        got = receiver.wait(2)
+        check(len(got) == 2 and got[0] == got[1] and got[1]["data"]["address"] == "127.0.0.1" and
+              receiver.got[0][1]["webhook-id"] == receiver.got[1][1]["webhook-id"], "sent again", got)
+
+        team = call("POST", "/api/v1/teams", {"name": "Support", "tokens_per_month": 1000}, ADMIN)[1]["team"]["id"]
+        log = call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"]
+        found = [(e["action"], e["target"]) for e in log]
+        check(any(a == "webhook.create" and t.startswith("Ops, to http://127.0.0.1:") for a, t in found) and
+              any(a == "webhook.delete" and t.endswith(" Other") for a, t in found) and
+              any(a == "webhook.update" and t.endswith("Ops, format slack") for a, t in found) and
+              not any("/test" in t for _, t in found) and
+              "token-in-path" not in json.dumps(log), "audit log", log[:5])
+    finally:
+        server.stop()
+
+    # Usage is there when the server starts
+    amount = {"requests": 1, "input_tokens": 800, "cached_tokens": 0, "output_tokens": 50, "latency_ms": 1.0, "cost": 0.0}
+    (folder / "usage.json").write_text(json.dumps({"version": 2, "last_used": {}, "rows": [
+        {"date": time.strftime("%Y-%m-%d"), "key_id": "admin", "model": "m", "team": team, **amount}]}))
+    (folder / "usage.json").chmod(0o600)
+    receiver.got.clear()
+    for start in range(2):
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        try:
+            if start == 0:
+                got = receiver.wait(1)
+                check(len(got) == 1 and got[0]["type"] == "limit.warning" and got[0]["data"]["name"] == "Support" and
+                      got[0]["data"]["percent"] == 85, "a team is near its limit", got)
+                check(server.call("POST", path, {"warn_at_percent": 90}, ADMIN)[0] == 200, "change the percent")
+                server.call("POST", path, {"warn_at_percent": 70}, ADMIN)
+                time.sleep(1)
+            else:
+                time.sleep(2)
+                before = len(receiver.got)
+                check(all(alert["type"] == "limit.warning" for alert in receiver.wait(before)) and before <= 2,
+                      "a restart does not report it again", receiver.wait(before))
+                check(server.call("GET", path, key=ADMIN)[1]["recent"][-1]["type"] == "access.many_wrong_keys", "recent alerts stay")
+        finally:
+            started = time.time()
+            server.stop()
+            check(time.time() - started < 10, "the server stops quickly")
+    (folder / "alerts.json").write_text('{"version": 99}')
+    (folder / "alerts.json").chmod(0o600)
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        check("newer version" in server.call("GET", path, key=ADMIN)[1]["problem"], "unreadable settings are shown")
+    finally:
+        server.stop()
+    receiver.stop()
+
+
 class LoginProvider:
     """Stands in for Google, Entra or Keycloak. `claims` is who signs in next."""
 
@@ -2441,6 +2603,7 @@ def main():
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
         check_first_start(binary, home)
+        check_alerts(binary, home)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
@@ -2456,9 +2619,10 @@ def main():
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
               b"box-secret" not in stored and b"cloud-secret" not in stored and
-              b"client-secret" not in stored, "no secrets or prompts on disk")
+              b"client-secret" not in stored and b"token-in-path" not in stored and b"whsec_" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
-            for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key"):
+            for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key", "alerts.json",
+                         "alerts_state.json"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:

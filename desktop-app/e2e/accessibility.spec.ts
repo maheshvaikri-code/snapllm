@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
   '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
-  '/batch', '/metrics', '/keys', '/teams', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
+  '/batch', '/metrics', '/keys', '/teams', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
 /** A server with one model, one key and one route */
@@ -27,6 +27,14 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
         id: 'k1', name: 'My app', hint: 'cdef', role: 'user', enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
         requests_per_minute: 5, tokens_per_day: 1000, tokens_per_month: 0, today: { ...none, total_tokens: 900 }, this_month: none,
       }],
+    }],
+    [/\/api\/v1\/alerts$/, {
+      warn_at_percent: 80, https_supported: false,
+      webhooks: [{
+        id: 'w1', name: 'Ops', enabled: false, format: 'slack', topics: ['limits'], address: 'https://hooks.slack.com:443',
+        last_success: 1770000000, problem: 'No connection', waiting: 2,
+      }],
+      recent: [{ id: 'a1', type: 'limit.warning', time: 1770000000, message: 'A limit is nearly used.' }],
     }],
     [/\/api\/v1\/teams$/, { teams: [{
       id: 't1', name: 'Support', enabled: false, keys: 1, created_at: 1, allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000,
@@ -68,7 +76,7 @@ for (const theme of ['light', 'dark'] as const) {
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
-    ['/keys', /New key/], ['/teams', /New team/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
+    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
     ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];

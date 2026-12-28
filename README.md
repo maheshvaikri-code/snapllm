@@ -63,10 +63,12 @@ flowchart LR
     subgraph snap["SnapLLM"]
         access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
         access --> records["Usage, audit log, metrics"]
+        records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
         routes --> engine["Local engine<br/>text, vision, images"]
         routes --> connect["Connected servers"]
     end
 
+    alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
     engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
     connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
     connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
@@ -120,6 +122,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **Teams** (new) | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
+| **Alerts** (new) | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
@@ -763,6 +766,8 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
 | GET | `/api/v1/people` | People who have signed in |
 | POST | `/api/v1/people/{id}` | Block or unblock a person |
+| GET, POST | `/api/v1/alerts` | Recent [alerts](DEVELOPER_GUIDE.md#alerts), webhooks, and when to warn |
+| POST, DELETE | `/api/v1/alerts/webhooks`, `/api/v1/alerts/webhooks/{id}` | Add, change or delete a webhook; `/test` at the end sends a test |
 | GET | `/api/v1/audit` | Who changed what, and wrong API keys |
 | GET | `/api/v1/metrics` | Counters for Prometheus |
 | POST | `/api/v1/backup`, `/api/v1/backup/check`, `/api/v1/backup/restore` | Make, check or restore an encrypted [backup](DEVELOPER_GUIDE.md#backup-and-restore) |
@@ -1049,7 +1054,7 @@ that its role can use.
 | **Overview** | Dashboard |
 | **Use** | Chat, Images, Vision, Contexts, Batch Processing |
 | **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
-| **Access & Usage** (new) | API Keys, Teams, Single Sign-On, Usage, Metrics, Audit Log |
+| **Access & Usage** (new) | API Keys, Teams, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 

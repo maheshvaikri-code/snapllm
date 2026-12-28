@@ -431,6 +431,10 @@ void check_teams(const fs::path& root) {
         const auto first = usage.reserve(a, "cloud", 0.0, 7.0, error);
         expect(first && !usage.reserve(b, "cloud", 0.0, 4.0, error) && error.find("team") != std::string::npos,
                "keys that chat at the same time share the budget");
+        using Budget = UsageStore::Budget;
+        expect(usage.budget_refused(Budget::Team, a.team, 10.0) && !usage.budget_refused(Budget::Key, a.team, 10.0) &&
+               !usage.budget_refused(Budget::Server, "cloud", 10.0), "whose budget was too small");
+        expect(!usage.budget_refused(Budget::Team, a.team, 20.0), "a new budget starts without refusals");
         expect(usage.reserve(b, "cloud", 0.0, 3.0, error) && !usage.reserve(b, "cloud", 0.0, 6.0, error),
                "the budget of the key counts too");
     }
