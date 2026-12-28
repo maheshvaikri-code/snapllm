@@ -20,7 +20,7 @@ import { Badge, Button, Card, EmptyState, SearchInput, Spinner } from '../compon
 // Models that are not for people to talk to
 const PURPOSE: Record<string, string> = {
   embedding: 'Finds passages in documents by meaning. It cannot chat.',
-  ranking: 'SnapLLM cannot use models of this kind yet.',
+  ranking: 'For programs that sort texts by how well they answer a question. It cannot chat.',
 };
 
 const USE: Record<string, { path: string; label: string }> = {

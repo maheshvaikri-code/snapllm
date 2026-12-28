@@ -1,6 +1,6 @@
 /**
  * @file embedding_engine.h
- * @brief Turns texts into vectors with a model that was made for it
+ * @brief Turns texts into vectors, or judges them, with a model that was made for it
  */
 
 #pragma once
@@ -23,9 +23,12 @@ namespace snapllm {
 enum class ModelPurpose {
     Text,
     Embeddings,
-    Ranking,                       ///< Judges how well a text fits a question; not usable yet
+    Ranking,                       ///< Judges how well a text fits a question
 };
-ModelPurpose model_purpose(const llama_model* model);
+/// `path` is the file of the model: some only show by their layers that they rank texts.
+ModelPurpose model_purpose(const llama_model* model, const std::string& path);
+/// Whether a file has the layer that turns a text into a judgement. It got lost in some.
+bool has_judging_layer(const std::string& path);
 
 /**
  * Computes many short texts in one step. Requests take turns after each step, so that a
@@ -38,13 +41,13 @@ public:
 
     /// `lease` keeps the model loaded. Texts have at most `text_size` tokens.
     /// Returns nothing if there is not enough memory.
-    static std::shared_ptr<EmbeddingEngine> create(llama_model* model, std::shared_ptr<void> lease,
-                                                   size_t text_size);
+    static std::shared_ptr<EmbeddingEngine> create(llama_model* model, ModelPurpose purpose,
+                                                   std::shared_ptr<void> lease, size_t text_size);
     ~EmbeddingEngine();
     EmbeddingEngine(const EmbeddingEngine&) = delete;
     EmbeddingEngine& operator=(const EmbeddingEngine&) = delete;
 
-    /// One vector of length 1 for each text. `keep_going` is asked before each step.
+    /// What the model returns for each text: a vector, or its judgements. `keep_going` is asked before each step.
     /// Returns false if it said no, or explains the `error`.
     bool run(const std::vector<std::vector<int32_t>>& texts, const std::function<bool()>& keep_going,
              std::vector<std::vector<float>>& vectors, std::string& error);
@@ -52,13 +55,14 @@ public:
     size_t text_size() const { return capacity_; }
 
 private:
-    EmbeddingEngine(llama_context* context, std::shared_ptr<void> lease, size_t capacity);
+    EmbeddingEngine(llama_context* context, std::shared_ptr<void> lease, size_t capacity, size_t width);
     bool compute(const std::vector<std::vector<int32_t>>& texts, size_t begin, size_t end,
                  std::vector<std::vector<float>>& vectors);
 
     llama_context* context_;
     std::shared_ptr<void> lease_;
     const size_t capacity_;        ///< Tokens of all texts in a step
+    const size_t width_;           ///< How many numbers there are for each text
 
     std::mutex mutex_;
     std::condition_variable turn_changed_;

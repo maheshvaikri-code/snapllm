@@ -30,7 +30,7 @@ enum class ModelType {
     VIDEO_DIFFUSION,    // Wan2.1, CogVideoX, AnimateDiff
     MULTIMODAL_VL,      // Vision-Language (LLaVA, Qwen-VL)
     EMBEDDING,          // Texts to vectors (llama.cpp)
-    RANKING,            // Judges how well texts fit a question (loads, but has no endpoint)
+    RANKING,            // Judges how well texts fit a question (for /v1/rerank)
     AUDIO_TTS,          // Text-to-Speech (future)
     AUDIO_STT,          // Speech-to-Text (future)
     UNKNOWN

@@ -197,6 +197,31 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/rerank',
+      description: 'Sort texts by how well they answer a question (compatible with Cohere, Jina and vLLM). The model must be made for this, such as bge-reranker-v2-m3 or Qwen3-Reranker. index is the place of the text in the request, from 0. Clients of Cohere can use /v2/rerank.',
+      requestBody: JSON.stringify({
+        model: 'bge-reranker-v2-m3',
+        query: 'What is the capital of France?',
+        documents: ['Lyon is a city in France.', 'Paris is the capital of France.'],
+        top_n: 1,
+      }, null, 2),
+      responseBody: JSON.stringify({
+        object: 'list',
+        model: 'bge-reranker-v2-m3',
+        results: [{ index: 1, relevance_score: 0.9998 }],
+        usage: { prompt_tokens: 34, total_tokens: 34 },
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/rerank \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "bge-reranker-v2-m3",
+    "query": "What is the capital of France?",
+    "documents": ["Lyon is a city in France.", "Paris is the capital of France."],
+    "top_n": 1
+  }'`,
+    },
+    {
+      method: 'POST',
       path: '/api/v1/collections/{id}/search',
       description: 'Find the passages of a document collection that fit a question. Collections are made on the Documents page or with POST /api/v1/collections. To get an answer from a model instead, add "collection": "<id>" to /v1/chat/completions; the reply then has the passages as sources.',
       requestBody: JSON.stringify({ question: 'When does the contract with Miller end?', limit: 5 }, null, 2),

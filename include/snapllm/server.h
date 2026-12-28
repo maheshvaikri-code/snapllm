@@ -11,6 +11,7 @@
  *   GET  /v1/models                   - List models (OpenAI format)
  *   POST /v1/chat/completions         - Chat completion (OpenAI format)
  *   POST /v1/embeddings               - Texts as vectors (OpenAI format)
+ *   POST /v1/rerank                   - Texts sorted by how well they answer a question
  *   *    /api/v1/collections           - Documents that can be searched
  *   POST /v1/messages                 - Messages API (Anthropic format) - Claude Code compatible
  *   GET  /api/v1/config               - Live and saved settings
@@ -308,6 +309,14 @@ private:
     void embed_texts(const httplib::Request& req, const Caller& caller, const ModelChoice& choice,
                      const std::vector<std::string>& texts, size_t dimensions,
                      std::vector<std::vector<float>>& vectors, ChatStats& stats, std::string& model);
+    /// The models that rank texts for this name. Sends an error and returns an empty choice if
+    /// there is none.
+    ModelChoice pick_ranking_models(const std::string& name, const Caller& caller,
+                                    const httplib::Request& req, httplib::Response& res);
+    /// Judges how well documents answer a query. `stats` has the error, and `model` the one that was used.
+    void rank_texts(const httplib::Request& req, const Caller& caller, const ModelChoice& choice,
+                    const std::string& query, const std::vector<std::string>& documents, size_t max_document_tokens,
+                    std::vector<float>& scores, ChatStats& stats, std::string& model);
     /// Chats with the best model. If it fails before it wrote anything, the next one
     /// takes over. `model` is the one in use, already while the callback runs.
     void chat_with_fallback(const ModelChoice& choice,
@@ -406,6 +415,7 @@ private:
 
     // Messages API (Anthropic-compatible) - Claude Code support
     void handle_embeddings(const httplib::Request& req, httplib::Response& res);
+    void handle_rerank(const httplib::Request& req, httplib::Response& res);
     void handle_messages(const httplib::Request& req, httplib::Response& res);
 
     // Model Management

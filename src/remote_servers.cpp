@@ -3,6 +3,7 @@
 #include "snapllm/remote_servers.h"
 
 #include "snapllm/embedding_request.h"
+#include "snapllm/ranking_request.h"
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -818,17 +819,17 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     callback("", -1, true);
 }
 
-void RemoteServers::embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
-                          const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats) {
+void RemoteServers::ask(const std::string& model, const std::string& path, json body, size_t bytes,
+                        const char* expected, const std::function<bool(const std::string&, size_t&)>& read,
+                        const ChatOptions& options, ChatStats& stats) {
     const auto target = find_target(model, options, stats);
     if (!target) return;
-    json body = {{"model", target->model}, {"input", texts}, {"encoding_format", "float"}};
-    if (dimensions > 0) body["dimensions"] = dimensions;
+    body["model"] = target->model;
 
     const auto start = Clock::now();
     std::string received;
     bool too_much = false;
-    const Reply reply = send(target->slot.entry.server, "POST", "/v1/embeddings",
+    const Reply reply = send(target->slot.entry.server, "POST", path,
                              body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
                              cloud_allowed_, !options.allow_cloud, timeout_seconds_,
                              [&](const char* data, size_t length) {
@@ -837,17 +838,41 @@ void RemoteServers::embed(const std::string& model, const std::vector<std::strin
                                  return !too_much;
                              });
     if (reply.status != 200) return fail(*target, failure_of(reply), stats);
-    size_t bytes = 0;
-    for (const auto& text : texts) bytes += text.size();
-    const bool valid = reply.complete && read_embedding_reply(received, texts.size(), vectors, stats.prompt_tokens);
+    const bool valid = reply.complete && read(received, stats.prompt_tokens);
     // Limits must also count for servers that do not report tokens
     if (stats.prompt_tokens == 0) stats.prompt_tokens = bytes / 4 + 1;
     if (target->priced) stats.cost = target->priced->cost(stats.prompt_tokens, 0, 0);
     if (too_much) return fail(*target, {"sent too much data. Send fewer texts at once", 502}, stats);
     if (!reply.complete) return fail(*target, {"stopped in the middle of the reply", 502, true}, stats);
-    if (!valid) return fail(*target, {"sent something that is not a list of embeddings", 502, true}, stats);
+    if (!valid) return fail(*target, {std::string("sent something that is not ") + expected, 502, true}, stats);
     stats.prefill_ms = elapsed_ms(start);
     chat_worked(target->slot.revision);
+}
+
+void RemoteServers::embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
+                          const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats) {
+    json body = {{"model", ""}, {"input", texts}, {"encoding_format", "float"}};
+    if (dimensions > 0) body["dimensions"] = dimensions;
+    size_t bytes = 0;
+    for (const auto& text : texts) bytes += text.size();
+    ask(model, "/v1/embeddings", std::move(body), bytes, "a list of embeddings",
+        [&](const std::string& reply, size_t& tokens) {
+            return read_embedding_reply(reply, texts.size(), vectors, tokens);
+        }, options, stats);
+}
+
+void RemoteServers::rank(const std::string& model, const std::string& query, const std::vector<std::string>& documents,
+                         size_t max_document_tokens, const ChatOptions& options, std::vector<float>& scores,
+                         ChatStats& stats) {
+    json body = {{"model", ""}, {"query", query}, {"documents", documents}, {"top_n", documents.size()},
+                 {"return_documents", false}};
+    if (max_document_tokens > 0) body["max_tokens_per_doc"] = max_document_tokens;
+    size_t bytes = 0;
+    for (const auto& document : documents) bytes += query.size() + document.size();
+    ask(model, "/v1/rerank", std::move(body), bytes, "a ranking of all documents",
+        [&](const std::string& reply, size_t& tokens) {
+            return read_ranking_reply(reply, documents.size(), scores, tokens);
+        }, options, stats);
 }
 
 std::optional<double> RemoteServers::highest_cost(const std::string& model, size_t texts, size_t bytes,

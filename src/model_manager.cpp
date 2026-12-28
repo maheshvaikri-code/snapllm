@@ -367,6 +367,17 @@ void ModelManager::embed(const std::string& model_name, const std::vector<std::s
     bridge_->embed(model_name, texts, dimensions, keep_going, vectors, stats);
 }
 
+void ModelManager::rank(const std::string& model_name, const std::string& query,
+                        const std::vector<std::string>& documents, size_t max_document_tokens,
+                        const std::function<bool()>& keep_going, std::vector<float>& scores, ChatStats& stats) {
+    if (!is_loaded(model_name) || !ensure_model_in_gpu(model_name)) {
+        stats.error = "Could not load model: " + model_name;
+        stats.error_status = 503;
+        return;
+    }
+    bridge_->rank(model_name, query, documents, max_document_tokens, keep_going, scores, stats);
+}
+
 void ModelManager::print_cache_stats() const {
     std::vector<std::string> models;
     std::string current_model;

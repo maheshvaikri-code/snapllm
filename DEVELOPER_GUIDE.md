@@ -62,6 +62,7 @@ http://localhost:6930
 | **OpenAI Compatibility** | `/v1/chat/completions` - Works with OpenAI SDKs |
 | **Anthropic Compatibility** | `/v1/messages` - Works with Claude Code and Anthropic SDK |
 | **Embeddings** | `/v1/embeddings` - Texts as vectors, to search documents by meaning |
+| **Ranking** | `/v1/rerank` - Texts sorted by how well they answer a question |
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
 | **Extended Thinking** | Step-by-step reasoning before response |
@@ -78,6 +79,7 @@ http://localhost:6930
 |--------|----------|-------------|
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
 | OpenAI | `/v1/embeddings` | openai-python, openai-node |
+| Cohere, Jina | `/v1/rerank`, `/v2/rerank` | cohere-python, LiteLLM |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
 | Native | `/api/v1/*` | Direct REST calls |
 
@@ -424,7 +426,7 @@ curl -X POST http://localhost:6930/api/v1/servers \
 ```
 
 A model of this server is then called `gpu-box/its-name`. Use that name in
-`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, [routes](#model-routes) and the allowed models
+`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, [routes](#model-routes) and the allowed models
 of an API key. A route with `gpu-box/big-model` first and a loaded model second keeps
 working when the other computer is off.
 
@@ -829,7 +831,45 @@ print(len(reply.data[0].embedding))
 - For models of other servers, SnapLLM needs `/v1/embeddings` there and passes the request on. It
   does not know which of their models make embeddings, so they are listed as text models.
 - To search documents without writing a program, see [Document Search](#document-search).
-- Models that rank texts can be loaded, but there is no endpoint for them yet.
+
+### Ranking
+
+A ranking model reads a question together with each text, and says how well the text answers it.
+Programs use it to sort the results of a search. It is slower than comparing embeddings, so give
+it only the best results of the search.
+
+```http
+POST /v1/rerank
+```
+
+Load a model that was made for this, such as `bge-reranker-v2-m3` or `Qwen3-Reranker`.
+
+```bash
+curl http://localhost:6930/v1/rerank \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "bge-reranker-v2-m3", "query": "What is the capital of Austria?",
+       "documents": ["Graz is a city.", "Vienna is the capital of Austria."]}'
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | A ranking model, `server/model`, or a route |
+| `query` | string | Yes | A question or words, at most 64 KB |
+| `documents` | array | Yes | Up to 1000 texts with at most 8 MB together. Also as `{"text": "..."}` |
+| `top_n` | integer | No | Return only the best ones |
+| `max_tokens_per_doc` | integer | No | Cut off longer texts. Without it, a text that is too long is refused |
+| `return_documents` | boolean | No | Return the texts as well (default: false) |
+
+- `results` has the best texts first. `index` is the place of the text in the request, from 0.
+- The format is that of Cohere, Jina and vLLM. Clients of Cohere can use `/v2/rerank`.
+- `relevance_score` is from 0 to 1 for local models. Other servers may use other numbers, and
+  scores of different models cannot be compared.
+- Texts are never treated as markup of the model, so a document cannot add instructions that way.
+- Some files on the internet were converted without the layer for ranking, and would return
+  meaningless scores. SnapLLM refuses them.
+- The question is read again with every text, and counts for limits and usage each time.
+- [Document Search](#document-search) does not use ranking. In our test, the right passage was
+  not among the five that a chat gets more often, and a search took 0.2 to 0.7 seconds longer.
 
 ### Messages API
 
@@ -1872,6 +1912,7 @@ demote_context(context_id, "cold")
 | `/v1/models` | GET | List models (OpenAI format) |
 | `/v1/chat/completions` | POST | Chat completion (OpenAI) |
 | `/v1/embeddings` | POST | Texts as vectors (OpenAI) |
+| `/v1/rerank`, `/v2/rerank` | POST | Texts sorted by how well they answer a question (Cohere, Jina) |
 | `/v1/messages` | POST | Messages API (Anthropic) |
 | `/api/v1/models` | GET | List models (extended) |
 | `/api/v1/models/load` | POST | Load a model |

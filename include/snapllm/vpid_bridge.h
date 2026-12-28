@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include <shared_mutex>
 #include <condition_variable>
@@ -454,6 +455,14 @@ public:
                const std::function<bool()>& keep_going, std::vector<std::vector<float>>& vectors,
                ChatStats& stats);
 
+    /**
+     * How well each document answers the query, from 0 to 1. Longer documents are cut off at
+     * `max_document_tokens` unless it is 0. `stats` gets the tokens and the time, or the error.
+     */
+    void rank(const std::string& model_name, const std::string& query, const std::vector<std::string>& documents,
+              size_t max_document_tokens, const std::function<bool()>& keep_going, std::vector<float>& scores,
+              ChatStats& stats);
+
     /** SHA-256 of a model's file; empty if it was not loaded. */
     std::string model_file_hash(const std::string& model_name) const;
 
@@ -477,6 +486,11 @@ private:
         const std::string group;
     };
     static std::vector<int32_t> tokenize_text(const llama_model* model, const std::string& text);
+    /// A loaded model that is made for something, or an error in `stats`.
+    const llama_model* model_for(ModelPurpose purpose, const std::string& model_name, ChatStats& stats);
+    bool read_texts(const std::string& model_name, const std::vector<std::vector<int32_t>>& tokens,
+                    const std::function<bool()>& keep_going, std::vector<std::vector<float>>& results,
+                    ChatStats& stats);
     std::shared_ptr<EmbeddingEngine> embedding_engine(const std::string& model_name, size_t text_size);
     std::mutex embedding_creation_mutex_;
     std::mutex embedding_engines_mutex_;
@@ -519,6 +533,8 @@ private:
     // Per-model storage
     std::unordered_map<std::string, std::shared_ptr<DequantCache>> model_caches_;  // model_name -> cache
     std::unordered_map<std::string, llama_model*> loaded_models_;  // model_name -> llama_model
+    std::unordered_map<std::string, ModelPurpose> purposes_;       // What they are made for
+    std::unordered_set<std::string> incomplete_rankers_;           // Ranking models without the layer for it
     std::unordered_map<std::string, std::string> model_file_hashes_;  // model_name -> SHA-256 of its file
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> model_access_times_;  // For LRU eviction
     mutable std::mutex models_mutex_;  // Mutable to allow locking in const methods

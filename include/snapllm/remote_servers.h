@@ -3,7 +3,7 @@
  * @brief Models on other servers: vLLM, SGLang, Ollama, another SnapLLM, ...
  *
  * They only need the OpenAI endpoints /v1/models and /v1/chat/completions, and for
- * embeddings /v1/embeddings. A model
+ * embeddings /v1/embeddings, for ranking /v1/rerank. A model
  * is called "<server>/<model>" here.
  */
 
@@ -12,6 +12,8 @@
 #include "snapllm/chat_message.h"
 #include "snapllm/chat_session.h"
 #include "snapllm/servers_file.h"
+
+#include "nlohmann/json.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -97,6 +99,10 @@ public:
     void embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
                const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats);
 
+    /// Judges how well documents answer a query. The scores are as the server sends them.
+    void rank(const std::string& model, const std::string& query, const std::vector<std::string>& documents,
+              size_t max_document_tokens, const ChatOptions& options, std::vector<float>& scores, ChatStats& stats);
+
 private:
     struct Slot {
         Entry entry;
@@ -124,6 +130,11 @@ private:
     };
     struct Reply;
 
+    /// Sends a request that is answered in one piece. `bytes` of text count if the server does
+    /// not report tokens. `read` returns false if the reply is not what was `expected`.
+    void ask(const std::string& model, const std::string& path, nlohmann::json body, size_t bytes,
+             const char* expected, const std::function<bool(const std::string&, size_t&)>& read,
+             const ChatOptions& options, ChatStats& stats);
     std::optional<Target> find_target(const std::string& model, const ChatOptions& options, ChatStats& stats) const;
     static Failure failure_of(const Reply& reply);
     void fail(const Target& target, const Failure& failure, ChatStats& stats);

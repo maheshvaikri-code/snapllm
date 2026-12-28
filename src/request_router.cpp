@@ -17,6 +17,7 @@ ModelType modality_type(const std::string& modality) {
     if (value == "image") return ModelType::IMAGE_DIFFUSION;
     if (value == "video") return ModelType::VIDEO_DIFFUSION;
     if (value == "embedding") return ModelType::EMBEDDING;
+    if (value == "ranking") return ModelType::RANKING;
     return ModelType::UNKNOWN;
 }
 

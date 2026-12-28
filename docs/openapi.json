@@ -216,6 +216,78 @@
         }
       }
     },
+    "/v1/rerank": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "rankTexts",
+        "summary": "Sort texts by how well they answer a question",
+        "description": "In the format of Cohere, Jina and vLLM. The model must be made for this. Scores of different models cannot be compared.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RankingRequest"},
+              "example": {"model": "bge-reranker-v2-m3", "query": "What is the capital of Austria?", "documents": ["Graz is a city.", "Vienna is the capital of Austria."], "top_n": 1}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The best texts first",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ranking"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v2/rerank": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "rankTextsV2",
+        "summary": "Sort texts by how well they answer a question, for clients of Cohere",
+        "description": "In the format of Cohere, Jina and vLLM. The model must be made for this. Scores of different models cannot be compared.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RankingRequest"},
+              "example": {"model": "bge-reranker-v2-m3", "query": "What is the capital of Austria?", "documents": ["Graz is a city.", "Vienna is the capital of Austria."], "top_n": 1}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The best texts first",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ranking"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/v1/messages": {
       "post": {
         "tags": ["Chat"],
@@ -2832,6 +2904,58 @@
             }
           },
           "model": {"type": "string", "description": "The model that was used"},
+          "usage": {
+            "type": "object",
+            "required": ["prompt_tokens", "total_tokens"],
+            "properties": {
+              "prompt_tokens": {"type": "integer", "minimum": 0},
+              "total_tokens": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      },
+      "RankingRequest": {
+        "type": "object",
+        "required": ["model", "query", "documents"],
+        "properties": {
+          "model": {"type": "string", "description": "A ranking model, or a route to some"},
+          "query": {"type": "string", "minLength": 1, "description": "A question or words, at most 64 KB"},
+          "documents": {
+            "description": "At most 8 MB together",
+            "type": "array", "minItems": 1, "maxItems": 1000,
+            "items": {
+              "anyOf": [
+                {"type": "string", "minLength": 1},
+                {"type": "object", "required": ["text"], "properties": {"text": {"type": "string", "minLength": 1}}}
+              ]
+            }
+          },
+          "top_n": {"type": ["integer", "null"], "minimum": 1, "description": "Return only the best. All if it is missing"},
+          "max_tokens_per_doc": {
+            "type": ["integer", "null"], "minimum": 1,
+            "description": "Cut off longer texts. If it is missing, a text that is too long for the model is refused"
+          },
+          "return_documents": {"type": ["boolean", "null"], "default": false, "description": "Return the texts as well"}
+        }
+      },
+      "Ranking": {
+        "type": "object",
+        "required": ["object", "model", "results", "usage"],
+        "properties": {
+          "object": {"const": "list"},
+          "model": {"type": "string", "description": "The model that was used"},
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "relevance_score"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0, "description": "The place of the text in the request, from 0"},
+                "relevance_score": {"type": "number", "description": "From 0 to 1 for models on this computer. Other servers may use other numbers"},
+                "document": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}
+              }
+            }
+          },
           "usage": {
             "type": "object",
             "required": ["prompt_tokens", "total_tokens"],

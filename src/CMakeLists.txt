@@ -34,6 +34,7 @@ set(SNAPLLM_SOURCES
     document_store.cpp          # Collections of documents on disk
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
+    ranking_request.cpp         # What /v1/rerank receives and returns
     inference_gate.cpp          # How much runs on the GPU at the same time
     load_balancing.cpp          # Which model of a route answers
     model_routes.cpp            # Names that stand for a list of models
@@ -316,6 +317,11 @@ if(BUILD_TESTING)
         embedding_request.cpp
     )
     target_include_directories(snapllm_embedding_request_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    add_executable(snapllm_ranking_request_test
+        ${CMAKE_SOURCE_DIR}/tests/ranking_request_test.cpp
+        ranking_request.cpp
+    )
+    target_include_directories(snapllm_ranking_request_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_document_search_test
         ${CMAKE_SOURCE_DIR}/tests/document_search_test.cpp
         document_search.cpp
@@ -338,7 +344,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audit_log document_search embedding_request inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
+    foreach(test answer_format audit_log document_search embedding_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
