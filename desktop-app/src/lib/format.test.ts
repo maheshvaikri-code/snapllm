@@ -17,7 +17,8 @@ describe('format', () => {
     expect([0, 0.5, 3.6, 1229].map(megabytes)).toEqual(['0 MB', '512 KB', '3.6 MB', '1.2 GB']);
   });
   it('names models', () => {
-    expect([undefined, 'llm', 'diffusion', 'vision'].map(modelType)).toEqual(['Text', 'Text', 'Images', 'Vision']);
+    expect([undefined, 'llm', 'embedding', 'diffusion', 'vision'].map(modelType))
+      .toEqual(['Text', 'Text', 'Embeddings', 'Images', 'Vision']);
     expect([{ device: 'gpu' }, { device: 'cpu' }, { device: 'remote', server: 'lab' }].map(modelPlace))
       .toEqual(['This computer, GPU', 'This computer, CPU', 'Server lab']);
   });

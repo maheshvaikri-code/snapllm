@@ -2,6 +2,7 @@
 
 #include "snapllm/remote_servers.h"
 
+#include "snapllm/embedding_request.h"
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -85,14 +86,6 @@ std::string error_text(const std::string& body) {
     return text;
 }
 
-struct Reply {
-    int status = 0;             ///< 0 if there was no answer
-    bool complete = false;      ///< The whole body arrived
-    std::string error_body;
-    std::string problem;        ///< Why there was no answer
-    int retry_after = 0;        ///< Seconds, 0 if not given
-};
-
 int read_seconds_header(const std::string& text) {
     const bool digits = !text.empty() && text.size() <= 6 &&
         std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
@@ -135,94 +128,6 @@ double read_price(const json& model, const char* field) {
     } catch (const std::exception&) {
         return 0.0;
     }
-}
-
-/// Sends a request and passes the body of a successful answer to `receive`.
-Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
-           const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
-           int read_seconds,
-           const std::function<bool(const char*, size_t)>& receive) {
-    Reply reply;
-    if (!server.unreadable_key.empty()) {
-        reply.problem = "The saved API key cannot be decrypted. Enter it again.";
-        return reply;
-    }
-    if (server.cloud && !cloud_allowed) {
-        reply.problem = "Cloud providers are switched off in Settings";
-        return reply;
-    }
-    if (server.cloud && local_only) {
-        reply.problem = "This chat may not leave the network";
-        return reply;
-    }
-    const auto url = parse_server_url(server.url, reply.problem);
-    if (!url) return reply;
-    if (url->https && !RemoteServers::https_supported()) {
-        reply.problem = "This build of SnapLLM cannot use https:// addresses";
-        return reply;
-    }
-    const auto address = resolve_allowed(*url, server.cloud, reply.problem);
-    if (!address) return reply;
-
-    httplib::Client client(url->origin());
-    if (!client.is_valid()) {
-        reply.problem = "The connection could not be set up";
-        return reply;
-    }
-    client.set_direct_hostname_addr_map({{url->host, *address}});
-    client.set_follow_location(false);  // It could lead to an address that is not allowed
-    client.set_connection_timeout(kConnectSeconds);
-    client.set_write_timeout(30);
-    client.set_read_timeout(read_seconds);
-
-    httplib::Request request;
-    request.method = method;
-    request.path = url->path + path;
-    request.headers = {{"Accept", "application/json, text/event-stream"},
-                       {"User-Agent", "SnapLLM"}};
-    if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
-    if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
-    if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers
-        request.set_header("x-api-key", server.api_key);
-        request.set_header("anthropic-version", "2023-06-01");
-    }
-    if (!server.api_key.empty()) request.set_header("Authorization", "Bearer " + server.api_key);
-    if (!body.empty()) {
-        request.body = body;
-        request.set_header("Content-Type", "application/json");
-    }
-    request.response_handler = [&](const httplib::Response& response) {
-        reply.status = response.status;
-        reply.retry_after = read_seconds_header(response.get_header_value("Retry-After"));
-        return true;
-    };
-    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
-        if (reply.status == 200) return receive(data, length);
-        reply.error_body.append(data, std::min(length, kMaxErrorBytes - reply.error_body.size()));
-        return reply.error_body.size() < kMaxErrorBytes;
-    };
-    const auto result = client.send(request);
-    reply.complete = static_cast<bool>(result);
-    if (reply.status == 0) {
-        switch (result.error()) {
-            case httplib::Error::ConnectionTimeout:
-            case httplib::Error::Connection:
-                reply.problem = "No connection. Is it running, and is the address right?";
-                break;
-            case httplib::Error::Read:
-                reply.problem = "It did not answer in time";
-                break;
-            case httplib::Error::SSLConnection:
-            case httplib::Error::SSLLoadingCerts:
-            case httplib::Error::SSLServerVerification:
-            case httplib::Error::SSLServerHostnameVerification:
-                reply.problem = "Its https certificate is not trusted";
-                break;
-            default:
-                reply.problem = "The connection failed: " + httplib::to_string(result.error());
-        }
-    }
-    return reply;
 }
 
 /// Turns the event stream of a chat into text, with reasoning in <think> tags as
@@ -340,6 +245,102 @@ private:
 };
 
 }  // namespace
+
+struct RemoteServers::Reply {
+    int status = 0;             ///< 0 if there was no answer
+    bool complete = false;      ///< The whole body arrived
+    std::string error_body;
+    std::string problem;        ///< Why there was no answer
+    int retry_after = 0;        ///< Seconds, 0 if not given
+};
+
+/// Sends a request and passes the body of a successful answer to `receive`.
+RemoteServers::Reply RemoteServers::send(
+    const RemoteServer& server, const std::string& method, const std::string& path, const std::string& body,
+    const std::string& via, bool cloud_allowed, bool local_only, int read_seconds,
+    const std::function<bool(const char*, size_t)>& receive) {
+    Reply reply;
+    if (!server.unreadable_key.empty()) {
+        reply.problem = "The saved API key cannot be decrypted. Enter it again.";
+        return reply;
+    }
+    if (server.cloud && !cloud_allowed) {
+        reply.problem = "Cloud providers are switched off in Settings";
+        return reply;
+    }
+    if (server.cloud && local_only) {
+        reply.problem = "This request may not leave the network";
+        return reply;
+    }
+    const auto url = parse_server_url(server.url, reply.problem);
+    if (!url) return reply;
+    if (url->https && !RemoteServers::https_supported()) {
+        reply.problem = "This build of SnapLLM cannot use https:// addresses";
+        return reply;
+    }
+    const auto address = resolve_allowed(*url, server.cloud, reply.problem);
+    if (!address) return reply;
+
+    httplib::Client client(url->origin());
+    if (!client.is_valid()) {
+        reply.problem = "The connection could not be set up";
+        return reply;
+    }
+    client.set_direct_hostname_addr_map({{url->host, *address}});
+    client.set_follow_location(false);  // It could lead to an address that is not allowed
+    client.set_connection_timeout(kConnectSeconds);
+    client.set_write_timeout(30);
+    client.set_read_timeout(read_seconds);
+
+    httplib::Request request;
+    request.method = method;
+    request.path = url->path + path;
+    request.headers = {{"Accept", "application/json, text/event-stream"},
+                       {"User-Agent", "SnapLLM"}};
+    if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
+    if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
+    if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers
+        request.set_header("x-api-key", server.api_key);
+        request.set_header("anthropic-version", "2023-06-01");
+    }
+    if (!server.api_key.empty()) request.set_header("Authorization", "Bearer " + server.api_key);
+    if (!body.empty()) {
+        request.body = body;
+        request.set_header("Content-Type", "application/json");
+    }
+    request.response_handler = [&](const httplib::Response& response) {
+        reply.status = response.status;
+        reply.retry_after = read_seconds_header(response.get_header_value("Retry-After"));
+        return true;
+    };
+    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        if (reply.status == 200) return receive(data, length);
+        reply.error_body.append(data, std::min(length, kMaxErrorBytes - reply.error_body.size()));
+        return reply.error_body.size() < kMaxErrorBytes;
+    };
+    const auto result = client.send(request);
+    reply.complete = static_cast<bool>(result);
+    if (reply.status == 0) {
+        switch (result.error()) {
+            case httplib::Error::ConnectionTimeout:
+            case httplib::Error::Connection:
+                reply.problem = "No connection. Is it running, and is the address right?";
+                break;
+            case httplib::Error::Read:
+                reply.problem = "It did not answer in time";
+                break;
+            case httplib::Error::SSLConnection:
+            case httplib::Error::SSLLoadingCerts:
+            case httplib::Error::SSLServerVerification:
+            case httplib::Error::SSLServerHostnameVerification:
+                reply.problem = "Its https certificate is not trusted";
+                break;
+            default:
+                reply.problem = "The connection failed: " + httplib::to_string(result.error());
+        }
+    }
+    return reply;
+}
 
 bool RemoteServers::https_supported() {
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -689,48 +690,82 @@ void RemoteServers::chat_failed(uint64_t revision, const std::string& reason, in
 }
 
 // =============================================================================
-// Chat
+// Requests to a model
 // =============================================================================
+
+std::string RemoteServers::via(const ChatOptions& options) const {
+    return options.via.empty() ? instance_id_ : options.via + "," + instance_id_;
+}
+
+std::optional<RemoteServers::Target> RemoteServers::find_target(
+    const std::string& model, const ChatOptions& options, ChatStats& stats) const {
+    const size_t slash = model.find('/');
+    const std::string server_name = model.substr(0, slash);
+    std::optional<Target> target;
+    if (slash != std::string::npos) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& slot : slots_) {
+            if (slot.entry.server.name == server_name && slot.entry.server.enabled) {
+                target = Target{slot, model.substr(slash + 1), {}};
+            }
+        }
+    }
+    const auto refuse = [&](int status, const std::string& reason) {
+        stats.error = "The server '" + server_name + "' " + reason;
+        stats.error_status = status;
+        return std::nullopt;
+    };
+    if (!target) return refuse(502, "is not connected");
+    const RemoteServer& server = target->slot.entry.server;
+    for (const auto& candidate : server.cloud_models) {
+        if (candidate.name == target->model) target->priced = candidate;
+    }
+    if (server.cloud && (!cloud_allowed_ || !options.allow_cloud || !target->priced)) {
+        return refuse(403, !cloud_allowed_ ? "is a cloud provider, and those are switched off in Settings"
+                           : !options.allow_cloud ? "is a cloud provider, and this request may not leave the network"
+                                                  : "has no model '" + target->model + "' that may be used");
+    }
+    return target;
+}
+
+RemoteServers::Failure RemoteServers::failure_of(const Reply& reply) {
+    if (reply.status == 0) return {"could not be reached", 502, true, 0, reply.problem};
+    const std::string text = error_text(reply.error_body);
+    const std::string details = text.empty() ? "" : ": " + text;
+    const std::string answered = "answered with status " + std::to_string(reply.status) + details;
+    switch (reply.status) {
+        case 401: case 403: return {"refused its API key"};
+        case 508: return {"leads back to this SnapLLM", 508};
+        case 429: case 503:
+            return {"is busy" + details, 503, true,
+                    std::min(reply.retry_after > 0 ? reply.retry_after : kBusySeconds, kMaxBusySeconds)};
+        case 400: case 413: case 422: return {"refused the request" + details, 400};
+        default: return {answered, 502, reply.status >= 500};
+    }
+}
+
+void RemoteServers::fail(const Target& target, const Failure& failure, ChatStats& stats) {
+    stats.error = "The server '" + target.slot.entry.server.name + "' " + failure.reason;
+    stats.error_status = failure.status;
+    if (!failure.offline.empty()) {
+        RemoteServerStatus offline;
+        offline.state = RemoteServerStatus::State::Offline;
+        offline.error = failure.offline;
+        offline.checked_at = unix_time();
+        set_status(target.slot.revision, std::move(offline));  // Until the next check
+    }
+    if (!failure.passing) return;
+    stats.may_retry = true;
+    chat_failed(target.slot.revision, failure.reason, failure.busy_seconds);
+}
 
 void RemoteServers::chat(const std::string& model, const std::vector<ChatMessageData>& messages,
                          const TokenCallback& callback, const ChatOptions& options, ChatStats& stats) {
-    const size_t slash = model.find('/');
-    const std::string server_name = model.substr(0, slash);
-    std::optional<Slot> slot;
-    if (slash != std::string::npos) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& candidate : slots_) {
-            if (candidate.entry.server.name == server_name && candidate.entry.server.enabled) slot = candidate;
-        }
-    }
-    const auto fail = [&](int status, const std::string& error) {
-        stats.error = "The server '" + server_name + "' " + error;
-        stats.error_status = status;
-    };
-    // Something that can be over soon. Too much of it pauses the server.
-    const auto fail_for_now = [&](int status, const std::string& error, int busy_seconds = 0) {
-        fail(status, error);
-        stats.may_retry = true;
-        chat_failed(slot->revision, error, busy_seconds);
-    };
-    if (!slot) {
-        fail(502, "is not connected");
-        return;
-    }
-    const RemoteServer& server = slot->entry.server;
-    const std::string model_name = model.substr(slash + 1);
-    const CloudModel* priced = nullptr;
-    for (const auto& candidate : server.cloud_models) {
-        if (candidate.name == model_name) priced = &candidate;
-    }
-    if (server.cloud && (!cloud_allowed_ || !options.allow_cloud || !priced)) {
-        fail(403, !cloud_allowed_ ? "is a cloud provider, and those are switched off in Settings"
-                  : !options.allow_cloud ? "is a cloud provider, and this chat may not leave the network"
-                                         : "has no model '" + model_name + "' that may be used");
-        return;
-    }
+    const auto target = find_target(model, options, stats);
+    if (!target) return;
+    const RemoteServer& server = target->slot.entry.server;
 
-    json body = {{"model", model_name}, {"messages", json::array()}, {"stream", true}};
+    json body = {{"model", target->model}, {"messages", json::array()}, {"stream", true}};
     if (server.cloud) {
         const ProviderRules rules = rules_of(server.url);
         body[rules.token_limit] = options.max_tokens;
@@ -764,36 +799,11 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         }
         return callback(text, 0, false);
     });
-    const std::string via = options.via.empty() ? instance_id_ : options.via + "," + instance_id_;
-    const Reply reply = send(slot->entry.server, "POST", "/v1/chat/completions",
-                             body.dump(-1, ' ', false, json::error_handler_t::replace), via,
+    const Reply reply = send(server, "POST", "/v1/chat/completions",
+                             body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
                              cloud_allowed_, !options.allow_cloud, timeout_seconds_,
                              [&](const char* data, size_t length) { return stream.push(data, length); });
-
-    if (reply.status == 0) {
-        RemoteServerStatus offline;
-        offline.state = RemoteServerStatus::State::Offline;
-        offline.error = reply.problem;
-        offline.checked_at = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        set_status(slot->revision, std::move(offline));  // Until the next check
-        fail_for_now(502, "could not be reached");
-        return;
-    }
-    if (reply.status != 200) {
-        const std::string text = error_text(reply.error_body);
-        const std::string details = text.empty() ? "" : ": " + text;
-        if (reply.status == 401 || reply.status == 403) fail(502, "refused its API key");
-        else if (reply.status == 508) fail(508, "leads back to this SnapLLM");
-        else if (reply.status == 429 || reply.status == 503) {
-            const int seconds = reply.retry_after > 0 ? reply.retry_after : kBusySeconds;
-            fail_for_now(503, "is busy" + details, std::min(seconds, kMaxBusySeconds));
-        }
-        else if (reply.status == 400 || reply.status == 413 || reply.status == 422) fail(400, "refused the request" + details);
-        else if (reply.status >= 500) fail_for_now(502, "answered with status " + std::to_string(reply.status) + details);
-        else fail(502, "answered with status " + std::to_string(reply.status) + details);
-        return;
-    }
+    if (reply.status != 200) return fail(*target, failure_of(reply), stats);
     stream.finish();
     if (first) stats.generation_ms = elapsed_ms(*first);
     if (!stream.has_usage()) {
@@ -801,26 +811,55 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
         stats.prompt_tokens = prompt_bytes / 4 + 1;
         stats.generated_tokens = stream.pieces();
     }
-    if (priced) stats.cost = priced->cost(stats.prompt_tokens, stats.reused_tokens, stats.generated_tokens);
-    if (!stream.error().empty()) {
-        fail_for_now(502, stream.error());
-        return;
-    }
-    chat_worked(slot->revision);
+    if (target->priced) stats.cost = target->priced->cost(stats.prompt_tokens, stats.reused_tokens, stats.generated_tokens);
+    if (!stream.error().empty()) return fail(*target, {stream.error(), 502, true}, stats);
+    chat_worked(target->slot.revision);
     if (stream.stopped()) stats.hit_length_limit = false;
     callback("", -1, true);
 }
 
-std::optional<double> RemoteServers::highest_cost(
-    const std::string& model, const std::vector<ChatMessageData>& messages, int max_tokens) const {
+void RemoteServers::embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
+                          const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats) {
+    const auto target = find_target(model, options, stats);
+    if (!target) return;
+    json body = {{"model", target->model}, {"input", texts}, {"encoding_format", "float"}};
+    if (dimensions > 0) body["dimensions"] = dimensions;
+
+    const auto start = Clock::now();
+    std::string received;
+    bool too_much = false;
+    const Reply reply = send(target->slot.entry.server, "POST", "/v1/embeddings",
+                             body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
+                             cloud_allowed_, !options.allow_cloud, timeout_seconds_,
+                             [&](const char* data, size_t length) {
+                                 too_much = received.size() + length > kMaxReplyBytes;
+                                 if (!too_much) received.append(data, length);
+                                 return !too_much;
+                             });
+    if (reply.status != 200) return fail(*target, failure_of(reply), stats);
+    size_t bytes = 0;
+    for (const auto& text : texts) bytes += text.size();
+    const bool valid = reply.complete && read_embedding_reply(received, texts.size(), vectors, stats.prompt_tokens);
+    // Limits must also count for servers that do not report tokens
+    if (stats.prompt_tokens == 0) stats.prompt_tokens = bytes / 4 + 1;
+    if (target->priced) stats.cost = target->priced->cost(stats.prompt_tokens, 0, 0);
+    if (too_much) return fail(*target, {"sent too much data. Send fewer texts at once", 502}, stats);
+    if (!reply.complete) return fail(*target, {"stopped in the middle of the reply", 502, true}, stats);
+    if (!valid) return fail(*target, {"sent something that is not a list of embeddings", 502, true}, stats);
+    stats.prefill_ms = elapsed_ms(start);
+    chat_worked(target->slot.revision);
+}
+
+std::optional<double> RemoteServers::highest_cost(const std::string& model, size_t texts, size_t bytes,
+                                                  int max_tokens) const {
     const auto entry = server_of(model);
     if (!entry || !entry->server.cloud) return std::nullopt;
     const std::string name = model.substr(entry->server.name.size() + 1);
-    size_t bytes = 0;
-    for (const auto& message : messages) bytes += message.content.size() + 16;
     for (const auto& priced : entry->server.cloud_models) {
         // Text rarely has more than one token for every two bytes
-        if (priced.name == name) return priced.cost(bytes / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens)));
+        if (priced.name == name) {
+            return priced.cost((bytes + texts * 16) / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens)));
+        }
     }
     return 0.0;  // Refused later
 }

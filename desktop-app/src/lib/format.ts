@@ -32,7 +32,9 @@ export const megabytes = (value: number): string => {
   return value > 0 ? `${Math.max(1, Math.round(value * 1024))} KB` : '0 MB';
 };
 
-const MODEL_TYPES: Record<string, string> = { llm: 'Text', diffusion: 'Images', vision: 'Vision' };
+const MODEL_TYPES: Record<string, string> = {
+  llm: 'Text', embedding: 'Embeddings', ranking: 'Ranking', diffusion: 'Images', vision: 'Vision',
+};
 
 export const modelType = (type: string | undefined): string => MODEL_TYPES[type ?? 'llm'] ?? 'Text';
 

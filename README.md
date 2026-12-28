@@ -102,6 +102,7 @@ until an admin allows them.
 |---------|--------------|
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
+| **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
 | **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
@@ -225,6 +226,33 @@ sequenceDiagram
 
 This guarantees the form, not that the content is right.
 
+### Searching your own documents
+
+The program that searches keeps the vectors; SnapLLM computes them and writes the answer.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Embed as Embedding model
+    participant Chat as Chat model
+
+    App->>Snap: /v1/embeddings with parts of the documents
+    Snap->>Embed: Many short texts in one step
+    Embed-->>App: One vector for each part
+    Note over App: Saves them once
+    App->>Snap: /v1/embeddings with a question
+    Snap->>Embed: The question
+    Embed-->>App: Its vector
+    App->>App: Find the parts with the closest vectors
+    App->>Snap: Chat with these parts and the question
+    Snap->>Chat: Messages
+    Chat-->>App: Answer
+```
+
+Both models can stay loaded. Vectors of different models cannot be compared, so a route is refused
+here if its models differ.
+
 ### A chat with a cloud provider
 
 ```mermaid
@@ -308,6 +336,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   Qwen3-8B wrote its first word after 142 ms, close to the 132 ms without a change.
 - **Connected servers:** a chat passed on to a second SnapLLM on the same computer started
   0.3 ms later than a direct one. Your network adds its own delay.
+- **Embeddings** (27 December, two runs, parts of about 155 tokens): nomic-embed-text v1.5 (Q8_0) made
+  about 190 per second and answered a short question in 3 ms. Qwen3-Embedding 0.6B (Q8_0) made about
+  60 per second and took 13 ms.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -689,6 +720,7 @@ A key has a role: user, viewer, operator or admin; see
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/v1/chat/completions` | Chat completion (OpenAI) |
+| POST | `/v1/embeddings` | Texts as vectors (OpenAI) |
 | POST | `/v1/messages` | Chat (Anthropic, Claude Code) |
 | POST | `/api/v1/generate` | Text generation |
 | POST | `/api/v1/generate/batch` | Batch generation |

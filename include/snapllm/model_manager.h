@@ -111,6 +111,11 @@ public:
                                  const std::string& query, const ChatOptions& options,
                                  const TokenCallback& callback, ChatStats& stats);
 
+    /** Turn texts into vectors. See VPIDBridge::embed. */
+    void embed(const std::string& model_name, const std::vector<std::string>& texts, size_t dimensions,
+               const std::function<bool()>& keep_going, std::vector<std::vector<float>>& vectors,
+               ChatStats& stats);
+
     // Reserved compatibility surface; throws because cache-only inference is
     // not implemented.
     std::string run_inference_from_cache(const std::string& model_name,
@@ -174,9 +179,13 @@ private:
     std::string current_model_;
     std::unordered_set<std::string> loaded_models_;
     std::unordered_map<std::string, std::string> model_paths_;  // model_name -> gguf_path for auto-reload
+    std::unordered_map<std::string, ModelPurpose> purposes_;  // Of the loaded models, also while evicted
     bool prompt_cache_enabled_ = true;
     mutable std::mutex state_mutex_;
     mutable std::mutex lifecycle_mutex_;
+
+    /// Why a model cannot write text; empty if it can.
+    std::string no_text_reason(const std::string& name) const;
 
     // Auto-reload evicted model from disk cache
     bool ensure_model_in_gpu(const std::string& name);

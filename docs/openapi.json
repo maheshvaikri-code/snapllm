@@ -177,6 +177,42 @@
         }
       }
     },
+    "/v1/embeddings": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "createEmbeddings",
+        "summary": "Turn texts into vectors, in the format of OpenAI",
+        "description": "Texts with a similar meaning get similar vectors, which programs use to search documents. The model must be made for this. A route can be used if all of its models are the same one on different servers.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/EmbeddingRequest"},
+              "example": {"model": "nomic-embed-text", "input": ["search_document: Vienna is the capital of Austria."]}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One vector for each text, in the same order",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Embeddings"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/v1/messages": {
       "post": {
         "tags": ["Chat"],
@@ -427,7 +463,7 @@
             "name": "type",
             "in": "query",
             "schema": {"type": "string"},
-            "description": "`llm`, `diffusion` or `vision`"
+            "description": "`llm`, `embedding`, `ranking`, `diffusion` or `vision`"
           }
         ],
         "responses": {
@@ -510,6 +546,7 @@
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
+          "422": {"description": "The model cannot write text", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "429": {"$ref": "#/components/responses/429"},
           "default": {"$ref": "#/components/responses/500"}
         }
@@ -2418,6 +2455,59 @@
         ],
         "description": "One event of a streamed answer. The last chunk has `usage`; after it, `data: [DONE]` follows. An error that happens after the start is sent as an event."
       },
+      "EmbeddingRequest": {
+        "type": "object",
+        "required": ["model", "input"],
+        "properties": {
+          "model": {"type": "string", "description": "An embedding model, or a route to one"},
+          "input": {
+            "description": "At most 8 MB together. Token numbers are not accepted.",
+            "anyOf": [
+              {"type": "string", "minLength": 1},
+              {"type": "array", "minItems": 1, "maxItems": 2048, "items": {"type": "string", "minLength": 1}}
+            ]
+          },
+          "dimensions": {
+            "type": ["integer", "null"], "minimum": 1, "maximum": 65536,
+            "description": "Shorten the vectors. Only useful for models that were trained for it."
+          },
+          "encoding_format": {
+            "type": ["string", "null"], "enum": ["float", "base64", null], "default": "float",
+            "description": "`base64` has the numbers as 32-bit floats, lowest byte first; it is smaller and faster"
+          }
+        }
+      },
+      "Embeddings": {
+        "type": "object",
+        "required": ["object", "data", "model", "usage"],
+        "properties": {
+          "object": {"const": "list"},
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["object", "index", "embedding"],
+              "properties": {
+                "object": {"const": "embedding"},
+                "index": {"type": "integer", "minimum": 0},
+                "embedding": {
+                  "description": "Vectors of models on this computer have length 1",
+                  "anyOf": [{"type": "array", "items": {"type": "number"}}, {"type": "string"}]
+                }
+              }
+            }
+          },
+          "model": {"type": "string", "description": "The model that was used"},
+          "usage": {
+            "type": "object",
+            "required": ["prompt_tokens", "total_tokens"],
+            "properties": {
+              "prompt_tokens": {"type": "integer", "minimum": 0},
+              "total_tokens": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      },
       "MessagesRequest": {
         "type": "object",
         "required": ["messages"],
@@ -2689,7 +2779,7 @@
               "properties": {
                 "id": {"type": "string"},
                 "name": {"type": "string"},
-                "type": {"type": "string", "enum": ["llm", "diffusion", "vision"]},
+                "type": {"type": "string", "enum": ["llm", "embedding", "ranking", "diffusion", "vision"]},
                 "active": {"type": "boolean", "description": "Answers if a request names no model"},
                 "throughput_toks": {"type": "number", "description": "Tokens per second of the last answer"},
                 "status": {"const": "loaded"},
@@ -2715,7 +2805,7 @@
           "path": {"type": "string", "description": "Same as `file_path`"},
           "model_type": {
             "type": "string",
-            "enum": ["auto", "llm", "text", "diffusion", "sd", "vision", "vl", "video"],
+            "enum": ["auto", "llm", "text", "embedding", "diffusion", "sd", "vision", "vl", "video"],
             "default": "auto"
           },
           "strategy": {"type": "string", "enum": ["auto", "cpu", "gpu"], "default": "auto"},

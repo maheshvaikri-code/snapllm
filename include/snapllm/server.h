@@ -10,6 +10,7 @@
  *   GET  /health                      - Server health check
  *   GET  /v1/models                   - List models (OpenAI format)
  *   POST /v1/chat/completions         - Chat completion (OpenAI format)
+ *   POST /v1/embeddings               - Texts as vectors (OpenAI format)
  *   POST /v1/messages                 - Messages API (Anthropic format) - Claude Code compatible
  *   GET  /api/v1/config               - Live and saved settings
  *   POST /api/v1/config               - Save settings, applying what can be applied live
@@ -285,6 +286,17 @@ private:
                                      uint64_t turn = 0);
     /// Sends the error of a choice that found no model.
     void send_choice_error(const ModelChoice& choice, httplib::Response& res);
+    /// Calls `attempt` for the models of a choice, best first, until one works or wrote
+    /// something. The attempt gets a function that has to be called when it writes.
+    struct Attempt {
+        std::function<void(const std::string& model, bool remote, const std::function<void()>& wrote)> run;
+        size_t texts = 0;          ///< What a provider will charge for at most
+        size_t bytes = 0;
+        int max_tokens = 0;
+    };
+    void run_with_fallback(const ModelChoice& choice, const std::string& preferred, uint64_t turn,
+                           const Attempt& attempt, const ChatOptions& options, ChatStats& stats,
+                           std::string& model);
     /// Chats with the best model. If it fails before it wrote anything, the next one
     /// takes over. `model` is the one in use, already while the callback runs.
     void chat_with_fallback(const ModelChoice& choice,
@@ -353,6 +365,7 @@ private:
     void handle_chat_completions(const httplib::Request& req, httplib::Response& res);
 
     // Messages API (Anthropic-compatible) - Claude Code support
+    void handle_embeddings(const httplib::Request& req, httplib::Response& res);
     void handle_messages(const httplib::Request& req, httplib::Response& res);
 
     // Model Management

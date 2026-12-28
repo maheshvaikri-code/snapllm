@@ -29,6 +29,8 @@ enum class ModelType {
     IMAGE_DIFFUSION,    // Stable Diffusion, SDXL, FLUX, etc.
     VIDEO_DIFFUSION,    // Wan2.1, CogVideoX, AnimateDiff
     MULTIMODAL_VL,      // Vision-Language (LLaVA, Qwen-VL)
+    EMBEDDING,          // Texts to vectors (llama.cpp)
+    RANKING,            // Judges how well texts fit a question (loads, but has no endpoint)
     AUDIO_TTS,          // Text-to-Speech (future)
     AUDIO_STT,          // Speech-to-Text (future)
     UNKNOWN
@@ -222,6 +224,8 @@ inline std::string model_type_to_string(ModelType type) {
         case ModelType::IMAGE_DIFFUSION: return "Image Diffusion";
         case ModelType::VIDEO_DIFFUSION: return "Video Diffusion";
         case ModelType::MULTIMODAL_VL: return "Multimodal (Vision-Language)";
+        case ModelType::EMBEDDING: return "Embeddings";
+        case ModelType::RANKING: return "Ranking";
         case ModelType::AUDIO_TTS: return "Text-to-Speech";
         case ModelType::AUDIO_STT: return "Speech-to-Text";
         default: return "Unknown";

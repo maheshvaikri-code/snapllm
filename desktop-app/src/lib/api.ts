@@ -96,10 +96,11 @@ export const getRuntimeApiKeyValidationError = (apiKey: string): string | null =
 // Model Type Detection (mirrors server-side logic)
 // ============================================================================
 
-export type ModelType = 'llm' | 'diffusion' | 'vision' | 'video' | 'unknown';
+export type ModelType = 'llm' | 'embedding' | 'ranking' | 'diffusion' | 'vision' | 'video' | 'unknown';
 
 /**
- * Detect model type from file path (client-side, mirrors server logic)
+ * Detect model type from file path (client-side, mirrors server logic). Only a guess for
+ * models with embeddings and ranking: the server reads what the file says.
  */
 export function detectModelType(filePath: string): ModelType {
   // File name only, like the server: a parent folder such as
@@ -139,6 +140,9 @@ export function detectModelType(filePath: string): ModelType {
   ) {
     return 'vision';
   }
+
+  if (lowerPath.includes('rerank')) return 'ranking';
+  if (/embed|(^|[-_.])(bge|gte|e5|minilm)[-_.]/.test(lowerPath)) return 'embedding';
 
   // Default to LLM for .gguf files
   if (lowerPath.endsWith('.gguf')) {
@@ -213,7 +217,7 @@ export interface ModelInfo {
   id: string;
   name: string;
   active: boolean;
-  type?: 'llm' | 'diffusion' | 'vision';  // Model type
+  type?: 'llm' | 'embedding' | 'ranking' | 'diffusion' | 'vision';  // Model type
   domain?: string;
   engine?: string;
   strategy?: string;

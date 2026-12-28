@@ -275,6 +275,11 @@ std::vector<ChatSessionInfo> VPIDBridge::chat_session_infos() {
 }
 
 void VPIDBridge::release_chat_sessions() {
+    std::unordered_map<std::string, std::shared_ptr<EmbeddingEngine>> engines;  // Freed after unlocking
+    {
+        std::lock_guard<std::mutex> lock(embedding_engines_mutex_);
+        engines.swap(embedding_engines_);
+    }
     std::unordered_map<std::string, std::shared_ptr<ChatSession>> released;  // Freed after unlocking
     std::lock_guard<std::mutex> lock(chat_sessions_mutex_);
     released.swap(chat_sessions_);
@@ -478,22 +483,16 @@ void generate_reply(DocumentSession& session, const ChatOptions& options,
 // =============================================================================
 
 /// Lets a request use the GPU. Chats with the same model are computed together.
-struct VPIDBridge::ChatSlot {
-    explicit ChatSlot(VPIDBridge& owner, std::string model = {})
-        : bridge(owner), group(std::move(model)) { bridge.acquire_inference_slot(group); }
-    ~ChatSlot() { bridge.release_inference_slot(group); }
-    ChatSlot(const ChatSlot&) = delete;
-    ChatSlot& operator=(const ChatSlot&) = delete;
-    VPIDBridge& bridge;
-    const std::string group;
-};
-
 namespace {
 /// What is remembered about a chat is found only with the same model and API key.
 std::string chat_scope(const std::string& model_name, const ChatOptions& options) {
     return model_name + '\n' + options.owner;
 }
 }  // namespace
+
+std::vector<int32_t> VPIDBridge::tokenize_text(const llama_model* model, const std::string& text) {
+    return tokenize(model, text, true, false);
+}
 
 void VPIDBridge::generate_chat(
     const std::string& model_name, const std::vector<ChatMessageData>& messages,

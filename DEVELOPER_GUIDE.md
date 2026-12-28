@@ -60,6 +60,7 @@ http://localhost:6930
 |---------|-------------|
 | **OpenAI Compatibility** | `/v1/chat/completions` - Works with OpenAI SDKs |
 | **Anthropic Compatibility** | `/v1/messages` - Works with Claude Code and Anthropic SDK |
+| **Embeddings** | `/v1/embeddings` - Texts as vectors, to search documents by meaning |
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
 | **Extended Thinking** | Step-by-step reasoning before response |
@@ -75,6 +76,7 @@ http://localhost:6930
 | Format | Endpoint | SDK Support |
 |--------|----------|-------------|
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
+| OpenAI | `/v1/embeddings` | openai-python, openai-node |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
 | Native | `/api/v1/*` | Direct REST calls |
 
@@ -421,7 +423,7 @@ curl -X POST http://localhost:6930/api/v1/servers \
 ```
 
 A model of this server is then called `gpu-box/its-name`. Use that name in
-`/v1/chat/completions`, `/v1/messages`, [routes](#model-routes) and the allowed models
+`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, [routes](#model-routes) and the allowed models
 of an API key. A route with `gpu-box/big-model` first and a loaded model second keeps
 working when the other computer is off.
 
@@ -782,6 +784,50 @@ GET /v1/models
 ## Anthropic/Claude Code API
 
 SnapLLM fully implements the Anthropic Messages API, enabling use with Claude Code and the Anthropic SDK.
+
+### Embeddings
+
+An embedding is a list of numbers that stands for the meaning of a text. Texts with a similar
+meaning get similar numbers, so a program can find the parts of your documents that fit a question.
+
+```http
+POST /v1/embeddings
+```
+
+Load a model that was made for this, such as `nomic-embed-text`, `bge-m3` or `Qwen3-Embedding`, like
+any other model. SnapLLM reads in the file what it is for. It cannot chat and does not become the
+active model.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:6930/v1", api_key="your-key")
+reply = client.embeddings.create(
+    model="nomic-embed-text",
+    input=["search_document: Vienna is the capital of Austria."],
+)
+print(len(reply.data[0].embedding))
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | An embedding model, `server/model`, or a route |
+| `input` | string or array | Yes | One text, or up to 2048 with at most 8 MB together |
+| `dimensions` | integer | No | Shorten the vectors. Only useful if the model was trained for it |
+| `encoding_format` | string | No | `float` (default), or `base64`, which is smaller and faster |
+
+- **Follow the instructions of your model.** Many expect a word before the text, such as
+  `search_document: ` and `search_query: ` for nomic. SnapLLM does not add it.
+- Vectors of local models have length 1, so the dot product is the similarity.
+- A text that is longer than the model can read is refused, not cut off; the message says which
+  one and how many tokens fit. The most is 8192 tokens, or 32768 for models like Qwen3-Embedding.
+- Token numbers instead of text are refused. In LangChain, set `check_embedding_ctx_length=False`.
+- Vectors of different models cannot be compared. A [route](#model-routes) therefore only works here
+  if all of its models have the same name after the server, such as `a/bge-m3` and `b/bge-m3`.
+- Limits, usage and costs count the tokens of the texts.
+- For models of other servers, SnapLLM needs `/v1/embeddings` there and passes the request on. It
+  does not know which of their models make embeddings, so they are listed as text models.
+- Models that rank texts can be loaded, but there is no endpoint for them yet.
 
 ### Messages API
 
@@ -1760,6 +1806,7 @@ demote_context(context_id, "cold")
 | `/health` | GET | Health check |
 | `/v1/models` | GET | List models (OpenAI format) |
 | `/v1/chat/completions` | POST | Chat completion (OpenAI) |
+| `/v1/embeddings` | POST | Texts as vectors (OpenAI) |
 | `/v1/messages` | POST | Messages API (Anthropic) |
 | `/api/v1/models` | GET | List models (extended) |
 | `/api/v1/models/load` | POST | Load a model |

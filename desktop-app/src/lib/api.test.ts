@@ -93,6 +93,11 @@ describe('desktop API contracts', () => {
     expect(detectModelType('/models/flux1-dev.gguf')).toBe('diffusion');
     expect(detectModelType('/models/Qwen2.5-VL-7B.gguf')).toBe('vision');
     expect(detectModelType('/models/wan2.2-t2v.gguf')).toBe('video');
+    for (const name of ['nomic-embed-text-v1.5.Q8_0', 'Qwen3-Embedding-0.6B', 'bge-m3-Q8_0', 'all-MiniLM-L6-v2', 'multilingual-e5-small']) {
+      expect(detectModelType(`/models/${name}.gguf`)).toBe('embedding');
+    }
+    expect(detectModelType('/models/bge-reranker-v2-m3.gguf')).toBe('ranking');
+    expect(detectModelType('/models/gemma-3n-e2b-it.gguf')).toBe('llm');
     expect(isProjectorFile('/models/mmproj-gemma-3.gguf')).toBe(true);
     expect(isProjectorFile('/mmproj/gemma-3.gguf')).toBe(false);
   });

@@ -17,8 +17,15 @@ import { formatSize, isFirstPart, modelIdFromPath } from '../lib/firstModel';
 import { modelPlace, modelType, speed } from '../lib/format';
 import { Badge, Button, Card, EmptyState, SearchInput, Spinner } from '../components/ui';
 
+// Models that are not for people to talk to
+const PURPOSE: Record<string, string> = {
+  embedding: 'For programs that search documents by meaning. It cannot chat.',
+  ranking: 'SnapLLM cannot use models of this kind yet.',
+};
+
 const USE: Record<string, { path: string; label: string }> = {
   llm: { path: '/chat', label: 'Chat' },
+  embedding: { path: '/docs/api', label: 'How to use it' },
   diffusion: { path: '/images', label: 'Create images' },
   vision: { path: '/vision', label: 'Ask about images' },
 };
@@ -88,7 +95,8 @@ export default function Models() {
         )}
         {models.map((model) => {
           const lastSpeed = speed(model.throughput_toks);
-          const use = USE[model.type ?? 'llm'] ?? USE.llm;
+          const use = USE[model.type ?? 'llm'];
+          const purpose = PURPOSE[model.type ?? ''];
           return (
             <Card key={`${model.server ?? ''}/${model.id}`} className="p-4 flex flex-wrap items-center gap-3">
               <div className="flex-1 min-w-[12rem]">
@@ -99,8 +107,9 @@ export default function Models() {
                 <p className="text-sm text-surface-600 dark:text-surface-300">
                   {modelType(model.type)} · {modelPlace(model)}{lastSpeed && ` · ${lastSpeed} in the last answer`}
                 </p>
+                {purpose && <p className="text-sm text-surface-600 dark:text-surface-300">{purpose}</p>}
               </div>
-              <Link to={use.path} className="btn btn-secondary btn-sm">{use.label}</Link>
+              {use && <Link to={use.path} className="btn btn-secondary btn-sm">{use.label}</Link>}
               {!model.server && (
                 <Button
                   variant="secondary" size="sm" disabled={unload.isPending} onClick={() => unload.mutate(model)}

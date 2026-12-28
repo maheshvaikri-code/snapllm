@@ -175,6 +175,27 @@ data: [DONE]`,
   }'`,
     },
     {
+      method: 'POST',
+      path: '/v1/embeddings',
+      description: 'Turn texts into vectors (OpenAI-compatible), so that a program can search documents by meaning. The model must be made for this, such as nomic-embed-text or Qwen3-Embedding. input is one text or up to 2048. encoding_format base64 is smaller and faster.',
+      requestBody: JSON.stringify({
+        model: 'nomic-embed-text',
+        input: ['search_document: Paris is the capital of France.'],
+      }, null, 2),
+      responseBody: JSON.stringify({
+        object: 'list',
+        data: [{ object: 'embedding', index: 0, embedding: [0.0123, -0.0456, 0.0789] }],
+        model: 'nomic-embed-text',
+        usage: { prompt_tokens: 13, total_tokens: 13 },
+      }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/embeddings \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "nomic-embed-text",
+    "input": ["search_document: Paris is the capital of France."]
+  }'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/models/cache/stats',
       description: 'Get vPID cache statistics',

@@ -2,7 +2,8 @@
  * @file remote_servers.h
  * @brief Models on other servers: vLLM, SGLang, Ollama, another SnapLLM, ...
  *
- * They only need the OpenAI endpoints /v1/models and /v1/chat/completions. A model
+ * They only need the OpenAI endpoints /v1/models and /v1/chat/completions, and for
+ * embeddings /v1/embeddings. A model
  * is called "<server>/<model>" here.
  */
 
@@ -73,9 +74,9 @@ public:
     bool remove(const std::string& name, std::string& error);
     /// Without it nothing outside this network is contacted. Off at first.
     void set_cloud_allowed(bool allowed);
-    /// Highest price of a chat, or nothing if the model is not one of a provider.
-    std::optional<double> highest_cost(const std::string& model, const std::vector<ChatMessageData>& messages,
-                                       int max_tokens) const;
+    /// Highest price of a request, or nothing if the model is not one of a provider.
+    /// `texts` is their number and `bytes` the size of all together.
+    std::optional<double> highest_cost(const std::string& model, size_t texts, size_t bytes, int max_tokens) const;
 
     /// Asks the server for its models now. Returns false if there is no such server.
     bool check(const std::string& name);
@@ -92,6 +93,10 @@ public:
     void chat(const std::string& model, const std::vector<ChatMessageData>& messages,
               const TokenCallback& callback, const ChatOptions& options, ChatStats& stats);
 
+    /// Turns texts into vectors. `dimensions` is left out if it is 0. Errors are in `stats`.
+    void embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
+               const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats);
+
 private:
     struct Slot {
         Entry entry;
@@ -104,6 +109,28 @@ private:
 
         Entry with_pause() const;
     };
+    /// A model that a request may use now.
+    struct Target {
+        Slot slot;
+        std::string model;              ///< As the server names it
+        std::optional<CloudModel> priced;
+    };
+    struct Failure {
+        std::string reason;
+        int status = 502;
+        bool passing = false;           ///< It can be over soon. Too much of it pauses the server
+        int busy_seconds = 0;
+        std::string offline{};          ///< Why there was no answer at all
+    };
+    struct Reply;
+
+    std::optional<Target> find_target(const std::string& model, const ChatOptions& options, ChatStats& stats) const;
+    static Failure failure_of(const Reply& reply);
+    void fail(const Target& target, const Failure& failure, ChatStats& stats);
+    std::string via(const ChatOptions& options) const;
+    static Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
+                      const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
+                      int read_seconds, const std::function<bool(const char*, size_t)>& receive);
 
     bool write(std::vector<Slot> slots, std::string& error);
     RemoteServerStatus ask(const RemoteServer& server) const;

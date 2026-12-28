@@ -34,8 +34,9 @@ export function ModelQuickSwitcher({ isOpen, onClose }: { isOpen: boolean; onClo
 
   if (!isOpen) return null;
 
-  // Models on other servers are chosen in a chat or by a route
-  const models = (data?.models ?? []).filter((model) => model.status === 'loaded' && !model.server);
+  // Models on other servers are chosen in a chat or by a route, and those for embeddings by a program
+  const models = (data?.models ?? []).filter((model) => model.status === 'loaded' && !model.server
+    && model.type !== 'embedding' && model.type !== 'ranking');
   const shown = models.filter((model) => model.name.toLowerCase().includes(search.trim().toLowerCase()));
 
   const choose = async (model: ModelInfo) => {
