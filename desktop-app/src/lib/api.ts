@@ -1253,6 +1253,7 @@ export interface ConfigValues {
   cloud_providers?: boolean;
   chat_memory?: number;
   context_compaction?: boolean;
+  guess_ahead?: boolean;
   compaction_percent?: number;
 }
 
@@ -1301,6 +1302,7 @@ export interface ConfigUpdateRequest {
     cloud_providers?: boolean;
     chat_memory?: number;
     context_compaction?: boolean;
+    guess_ahead?: boolean;
     compaction_percent?: number;
   };
   // Flat keys (supported by backend for convenience)

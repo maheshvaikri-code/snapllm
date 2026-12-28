@@ -105,6 +105,7 @@ until an admin allows them.
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
+| **Faster repeated text** (new) | Changed code, quotes and JSON are written several words at a time, up to 4 times as fast in our test. [Details](DEVELOPER_GUIDE.md#writing-repeated-text-faster) |
 | **Ranking** (new) | `/v1/rerank` sorts texts by how well they answer a question, in the format of Cohere and Jina. [Details](DEVELOPER_GUIDE.md#ranking) |
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
@@ -376,6 +377,10 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   nomic-embed-text v1.5 (Q8_0), and in 9.5 s with Qwen3-Embedding 0.6B (Q8_0). A search took 4 ms
   and 16 ms. In a test with 24 questions about our own guides, the right passage was among the
   five that a chat gets for 21 and 20 of them.
+- **Repeated text** (27 December, one run): changing a name in 3.5 KB of code, SnapLLM wrote 174
+  instead of 39 tokens/s with Qwen3-4B (Q4_K_M), because it guesses text that the chat already has
+  and lets the model check it. A quote was 2.6 times as fast, JSON 1.4 times, and a story about the
+  same. With three other chats at once, those became at most 4% slower.
 - **Ranking** (27 December): sorting 10 passages of our guides took 0.25 s with
   bge-reranker-v2-m3 (Q8_0) and 0.33 s with Qwen3-Reranker 0.6B (Q8_0).
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.

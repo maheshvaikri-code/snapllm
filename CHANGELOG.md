@@ -8,6 +8,9 @@
   used by programs through `/api/v1/collections` and `collection` in `/v1/chat/completions`.
 - Fix the chat on narrow screens: the list of chats no longer covers it when a window gets narrow,
   and the buttons below an answer stay visible. The copy button has a name for screen readers.
+- Write repeated text faster. Where an answer repeats a part of the chat, such as code that is being
+  changed, SnapLLM guesses the next words and the model checks many at once. It was 4.4 times as
+  fast in our test with code. The setting `guess_ahead` switches it off.
 - Add `/v1/rerank` in the format of Cohere, Jina and vLLM, for local ranking models and connected
   servers. It sorts texts by how well they answer a question. SnapLLM recognizes models such as
   bge-reranker-v2-m3 by their layers, because their file does not say what they are for.

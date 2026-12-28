@@ -38,6 +38,7 @@ struct ChatOptions {
     int context_size = 8192;       ///< Tokens a conversation may use, model limit permitting
     bool compaction = true;        ///< Summarise older messages; otherwise they are dropped
     int compaction_percent = 75;   ///< How full the context gets before compaction
+    bool guess_ahead = true;       ///< Write several tokens at once where the reply repeats something
     std::string grammar;           ///< The reply has to fit this llama.cpp grammar, unless empty
     std::string owner;             ///< API key of the request; only its own chats are reused
 

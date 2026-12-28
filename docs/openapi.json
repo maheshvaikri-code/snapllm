@@ -4517,6 +4517,7 @@
           "cache_precision",
           "chat_context_size",
           "context_compaction",
+          "guess_ahead",
           "cloud_providers",
           "compaction_percent"
         ],
@@ -4573,6 +4574,10 @@
           "context_compaction": {
             "type": "boolean",
             "description": "Shorten long conversations instead of refusing them"
+          },
+          "guess_ahead": {
+            "type": "boolean",
+            "description": "Write several tokens at once where an answer repeats a part of the conversation"
           },
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {
@@ -4640,6 +4645,10 @@
             "type": "boolean",
             "description": "Shorten long conversations instead of refusing them"
           },
+          "guess_ahead": {
+            "type": "boolean",
+            "description": "Write several tokens at once where an answer repeats a part of the conversation"
+          },
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {
             "type": "integer",
@@ -4684,6 +4693,7 @@
           "cache_precision",
           "chat_context_size",
           "context_compaction",
+          "guess_ahead",
           "cloud_providers",
           "compaction_percent",
           "status",
@@ -4750,6 +4760,10 @@
           "context_compaction": {
             "type": "boolean",
             "description": "Shorten long conversations instead of refusing them"
+          },
+          "guess_ahead": {
+            "type": "boolean",
+            "description": "Write several tokens at once where an answer repeats a part of the conversation"
           },
           "cloud_providers": {"type": "boolean", "description": "Allow connections to cloud providers"},
           "compaction_percent": {

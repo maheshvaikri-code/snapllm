@@ -1540,6 +1540,41 @@ def check_parallel_chats(server):
     server.call("POST", "/api/v1/config", {"runtime": {"parallel_chats": 4, "chat_memory": 1}}, ADMIN)
 
 
+def check_guessing(server):
+    """Replies that repeat something are written several tokens at a time."""
+    call = server.call
+
+    def setting(value):
+        return call("POST", "/api/v1/config", {"runtime": {"guess_ahead": value}}, ADMIN)[0]
+
+    check(call("GET", "/api/v1/config", key=ADMIN)[1]["guess_ahead"] is True, "guessing is on")
+    check(setting("yes") == 400, "wrong value for guess_ahead")
+    story = "Lily had a red ball. She liked to play with the red ball. "
+
+    def replies():
+        texts = []
+        for number in range(8):
+            chat = [{"role": "user", "content": story * (number + 1)}]
+            for _ in range(2):         # The second question continues what the first one left in memory
+                status, reply, _ = call("POST", "/v1/chat/completions", {
+                    "model": "small", "messages": chat, "max_tokens": 90 + number, "temperature": 0}, ADMIN)
+                choice = reply["choices"][0]
+                used = reply["usage"]["completion_tokens"]
+                check(status == 200 and (used == 90 + number or choice["finish_reason"] == "stop" and used < 90 + number),
+                      "never more than max_tokens", reply)
+                texts.append(choice["message"]["content"])
+                chat += [{"role": "assistant", "content": texts[-1]}, {"role": "user", "content": "Tell it again. " + story}]
+        return texts
+
+    guessed = replies()
+    check(setting(False) == 200, "guessing can be switched off")
+    plain = replies()
+    setting(True)
+    # Rounding may change a word now and then. A guess that stays in memory would change nearly all
+    same = sum(a == b for a, b in zip(guessed, plain))
+    check(same >= 10, "the same replies with and without guessing", same)
+
+
 def check_accounting(server, model):
     call = server.call
     status, reply, _ = call("POST", "/api/v1/models/load",
@@ -2053,6 +2088,7 @@ def main():
                 collection = check_documents(server, workspace / "models")
                 check_stop(server)
                 check_parallel_chats(server)
+                check_guessing(server)
                 check_routed_replies(server, local)
                 check_connected_snapllm(server, binary, home)
                 check_contexts(server)

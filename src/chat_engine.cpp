@@ -1,5 +1,7 @@
 #include "snapllm/chat_engine.h"
 
+#include "snapllm/draft.h"
+
 #include "llama.h"
 
 #include <algorithm>
@@ -19,6 +21,9 @@ constexpr double kReadingStepMs = 200.0;
 
 /// The start of a reply is part of its prompt, and may look different in later prompts.
 constexpr size_t kChangedEnd = 4;
+
+/// Guessed tokens in one step, of all chats together.
+constexpr size_t kDraftedTokens = 32;
 
 double elapsed_ms(Clock::time_point since) {
     return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
@@ -124,6 +129,7 @@ struct ChatEngine::Job {
     Sampler sampler;
     Sampler grammar;
     int32_t next_token = -1;       ///< Written, but not computed yet
+    Drafter drafter;
     int written = 0;
     Clock::time_point started;
 
@@ -147,15 +153,18 @@ struct ChatEngine::Job {
 struct ChatEngine::Step {
     Job* job;
     size_t prompt_tokens;          ///< 0 if it adds the token written last
-    int32_t output;                ///< Position in the batch, or -1
-    int32_t token;                 ///< Written after it, or -1
-    std::string piece;
+    int32_t output;                ///< Position in the batch, or -1. Those of the draft follow
+    std::vector<int32_t> draft;    ///< Guesses of what comes after the token written last
+    std::vector<std::pair<int32_t, std::string>> written;  ///< The new tokens
+    bool stuck = false;            ///< No token fits after them
 };
 
 ChatEngine::ChatEngine(llama_context* context, std::shared_ptr<void> lease, size_t conversation_size)
     : context_(context), lease_(std::move(lease)),
       conversation_size_(std::min<size_t>(conversation_size, llama_n_ctx(context))),
       memory_(llama_n_ctx(context)), max_conversations_(llama_n_seq_max(context)),
+      // The others cannot take back single tokens
+      can_draft_(!llama_model_is_recurrent(llama_get_model(context)) && !llama_model_is_hybrid(llama_get_model(context))),
       thread_([this] { work(); }) {}
 
 ChatEngine::~ChatEngine() {
@@ -410,19 +419,39 @@ ChatEngine::Conversation& ChatEngine::place(const Job& job, size_t& reused) {
     return *target;
 }
 
+/// Guesses what comes after the token that was written last. Never more than the chat may
+/// still write or has reserved memory for.
+std::vector<int32_t> ChatEngine::draft(Job& job, size_t most) const {
+    if (!can_draft_ || !job.options.guess_ahead) return {};
+    const auto& conversation = *job.conversation;
+    const size_t used = conversation.tokens.size() + 1;
+    const auto left = static_cast<size_t>(job.options.max_tokens - job.written);
+    if (left <= 1 || conversation.reserved <= used + 1) return {};
+    return job.drafter.propose(conversation.tokens, job.next_token,
+                               std::min({most, left - 1, conversation.reserved - used - 1}));
+}
+
 /// Adds a token to every chat that is being written, and parts of the prompts to be read.
 void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
     const size_t batch_size = llama_n_batch(context_);
     Batch batch(context_);
     std::vector<Step> steps;
+    const auto writers = static_cast<size_t>(std::count_if(running_.begin(), running_.end(),
+                                                           [](const auto& job) { return !job->reading(); }));
+    size_t used = 0;
     for (const auto& job : running_) {
         if (job->reading()) continue;
         const auto& conversation = *job->conversation;
-        steps.push_back({job.get(), 0, batch.add(job->next_token, conversation.tokens.size(),
-                                                 conversation.sequence, true), -1, {}});
+        Step step{job.get(), 0, -1, {}, {}};
+        size_t position = conversation.tokens.size();
+        step.output = batch.add(job->next_token, position++, conversation.sequence, true);
+        step.draft = draft(*job, kDraftedTokens / writers);
+        for (const int32_t token : step.draft) batch.add(token, position++, conversation.sequence, true);
+        used += 1 + step.draft.size();
+        steps.push_back(std::move(step));
     }
     const bool writing = !steps.empty();
-    size_t room = batch_size - steps.size();
+    size_t room = batch_size - used;
     if (writing) room = std::min(room, reading_step_);
     size_t read = 0;
     for (const auto& job : running_) {
@@ -436,7 +465,7 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
             last = batch.add(job->prompt[i], i, conversation.sequence,
                              complete && i + 1 == begin + count);
         }
-        steps.push_back({job.get(), count, complete ? last : -1, -1, {}});
+        steps.push_back({job.get(), count, complete ? last : -1, {}, {}});
         room -= count;
         read += count;
     }
@@ -457,15 +486,22 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
         llama_synchronize(context_);
         for (auto& step : steps) {
             if (step.output < 0 || !step.job->sampler) continue;
-            if (step.job->grammar) {
-                step.token = sample_with_grammar(step.job->sampler.get(), step.job->grammar.get(), context_, step.output);
-                if (step.token < 0) continue;
-            } else {
-                step.token = llama_sampler_sample(step.job->sampler.get(), context_, step.output);
+            // The model chooses each token as usual. As long as it chooses what was guessed,
+            // the next output is already there.
+            for (size_t i = 0; i <= step.draft.size(); ++i) {
+                const int32_t output = step.output + static_cast<int32_t>(i);
+                const int32_t token = step.job->grammar
+                    ? sample_with_grammar(step.job->sampler.get(), step.job->grammar.get(), context_, output)
+                    : llama_sampler_sample(step.job->sampler.get(), context_, output);
+                if (token < 0) {
+                    step.stuck = true;
+                    break;
+                }
+                char piece[256];
+                const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
+                step.written.emplace_back(token, std::string(piece, static_cast<size_t>(std::max(length, 0))));
+                if (i == step.draft.size() || token != step.draft[i]) break;
             }
-            char piece[256];
-            const int length = llama_token_to_piece(vocab, step.token, piece, sizeof(piece), 0, true);
-            step.piece.assign(piece, static_cast<size_t>(std::max(length, 0)));
         }
     }
     const double step_ms = elapsed_ms(start);
@@ -493,19 +529,34 @@ void ChatEngine::compute(std::unique_lock<std::mutex>& lock) {
             }
         }
         if (step.output < 0) continue;
-        if (step.token < 0 && job.grammar) job.error = "The model found no way to continue in the required format";
-        if (step.token < 0 || llama_vocab_is_eog(vocab, step.token)) {
-            finish(job);
-            continue;
+        const size_t right = step.written.size() - (step.stuck || step.written.empty() ? 0 : 1);
+        tokens.insert(tokens.end(), step.draft.begin(), step.draft.begin() + static_cast<std::ptrdiff_t>(right));
+        if (right < step.draft.size()) {
+            if (!llama_memory_seq_rm(llama_get_memory(context_), job.conversation->sequence,
+                                     static_cast<llama_pos>(tokens.size()), -1)) {
+                throw std::runtime_error("A wrong guess could not be taken back");
+            }
         }
-        job.pieces.emplace_back(step.token, std::move(step.piece));
-        job.next_token = step.token;
-        if (++job.written >= job.options.max_tokens || tokens.size() >= conversation_size_) {
+        job.drafter.learn(step.draft.size(), right);
+        bool ended = step.stuck || step.written.empty();
+        for (auto& [token, piece] : step.written) {
+            if (llama_vocab_is_eog(vocab, token)) {
+                ended = true;
+                break;
+            }
+            job.pieces.emplace_back(token, std::move(piece));
+            job.next_token = token;
+            ++job.written;
+        }
+        if (ended) {
+            if (step.stuck && job.grammar) job.error = "The model found no way to continue in the required format";
+            finish(job);
+        } else if (job.written >= job.options.max_tokens || tokens.size() >= conversation_size_) {
             job.hit_length_limit = true;
             finish(job);
-            continue;
+        } else {
+            job.changed.notify_all();
         }
-        job.changed.notify_all();
     }
 }
 
