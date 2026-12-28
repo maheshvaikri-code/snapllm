@@ -425,6 +425,14 @@ data: [DONE]`,
   -H "Authorization: Bearer $VIEWER_KEY"`,
     },
     {
+      method: 'GET',
+      path: '/api/v1/saved-replies',
+      description: 'What saved answers did since the server started (role viewer or higher). Switch them on in Settings. A request with the header Cache-Control: no-cache gets a new answer. DELETE deletes all saved answers (admin key needed).',
+      responseBody: JSON.stringify({ status: 'success', enabled: true, replies: 12, bytes: 20480, hits: 340, misses: 60, saved_tokens: 91200, saved_cost: 0.18 }, null, 2),
+      curlExample: `curl ${serverUrl}/api/v1/saved-replies \\
+  -H "Authorization: Bearer $VIEWER_KEY"`,
+    },
+    {
       method: 'POST',
       path: '/api/v1/guardrails',
       description: 'Choose what happens to secrets and personal data in requests (admin key needed). Each rule is off, mask or block. applies_to is cloud, servers or all. GET shows the rules and how often they were used; POST /api/v1/guardrails/test shows what a model would get of a text.',

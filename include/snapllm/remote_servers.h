@@ -142,7 +142,8 @@ private:
     std::string via(const ChatOptions& options) const;
     static Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
                       const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
-                      int read_seconds, const std::function<bool(const char*, size_t)>& receive);
+                      int read_seconds, const std::function<bool(const char*, size_t)>& receive,
+                      const char* cache_wish = "");
 
     bool write(std::vector<Slot> slots, std::string& error);
     RemoteServerStatus ask(const RemoteServer& server) const;

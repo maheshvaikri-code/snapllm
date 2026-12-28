@@ -77,6 +77,8 @@ path method description
 /api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin (admin key)"
 /api/v1/keys/{id} POST "Change a named API key (admin key)"
 /api/v1/keys/{id} DELETE "Delete a named API key (admin key)"
+/api/v1/saved-replies GET "What saved answers did since the start: hits, misses, saved_tokens, saved_cost (role viewer or higher)"
+/api/v1/saved-replies DELETE "Delete all saved answers (admin key)"
 /api/v1/guardrails GET "Rules for secrets and personal data in requests, and how often they were used (admin key)"
 /api/v1/guardrails POST "Change the rules: applies_to, rules, words (admin key)"
 /api/v1/guardrails/test POST "What a model in the cloud would get of a text (admin key)"

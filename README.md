@@ -65,8 +65,9 @@ flowchart LR
         access --> records["Usage, audit log, metrics"]
         routes --> guard["Guardrails<br/>mask or refuse secrets"]
         records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
-        guard --> engine["Local engine<br/>text, vision, images"]
-        guard --> connect["Connected servers"]
+        guard --> saved["Saved answers<br/>for the same request, if on"]
+        saved --> engine["Local engine<br/>text, vision, images"]
+        saved --> connect["Connected servers"]
     end
 
     alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
@@ -110,6 +111,7 @@ until an admin allows them.
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
 | **Faster repeated text** (new) | Changed code, quotes and JSON are written several words at a time, up to 4 times as fast in our test. [Details](DEVELOPER_GUIDE.md#writing-repeated-text-faster) |
+| **Saved answers** (new) | The same request again gets the same answer at once, without costs. Off at first, and separate for each API key. [Details](DEVELOPER_GUIDE.md#saved-answers) |
 | **Ranking** (new) | `/v1/rerank` sorts texts by how well they answer a question, in the format of Cohere and Jina. [Details](DEVELOPER_GUIDE.md#ranking) |
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
@@ -210,6 +212,26 @@ sequenceDiagram
 
 An admin turns on the rules on the page **Guardrails**. They help against mistakes, but cannot find
 everything: see [what they do not find](DEVELOPER_GUIDE.md#guardrails).
+
+### The same request again
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Model as Local model or cloud
+
+    App->>Snap: Request
+    Snap->>Snap: Check key, limits and guardrails
+    Snap->>Model: Request
+    Model-->>App: Answer
+    Snap->>Snap: Keep the answer in memory
+    App->>Snap: The same request, with the same key
+    Snap->>Snap: Check key, limits and guardrails
+    Snap-->>App: Saved answer, without a model
+```
+
+An admin turns this on in **Settings**. An app that wants a new answer sends `Cache-Control: no-cache`.
 
 ### Several chats with one model
 
@@ -424,6 +446,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   reading it again. Version 1.18.1 without encryption needed 0.20 s.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
   took 0.7 ms.
+- **Saved answers** (28 December, middle of 5 questions and 100 repeats): a question with 3,200 tokens and an
+  answer of 200 tokens took 2.2 s with Qwen3 0.6B (Q8_0). The saved answer came after 0.2 ms.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -795,6 +819,7 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
 | GET | `/api/v1/people` | People who have signed in |
 | POST | `/api/v1/people/{id}` | Block or unblock a person |
+| GET, DELETE | `/api/v1/saved-replies` | What [saved answers](DEVELOPER_GUIDE.md#saved-answers) did, or delete them |
 | GET, POST | `/api/v1/guardrails` | Rules for secrets and personal data ([guardrails](DEVELOPER_GUIDE.md#guardrails)) |
 | POST | `/api/v1/guardrails/test` | Shows what a model in the cloud would get of a text |
 | GET, POST | `/api/v1/alerts` | Recent [alerts](DEVELOPER_GUIDE.md#alerts), webhooks, and when to warn |

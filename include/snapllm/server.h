@@ -69,6 +69,7 @@
 #include "remote_servers.h"
 #include "alerts.h"
 #include "guardrails.h"
+#include "reply_cache.h"
 #include "request_router.h"
 #include "sign_on.h"
 #include "context_manager.h"
@@ -125,6 +126,9 @@ struct ServerConfig {
     bool context_compaction = true;          ///< Summarise older messages of long chats
     int compaction_percent = 75;             ///< Context use that triggers compaction
     bool guess_ahead = true;                 ///< Write repeated text faster
+    bool save_replies = false;               ///< Answer the same request again without a model
+    int saved_replies_minutes = 60;          ///< How long a reply is kept
+    int saved_replies_mb = 64;               ///< Memory for all of them
     std::string api_key_path = "";           ///< File holding the generated API key
     bool api_key_from_environment = false;   ///< Key is owned by SNAPLLM_API_KEY; do not rotate it
     std::string deployment_workspace_root = ""; ///< SNAPLLM_WORKSPACE_ROOT, when set
@@ -235,6 +239,7 @@ private:
     std::unique_ptr<AuditLog> audit_log_;
     WrongKeyCounter wrong_keys_;
     std::unique_ptr<guardrails::Guardrails> guardrails_;
+    ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
@@ -318,11 +323,16 @@ private:
     /// Calls `attempt` for the models of a choice, best first, until one works or wrote
     /// something. The attempt gets a function that has to be called when it writes.
     struct Attempt {
+        /// Called before anything is reserved or waited for. Returns true if the model is not
+        /// needed: there is a reply already, or the reason in the stats why it gets nothing.
+        std::function<bool(const std::string& model, bool remote, const std::function<void()>& wrote)> begin;
         std::function<void(const std::string& model, bool remote, const std::function<void()>& wrote)> run;
         size_t texts = 0;          ///< What a provider will charge for at most
         std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
         int max_tokens = 0;
     };
+    static void read_cache_wishes(ChatOptions& options, const httplib::Request& req);
+    void configure_saved_replies(const ServerConfig& config);
     void run_with_fallback(const ModelChoice& choice, const std::string& preferred, uint64_t turn,
                            const Attempt& attempt, const ChatOptions& options, ChatStats& stats,
                            std::string& model);
@@ -374,6 +384,8 @@ private:
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);
     void handle_audit(const httplib::Request& req, httplib::Response& res);
+    void handle_saved_replies(const httplib::Request& req, httplib::Response& res);
+    void handle_saved_replies_clear(const httplib::Request& req, httplib::Response& res);
     /// Records a finished request in the audit log if it was meant to change something.
     void audit_request(const httplib::Request& req, const httplib::Response& res);
 

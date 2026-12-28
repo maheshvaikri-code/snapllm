@@ -370,6 +370,8 @@ export interface StreamRequest {
   thinking_budget_tokens?: number;
   /** Id of a collection of documents that the answer should use */
   collection?: string;
+  /** Do not take a saved answer */
+  fresh?: boolean;
 }
 
 export interface StreamToken {
@@ -377,6 +379,7 @@ export interface StreamToken {
   index: number;
   finish_reason: string | null;
   cache_hit?: boolean;  // Part of the chat was still loaded
+  saved_reply?: boolean;  // No model was asked
 }
 
 export interface ErrorResponse {
@@ -634,6 +637,7 @@ export class StreamingClient {
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
+        ...(request.fresh ? { 'Cache-Control': 'no-cache' } : {}),
         ...getRuntimeHeaders(),
       },
       body: JSON.stringify({
@@ -729,6 +733,7 @@ export class StreamingClient {
                     index: this.totalTokens,
                     finish_reason: finishReason || null,
                     cache_hit: parsed.x_mcb_cache_hit,
+                    saved_reply: parsed.saved_reply,
                   });
                 }
 
@@ -899,13 +904,14 @@ export const sendChatMessage = async (params: {
   use_context_cache?: boolean; // vPID L2: Enable context KV cache
   chat_template_kwargs?: { enable_thinking?: boolean };
   collection?: string;
-}): Promise<any> => {
+}, fresh = false): Promise<any> => {
   const { data } = await api.post(
     '/v1/chat/completions',
     { stream: false, ...params },
     {
       baseURL: API_TRANSPORT_BASE_URL,
       timeout: 300000, // 5 minutes
+      headers: fresh ? { 'Cache-Control': 'no-cache' } : {},
     }
   );
   return data;
@@ -1256,6 +1262,9 @@ export interface ConfigValues {
   chat_memory?: number;
   context_compaction?: boolean;
   guess_ahead?: boolean;
+  save_replies?: boolean;
+  saved_replies_minutes?: number;
+  saved_replies_mb?: number;
   compaction_percent?: number;
 }
 
@@ -1305,6 +1314,9 @@ export interface ConfigUpdateRequest {
     chat_memory?: number;
     context_compaction?: boolean;
     guess_ahead?: boolean;
+    save_replies?: boolean;
+    saved_replies_minutes?: number;
+    saved_replies_mb?: number;
     compaction_percent?: number;
   };
   // Flat keys (supported by backend for convenience)
@@ -1565,6 +1577,23 @@ export interface GuardrailTest {
   message: string | null;
   text: string | null;
 }
+
+export interface SavedReplies {
+  enabled: boolean;
+  replies: number;
+  bytes: number;
+  hits: number;
+  misses: number;
+  saved_tokens: number;
+  saved_cost: number;
+}
+
+/** What repeated requests saved since the server started. */
+export const getSavedReplies = async (): Promise<SavedReplies> => (await api.get('/saved-replies')).data;
+
+export const clearSavedReplies = async (): Promise<void> => {
+  await api.delete('/saved-replies');
+};
 
 export const getGuardrails = async (): Promise<GuardrailState> => (await api.get('/guardrails')).data;
 

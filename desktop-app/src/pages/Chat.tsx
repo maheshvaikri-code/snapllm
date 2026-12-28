@@ -89,6 +89,7 @@ interface Message {
   cacheHit?: boolean;
   contextTokens?: number;
   speedup?: string;
+  savedReply?: boolean;
   sources?: FoundPassage[];  // Passages of documents that the model got
 }
 
@@ -221,6 +222,13 @@ export default function Chat() {
   const streamingMetricsRef = useRef({ startTime: 0, tokenCount: 0 });
   const streamingSourcesRef = useRef<FoundPassage[] | undefined>(undefined);
   const onCompleteCalledRef = useRef(false);
+  /** What "Answer again" took away, to put it back if there is no new answer */
+  const replacedRef = useRef<Message[]>([]);
+  const putBack = useCallback(() => {
+    const replaced = replacedRef.current;
+    replacedRef.current = [];
+    if (replaced.length > 0) setMessages(prev => [...prev.slice(0, -1), ...replaced]);
+  }, []);
 
   // Expanded thinking state (which message's thinking is expanded)
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(new Set());
@@ -374,7 +382,7 @@ export default function Chat() {
 
   // Chat mutation
   const chatMutation = useMutation({
-    mutationFn: sendChatMessage,
+    mutationFn: ({ fresh, ...params }: Parameters<typeof sendChatMessage>[0] & { fresh: boolean }) => sendChatMessage(params, fresh),
     onSuccess: (data) => {
       let rawContent = data.response || data.choices?.[0]?.message?.content || '';
 
@@ -396,7 +404,8 @@ export default function Chat() {
         // vPID L2 Context metrics
         cacheHit: data.cache_hit,
         contextTokens: data.usage?.context_tokens,
-        speedup: data.speedup,
+        speedup: data.saved_reply ? undefined : data.speedup,
+        savedReply: data.saved_reply,
         sources: data.sources,
       };
 
@@ -409,6 +418,7 @@ export default function Chat() {
         content: `Error: ${error.response?.data?.error?.message || error.message || 'Unknown error'}`,
         timestamp: new Date(),
       };
+      putBack();
       setMessages(prev => [...prev, errorMessage]);
     },
   });
@@ -461,6 +471,8 @@ export default function Chat() {
         sources: streamingSourcesRef.current,
       };
       setMessages(prev => [...prev, assistantMessage]);
+    } else {
+      putBack();
     }
 
     // Clear all streaming state
@@ -468,7 +480,7 @@ export default function Chat() {
     streamingTextRef.current = '';
     streamingMetricsRef.current = { startTime: 0, tokenCount: 0 };
     setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
-  }, [streamingClient, settings.filter_chain_of_thought, selectedModel]);
+  }, [streamingClient, settings.filter_chain_of_thought, selectedModel, putBack]);
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -486,14 +498,16 @@ export default function Chat() {
     }
   }, [activeModelId, selectedModel, loadedModels]);
 
-  // Handle send
-  const handleSend = useCallback(() => {
-    if (!input.trim() || !requestModelId) return;
+  /** Sends `text` after the `earlier` messages. The answer takes the place of `replaced`. */
+  const send = useCallback((text: string, earlier: Message[], replaced: Message[]) => {
+    if (!text.trim() || !requestModelId) return;
+    const again = replaced.length > 0;
+    replacedRef.current = replaced;
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
-      content: input,
+      content: text,
       timestamp: new Date(),
     };
 
@@ -501,7 +515,7 @@ export default function Chat() {
     let currentConvId = activeConversationId;
     if (!currentConvId) {
       const newConvId = crypto.randomUUID();
-      const title = input.length > 50 ? input.slice(0, 50) + '...' : input;
+      const title = text.length > 50 ? text.slice(0, 50) + '...' : text;
       const newConv: Conversation = {
         id: newConvId,
         title,
@@ -518,19 +532,19 @@ export default function Chat() {
       // Update existing conversation with new message
       setConversations(prev => prev.map(conv =>
         conv.id === currentConvId
-          ? { ...conv, messages: [...conv.messages, userMessage], updatedAt: new Date() }
+          ? { ...conv, messages: [...earlier, userMessage], updatedAt: new Date() }
           : conv
       ));
     }
 
-    setMessages(prev => [...prev, userMessage]);
-    setInput('');
+    setMessages([...earlier, userMessage]);
+    if (!again) setInput('');
 
     // Limit context to prevent OOM - keep last N messages and truncate long content
     const MAX_CONTEXT_MESSAGES = 10; // Keep last 10 messages (5 turns)
     const MAX_MESSAGE_LENGTH = 1500; // Truncate messages longer than 1500 chars
 
-    const recentMessages = [...messages, userMessage].slice(-MAX_CONTEXT_MESSAGES);
+    const recentMessages = [...earlier, userMessage].slice(-MAX_CONTEXT_MESSAGES);
     const chatMessages = recentMessages.map(m => ({
       role: m.role,
       content: m.content.length > MAX_MESSAGE_LENGTH
@@ -600,6 +614,7 @@ export default function Chat() {
       // Initialize streaming metrics and refs for reliable access in callbacks
       const streamStartTime = Date.now();
       let cacheHit: boolean | undefined;
+      let savedReply: boolean | undefined;
       streamingSourcesRef.current = undefined;
       streamingTextRef.current = '';
       streamingMetricsRef.current = { startTime: streamStartTime, tokenCount: 0 };
@@ -696,7 +711,7 @@ export default function Chat() {
       // The server keeps the conversation loaded and shortens long ones itself.
       // Trimming here would change earlier messages and force a full re-read.
       const MAX_STREAM_MESSAGES = 200; // The server accepts 256
-      const streamMessages = [...messages, userMessage].slice(-MAX_STREAM_MESSAGES).map(m => ({
+      const streamMessages = [...earlier, userMessage].slice(-MAX_STREAM_MESSAGES).map(m => ({
         role: m.role as 'user' | 'assistant' | 'system',
         content: m.content,
       }));
@@ -724,6 +739,7 @@ export default function Chat() {
           thinking_budget_tokens: settings.thinking_budget_tokens,
           use_context_cache: settings.use_context_cache,
           collection,
+          fresh: again,
         },
         (token: StreamToken) => {
           // Append to the ref here, not inside a state updater: React may defer
@@ -731,6 +747,7 @@ export default function Chat() {
           // drop a reply that arrived in one burst.
           streamingTextRef.current += token.token;
           cacheHit = token.cache_hit;
+          savedReply = token.saved_reply;
           const rawText = streamingTextRef.current;
           // Keep reasoning out of the live transcript when filtering is enabled.
           // The raw buffer remains intact so the final response can still retain
@@ -763,6 +780,7 @@ export default function Chat() {
             content: `Streaming error: ${error.message}`,
             timestamp: new Date(),
           };
+          putBack();
           setMessages(prev => [...prev, errorMessage]);
         },
         () => {
@@ -802,10 +820,11 @@ export default function Chat() {
                 modelId: streamModelId,
                 thinking: extracted.thinking,
                 reasoning: extracted.reasoning,
-                tokensPerSecond: finalTps,
+                tokensPerSecond: savedReply ? undefined : finalTps,
                 totalTokens: tokenCount,
                 latencyMs: finalElapsed,
                 cacheHit,
+                savedReply,
                 sources: streamingSourcesRef.current,
               };
               setMessages(prev => [...prev, assistantMessage]);
@@ -819,15 +838,17 @@ export default function Chat() {
                 content: currentText,
                 timestamp: new Date(),
                 modelId: streamModelId,
-                tokensPerSecond: finalTps,
+                tokensPerSecond: savedReply ? undefined : finalTps,
                 totalTokens: tokenCount,
                 latencyMs: finalElapsed,
                 cacheHit,
+                savedReply,
               };
               setMessages(prev => [...prev, fallbackMessage]);
             }
           } else {
             console.warn('[Chat] onComplete called with empty text');
+            putBack();
           }
 
           // Clear streaming state
@@ -852,6 +873,7 @@ export default function Chat() {
         : chatMessages;
 
       chatMutation.mutate({
+        fresh: again,
         model: requestModelId,
         messages: apiMessages,
         max_tokens: settings.max_tokens,
@@ -873,7 +895,8 @@ export default function Chat() {
         }),
       });
     }
-  }, [input, requestModelId, messages, settings, chatMutation, streamingClient, collection]);
+  }, [requestModelId, settings, chatMutation, streamingClient, collection, activeConversationId, putBack]);
+  const handleSend = () => send(input, messages, []);
 
   // Handle key press
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -937,14 +960,7 @@ export default function Chat() {
     }
     if (userMessageIndex === -1) return;
 
-    const userMessage = messages[userMessageIndex];
-
-    // Remove the assistant message we're regenerating
-    setMessages(prev => prev.filter(m => m.id !== messageId));
-
-    // Re-send the user message
-    setInput(userMessage.content);
-    setTimeout(() => handleSend(), 100);
+    send(messages[userMessageIndex].content, messages.slice(0, userMessageIndex), messages.slice(userMessageIndex));
   };
 
 
@@ -1210,20 +1226,26 @@ export default function Chat() {
                       message.role === 'user' ? 'justify-end' : ''
                     )}>
                       <span>{message.timestamp.toLocaleTimeString()}</span>
-                      {message.role === 'assistant' && message.tokensPerSecond && (
+                      {message.role === 'assistant' && !!message.tokensPerSecond && (
                         <span className="flex items-center gap-1">
                           <Zap className="w-3 h-3" />
                           {speed(message.tokensPerSecond)}
                         </span>
                       )}
-                      {message.role === 'assistant' && message.latencyMs && (
+                      {message.role === 'assistant' && !!message.latencyMs && (
                         <span className="flex items-center gap-1">
                           <Clock className="w-3 h-3" />
                           {message.latencyMs}ms
                         </span>
                       )}
                       {/* Chat cache indicator */}
-                      {message.role === 'assistant' && message.cacheHit !== undefined && (
+                      {message.role === 'assistant' && message.savedReply && (
+                        <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400">
+                          <Layers className="w-3 h-3" />
+                          Saved answer
+                        </span>
+                      )}
+                      {message.role === 'assistant' && !message.savedReply && message.cacheHit !== undefined && (
                         <span className={clsx(
                           'flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium',
                           message.cacheHit
@@ -1275,13 +1297,17 @@ export default function Chat() {
                             >
                               <ThumbsDown className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => handleRegenerate(message.id)} aria-label="Answer again"
-                              className="p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded transition-colors"
-                              title="Regenerate response"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                            </button>
+                            {/* Later messages build on an earlier answer */}
+                            {message.id === messages[messages.length - 1].id && (
+                              <button
+                                onClick={() => handleRegenerate(message.id)} aria-label="Answer again"
+                                disabled={isStreaming || chatMutation.isPending}
+                                className="p-1 hover:bg-surface-200 dark:hover:bg-surface-700 rounded transition-colors"
+                                title="Answer again"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>

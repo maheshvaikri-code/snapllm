@@ -382,6 +382,7 @@ and alerts to start from.
 | `snapllm_provider_month_cost_dollars`, `_budget_dollars` | Cloud providers, by `server` |
 | `snapllm_team_month_tokens`, `_token_limit`, `_cost_dollars`, `_budget_dollars` | Use and limits of [teams](#teams) this month, by `team` |
 | `snapllm_guardrail_findings_total` | Masked values and refused requests of the [guardrails](#guardrails), by `rule` and `action` |
+| `snapllm_saved_reply_requests_total`, `_tokens_total`, `_cost_dollars_total`, `_bytes` | [Saved answers](#saved-answers): requests by `result` (`hit` or `miss`), what they saved, and their memory |
 | `snapllm_build_info`, `snapllm_uptime_seconds` | Version, and time since the start |
 
 Counters start at 0 when the server starts, which Prometheus expects. They contain no
@@ -789,6 +790,44 @@ conversations, so fewer of those stay in memory than with other models: about 4 
 
 The same question can now and then get a slightly different reply, even with `temperature`
 0, because results are rounded differently depending on what is computed together.
+
+### Saved Answers
+
+Programs often send exactly the same request again, for example in tests or when many users press the
+same button. SnapLLM can then send the answer of the first time, without a model. It is off at first.
+Switch it on in Settings with "Reuse Answers to the Same Request", or here:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/config \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"runtime": {"save_replies": true, "saved_replies_minutes": 60, "saved_replies_mb": 64}}'
+```
+
+This is for `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, also as streams.
+
+- **The same request** means the same API key, model, messages, tools and settings. One other letter
+  makes it a new one. With documents, the passages that were found have to be the same too.
+- **A saved answer repeats itself,** also with a high `temperature`. For a new one, send the header
+  `Cache-Control: no-cache`; it takes the place of the saved one. "Answer again" in the chat does this.
+  With `no-store`, SnapLLM neither uses nor keeps an answer.
+- **How to see it:** the reply has `"saved_reply": true` in `/v1/chat/completions`, and the header
+  `X-SnapLLM-Saved-Reply: true` in all three if it is not a stream. The tokens in `usage` are those of the first time.
+- **Limits:** a saved answer counts as a request, but not as tokens or costs. Whoever has used up a limit for requests
+  or tokens gets no saved answers either. With a used-up budget they still work, because they cost nothing.
+- **Routes** look for a saved answer of any of their models first, also if that model is busy or paused.
+- **Guardrails** and permissions are checked first. What is refused now is also not given from memory.
+- **Memory only:** answers are not written to the disk, and a restart deletes them. When the memory is full, those
+  that were not used for the longest time go first. One answer may use an eighth of it, and at most 1 MB.
+- **Deleted early** when a model with this name is loaded or unloaded, the chat memory precision changes, or a connected server is changed or removed.
+  If a connected server exchanges a model itself, old answers stay until their time is over.
+- **Not saved:** errors, empty answers, streams that the app did not read to the end, and answers that a provider's
+  filter ended.
+- `GET /api/v1/saved-replies` shows requests, tokens and costs that were saved since the start, and `DELETE` empties
+  the memory (admin key).
+
+A connected SnapLLM has saved answers of its own. It sees only the key that you entered for it, so people who use
+the same connection share them there. The wish for a new answer is passed on.
 
 ### Writing Repeated Text Faster
 

@@ -427,7 +427,7 @@ class OtherServer:
                 if model == "cut":
                     return
                 send({"content": "lo \u00fc"})
-                send({}, "length" if body["max_tokens"] == 3 else "stop")
+                send({}, "content_filter" if model == "filter" else "length" if body["max_tokens"] == 3 else "stop")
                 if model != "silent":
                     usage = {"prompt_tokens": 11, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 4}}
                     self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
@@ -2302,6 +2302,188 @@ def check_guardrails(binary, home):
         near.stop()
 
 
+def check_saved_replies(binary, home, model):
+    """The same request again gets the same answer without a model, but only when it may."""
+    folder = home / "saving"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    path, cloud, near = "/api/v1/saved-replies", OtherServer(), OtherServer()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
+    chats = "/v1/chat/completions"
+
+    def call(target, body=None, key=ADMIN, method="POST", wish=None):
+        return server.call(method, target, body, key, more={"Cache-Control": wish} if wish else None)
+
+    def chat(text, name="near/org/chat", key=ADMIN, wish=None, **more):
+        return call(chats, {"model": name, "messages": [{"role": "user", "content": text}], **more}, key, wish=wish)
+
+    def asked(other=near):
+        """How many requests this server got since the last time."""
+        count = len(other.requests)
+        other.requests.clear()
+        return count
+
+    def numbers():
+        return call(path, method="GET")[1]
+
+    def setting(**values):
+        return call("/api/v1/config", {"runtime": values})[0]
+
+    def add_near():
+        return call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY})[0]
+
+    try:
+        setting(cloud_providers=True)
+        check(add_near() == 200 and call("/api/v1/servers", {
+            "name": "cloud", "url": cloud.url, "api_key": OtherServer.KEY, "cloud": True,
+            "cloud_models": [{"name": "org/chat", "input_price": 1000, "output_price": 1000}]})[0] == 200, "servers")
+        chat("one"), chat("one")
+        check(asked() == 2 and numbers()["enabled"] is False and numbers()["misses"] == 0, "off at first")
+        for bad in ({"save_replies": 1}, {"saved_replies_minutes": 0}, {"saved_replies_minutes": 10081}, {"saved_replies_mb": 0},
+                    {"saved_replies_mb": 4097}, {"saved_replies_mb": "9"}):
+            check(setting(**bad) == 400, "bad setting", bad)
+        check(setting(save_replies=True, saved_replies_minutes=5, saved_replies_mb=2) == 200, "switch it on")
+
+        _, first, headers = chat("one")
+        check("saved_reply" not in first and "X-SnapLLM-Saved-Reply" not in headers and asked() == 1, "a new answer", first)
+        status, again, headers = chat("one")
+        check(status == 200 and not asked() and again["saved_reply"] is True and headers["X-SnapLLM-Saved-Reply"] == "true", "a saved answer", again)
+        check(again["choices"] == first["choices"] and again["model"] == first["model"] and again["id"] != first["id"] and
+              again["usage"]["total_tokens"] == first["usage"]["total_tokens"] == 18, "the same answer", (first, again))
+        events = [json.loads(line[6:]) for line in chat("one", stream=True)[1].splitlines() if line.startswith("data: {")]
+        text = "".join(e["choices"][0]["delta"].get("content", "") for e in events)
+        check(text == "Hello \u00fc" and not asked() and events[0]["saved_reply"] is True, "a saved answer as a stream", events)
+        # Whatever changes the answer needs a new one
+        tools = [{"type": "function", "function": {"name": "find", "parameters": {"type": "object"}}}]
+        for number, more in enumerate(({"max_tokens": 3}, {"temperature": 0}, {"top_p": 0.5}, {"stop": ["lo"]}, {"tools": tools},
+                                       {"response_format": {"type": "json_object"}}, {"chat_template_kwargs": {"enable_thinking": False}})):
+            replies = [chat("one", **more)[1]["choices"][0] for _ in range(2)]
+            check(asked() == 1 and replies[0] == replies[1], "other settings", (more, replies))
+            check((replies[0]["finish_reason"] == "length") == (number == 0) and (replies[0]["message"]["content"] == "Hel") == (number == 3),
+                  "the end of the answer is saved", replies)
+        for endpoint, body in (("/v1/messages", {"messages": [{"role": "user", "content": "two"}], "max_tokens": 20}),
+                               ("/v1/responses", {"input": "two", "max_output_tokens": 21})):
+            body["model"] = "near/think"
+            replies = [call(endpoint, body) for _ in range(2)]
+            texts = [json.dumps(reply[1].get("content") or [item.get("content") for item in reply[1]["output"]], sort_keys=True)
+                     for reply in replies]
+            check(asked() == 1 and texts[0] == texts[1] and "Hello" in texts[0] and replies[1][2]["X-SnapLLM-Saved-Reply"] == "true", endpoint, replies)
+            check("Hello" in call(endpoint, {**body, "stream": True})[1] and not asked(), "a stream of " + endpoint)
+
+        # Those who want a new answer get one, and it takes the place of the old one
+        check("saved_reply" not in chat("one", wish="No-Cache")[1], "a new answer on request")
+        check(near.requests[-1][1].get("Cache-Control") == "no-cache" and asked() == 1, "the next SnapLLM gets the wish as well")
+        check("saved_reply" in chat("one")[1] and not asked(), "the new one is saved")
+        for wish, count in (("no-store", 1), ("no-store", 1), (None, 1), (None, 0)):
+            chat("private", wish=wish)
+            check(asked() == count, "no-store", (wish, count))
+
+        # Failures and replies that nobody waited for are not answers
+        for name in ("cut", "busy", "bad"):
+            before = numbers()["replies"]
+            check(chat("x", "near/" + name)[0] >= 400 and chat("x", "near/" + name)[0] >= 400 and asked() >= 2 and numbers()["replies"] == before,
+                  "failures are not saved", name)
+        connection = http.client.HTTPConnection("127.0.0.1", server.port)
+        connection.request("POST", chats, json.dumps({"model": "near/slow", "stream": True, "messages": [{"role": "user", "content": "x"}]}),
+                           {"Authorization": "Bearer " + ADMIN, "Content-Type": "application/json"})
+        check(near.started.wait(20), "a slow chat")
+        connection.sock.close() if connection.sock else None
+        connection.close()
+        time.sleep(0.3)
+        near.go_on.set()
+        time.sleep(0.5)
+        asked()
+        check(chat("x", "near/slow")[1]["choices"][0]["message"]["content"] == "Hello \u00fc" and asked() == 1, "nobody read that one")
+
+        # Each key has its own, and its token limit counts only what a model did
+        keys = [call("/api/v1/keys", {"name": name, "tokens_per_day": 30, "allow_cloud": True})[1] for name in ("Ann", "Bob")]
+        for made in keys:
+            check([chat("one", key=made["api_key"])[0] for _ in range(6)] == [200] * 6 and asked() == 1, "one answer for each key")
+        rows = [row for row in call("/api/v1/usage", method="GET")[1]["rows"] if row["key_id"] == keys[0]["key"]["id"]]
+        check(sum(r["requests"] for r in rows) == 6 and sum(r["input_tokens"] + r["output_tokens"] for r in rows) == 18, "usage", rows)
+        viewer = call("/api/v1/keys", {"name": "V", "role": "viewer"})[1]["api_key"]
+        check(call(path, key=viewer, method="GET")[0] == 200 and call(path, key=viewer, method="DELETE")[0] == 403 and
+              call(path, key=keys[0]["api_key"], method="GET")[0] == 403 and call(path, key=None, method="GET")[0] == 401, "roles")
+
+        # A provider is paid once
+        before = numbers()
+        chat("paid", "cloud/org/chat"), chat("paid", "cloud/org/chat")
+        after = numbers()
+        cost = sum(row["cost"] for row in call("/api/v1/usage", method="GET")[1]["rows"])
+        check(asked(cloud) == 1 and cost > 0 and abs(after["saved_cost"] - before["saved_cost"] - cost) < 1e-9 and
+              after["hits"] == before["hits"] + 1 and after["misses"] == before["misses"] + 1, "costs", (before, after, cost))
+        text = call("/api/v1/metrics", method="GET")[1]
+        check('snapllm_saved_reply_requests_total{result="hit"} %d\n' % after["hits"] in text, "metrics", text[:2500])
+
+        # What is not allowed any more is also not given from memory
+        mail = "ann@example.com"
+        chat(mail, "cloud/org/chat")
+        check("saved_reply" in chat(mail, "cloud/org/chat")[1] and asked(cloud) == 1, "without rules")
+        call("/api/v1/guardrails", {"rules": {"emails": "block"}})
+        check(chat(mail, "cloud/org/chat")[0] == 400, "refused by a rule")
+        call("/api/v1/guardrails", {"rules": {"emails": "mask"}})
+        check("saved_reply" not in chat(mail, "cloud/org/chat")[1] and mail not in json.dumps(cloud.requests[-1][0]), "masked by a rule")
+        call("/api/v1/guardrails", {"rules": {"emails": "off"}})
+        check(server.call("POST", chats, {"model": "cloud/org/chat", "messages": [{"role": "user", "content": "paid"}]}, ADMIN,
+                          more={"X-SnapLLM-Local-Only": "1"})[0] == 403, "it stays in the network")
+        setting(cloud_providers=False)
+        check(chat("paid", "cloud/org/chat")[0] >= 400, "cloud providers are off")
+
+        # Routes: a saved answer is there also when the server is not
+        for mode in ("order", "share"):
+            check(call("/api/v1/routes", {"name": mode, "mode": mode, "models": ["near/org/chat", "near/think"]})[0] == 200, "a route")
+            chat("route " + mode, mode)
+            near.fail_with = (503, [])
+            check(asked() == 1 and "saved_reply" in chat("route " + mode, mode)[1] and not asked(), "a route", mode)
+            near.fail_with = None
+        # A full server does not lead to a new answer that has to be paid
+        setting(cloud_providers=True)
+        call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY, "parallel": 1})
+        call("/api/v1/routes", {"name": "over", "mode": "overflow", "models": ["near/org/chat", "cloud/org/chat"]})
+        chat("over", "over")
+        near.started.clear()
+        near.go_on.clear()
+        asked(), asked(cloud)
+        with ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(chat, "fills it", "near/slow")
+            check(near.started.wait(20), "near is full")
+            check("saved_reply" in chat("over", "over")[1] and asked(cloud) == 0, "saved before paid")
+            check("saved_reply" not in chat("else", "over")[1] and asked(cloud) == 1, "other questions overflow")
+            near.go_on.set()
+            slow.result()
+        for value in (1, 2):
+            check("saved_reply" not in chat("seed", seed=value)[1], "another seed wants another answer")
+        chat("x", "near/filter")
+        check("saved_reply" not in chat("x", "near/filter")[1], "an answer that a filter ended")
+        check(add_near() == 200 and "saved_reply" not in chat("one")[1], "a changed server may have other models")
+        with ThreadPoolExecutor(8) as pool:
+            check(all(reply[0] == 200 for reply in pool.map(lambda i: chat("many %d" % (i % 5)), range(80))), "many at once")
+        check(numbers()["replies"] > 0 and call(path, method="DELETE")[0] == 200 and numbers()["replies"] == numbers()["bytes"] == 0, "delete all")
+        check(any(entry["action"] == "saved_replies.clear" for entry in call("/api/v1/audit", method="GET")[1]["entries"]), "audit log")
+
+        if model:
+            local = folder / "workspace" / "models" / "small.gguf"
+            shutil.copyfile(model, local)
+            load = {"model_id": "small", "file_path": str(local)}
+            check(call("/api/v1/models/load", load)[0] in (200, 201), "a local model")
+            replies = [chat("Once", "small", max_tokens=20, stop=["."])[1] for _ in range(2)]
+            check("saved_reply" in replies[1] and replies[0]["choices"] == replies[1]["choices"], "a local answer", replies)
+            call("/api/v1/models/unload", {"model_id": "small"})
+            check(chat("Once", "small", max_tokens=20, stop=["."])[0] >= 400, "not without the model")
+            call("/api/v1/models/load", load)
+            check("saved_reply" not in chat("Once", "small", max_tokens=20, stop=["."])[1], "the name may stand for another file")
+        setting(save_replies=False)
+        check(numbers()["replies"] == 0 and numbers()["enabled"] is False, "switched off")
+        saved = json.loads((folder / "config.json").read_text())["runtime"]
+        check(saved["saved_replies_minutes"] == 5 and saved["saved_replies_mb"] == 2, "settings are saved", saved)
+    finally:
+        server.stop()
+        cloud.stop()
+        near.stop()
+    for file in folder.rglob("*"):
+        if file.is_file():
+            check(b"Hello \xc3\xbc" not in file.read_bytes(), "answers are only in memory", file)
+
+
 def check_local_guardrails(server):
     """Rules that are also for models on this computer."""
     path, email = "/api/v1/guardrails", "ann@example.com"
@@ -2803,6 +2985,7 @@ def main():
         check_first_start(binary, home)
         check_alerts(binary, home)
         check_guardrails(binary, home)
+        check_saved_replies(binary, home, model)
         other_home = home / "servers"
         other_home.mkdir()
         server = Server(binary, other_home, other_home / "workspace", ADMIN)

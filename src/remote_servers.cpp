@@ -205,6 +205,7 @@ private:
         if (!finish.empty()) {
             ended_ = true;
             stats_.hit_length_limit = finish == "length";
+            stats_.withheld = finish != "length" && finish != "stop" && finish != "tool_calls";
         }
         return true;
     }
@@ -260,7 +261,7 @@ struct RemoteServers::Reply {
 RemoteServers::Reply RemoteServers::send(
     const RemoteServer& server, const std::string& method, const std::string& path, const std::string& body,
     const std::string& via, bool cloud_allowed, bool local_only, int read_seconds,
-    const std::function<bool(const char*, size_t)>& receive) {
+    const std::function<bool(const char*, size_t)>& receive, const char* cache_wish) {
     Reply reply;
     if (!server.unreadable_key.empty()) {
         reply.problem = "The saved API key cannot be decrypted. Enter it again.";
@@ -300,6 +301,7 @@ RemoteServers::Reply RemoteServers::send(
     request.headers = {{"Accept", "application/json, text/event-stream"},
                        {"User-Agent", "SnapLLM"}};
     if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
+    if (!server.cloud && *cache_wish) request.set_header("Cache-Control", cache_wish);  // It may be another SnapLLM
     if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
     if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers
         request.set_header("x-api-key", server.api_key);
@@ -805,7 +807,8 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     const Reply reply = send(server, "POST", "/v1/chat/completions",
                              body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
                              cloud_allowed_, !options.allow_cloud, timeout_seconds_,
-                             [&](const char* data, size_t length) { return stream.push(data, length); });
+                             [&](const char* data, size_t length) { return stream.push(data, length); },
+                             !options.save_reply ? "no-store" : !options.use_saved_reply ? "no-cache" : "");
     if (reply.status != 200) return fail(*target, failure_of(reply), stats);
     stream.finish();
     if (first) stats.generation_ms = elapsed_ms(*first);
