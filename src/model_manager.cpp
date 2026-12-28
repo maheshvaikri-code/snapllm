@@ -85,7 +85,10 @@ bool ModelManager::load_model(const std::string& name, const std::string& gguf_p
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         loaded_models_.insert(name);
         model_paths_[name] = gguf_path;  // Store path for auto-reload
-        if (current_model_.empty()) {
+        const ModelPurpose purpose = purposes_[name] = bridge_->purpose_of(name);
+        if (purpose != ModelPurpose::Text) {
+            if (current_model_ == name) current_model_.clear();
+        } else if (current_model_.empty()) {
             current_model_ = name;
         }
         std::cout << "[SnapLLM] Model loaded successfully!" << std::endl;
@@ -100,6 +103,7 @@ void ModelManager::unload_model(const std::string& name) {
     std::lock_guard<std::mutex> state_lock(state_mutex_);
     loaded_models_.erase(name);
     model_paths_.erase(name);
+    purposes_.erase(name);
     if (current_model_ == name) {
         current_model_.clear();
     }
@@ -114,6 +118,7 @@ bool ModelManager::switch_model(const std::string& name) {
             return false;
         }
     }
+    if (!no_text_reason(name).empty()) return false;
 
     auto start = std::chrono::steady_clock::now();
     if (!ensure_model_in_gpu_locked(name)) {
@@ -136,7 +141,19 @@ bool ModelManager::switch_model(const std::string& name) {
 ModelType ModelManager::get_model_type(const std::string& name) const {
     std::lock_guard<std::mutex> state_lock(state_mutex_);
     auto it = model_paths_.find(name);
+    const auto purpose = purposes_.find(name);
+    if (purpose != purposes_.end() && purpose->second != ModelPurpose::Text) {
+        return purpose->second == ModelPurpose::Embeddings ? ModelType::EMBEDDING : ModelType::RANKING;
+    }
     return it == model_paths_.end() ? ModelType::UNKNOWN : detect_model_type(it->second);
+}
+
+std::string ModelManager::no_text_reason(const std::string& name) const {
+    std::lock_guard<std::mutex> state_lock(state_mutex_);
+    const auto purpose = purposes_.find(name);
+    if (purpose == purposes_.end() || purpose->second == ModelPurpose::Text) return {};
+    return "The model '" + name + "' cannot write text; it " +
+           (purpose->second == ModelPurpose::Embeddings ? "makes embeddings" : "ranks texts");
 }
 
 bool ModelManager::rebalance_gpu() {
@@ -163,6 +180,7 @@ std::string ModelManager::generate_for_model(const std::string& model_name,
     if (selected_model.empty()) {
         return "Error: No model selected. Call load_model() first.";
     }
+    if (const auto reason = no_text_reason(selected_model); !reason.empty()) return "Error: " + reason;
 
     // Auto-reload model if it was evicted from GPU
     if (!ensure_model_in_gpu(selected_model)) {
@@ -214,6 +232,14 @@ std::vector<BatchResult> ModelManager::generate_batch_for_model(
         for (auto& r : results) {
             r.success = false;
             r.error = "No model selected";
+        }
+        return results;
+    }
+    if (const auto reason = no_text_reason(selected_model); !reason.empty()) {
+        std::vector<BatchResult> results(items.size());
+        for (auto& r : results) {
+            r.success = false;
+            r.error = reason;
         }
         return results;
     }
@@ -294,6 +320,11 @@ void ModelManager::chat(const std::string& model_name,
                         const std::vector<ChatMessageData>& messages,
                         const TokenCallback& callback, const ChatOptions& options,
                         ChatStats& stats) {
+    if (const auto reason = no_text_reason(model_name); !reason.empty()) {
+        stats.error = reason;
+        callback("", -1, true);
+        return;
+    }
     if (!ensure_model_in_gpu(model_name)) {
         stats.error = "Could not load model: " + model_name;
         callback("", -1, true);
@@ -309,6 +340,9 @@ DocumentError ModelManager::read_document(
         return {DocumentError::Kind::ModelUnavailable,
                 "Load the model '" + model_name + "' first"};
     }
+    if (const auto reason = no_text_reason(model_name); !reason.empty()) {
+        return {DocumentError::Kind::ModelUnavailable, reason};
+    }
     return bridge_->read_document(model_name, content, context_size, document);
 }
 
@@ -320,6 +354,17 @@ DocumentError ModelManager::query_document(
                 "Load the model '" + model_name + "' to use this context"};
     }
     return bridge_->query_document(model_name, document, query, options, callback, stats);
+}
+
+void ModelManager::embed(const std::string& model_name, const std::vector<std::string>& texts,
+                         size_t dimensions, const std::function<bool()>& keep_going,
+                         std::vector<std::vector<float>>& vectors, ChatStats& stats) {
+    if (!is_loaded(model_name) || !ensure_model_in_gpu(model_name)) {
+        stats.error = "Could not load model: " + model_name;
+        stats.error_status = 503;
+        return;
+    }
+    bridge_->embed(model_name, texts, dimensions, keep_going, vectors, stats);
 }
 
 void ModelManager::print_cache_stats() const {

@@ -10,7 +10,7 @@ export type Theme = 'light' | 'dark' | 'system';
 
 export type Status = 'idle' | 'loading' | 'success' | 'error';
 
-export type ModelType = 'llm' | 'diffusion' | 'vision' | 'embedding';
+export type ModelType = 'llm' | 'diffusion' | 'vision' | 'embedding' | 'ranking';
 
 export type ModelStatus = 'idle' | 'loading' | 'ready' | 'generating' | 'error' | 'unloading';
 

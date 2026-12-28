@@ -16,6 +16,7 @@ ModelType modality_type(const std::string& modality) {
     if (value == "vision" || value == "multimodal") return ModelType::MULTIMODAL_VL;
     if (value == "image") return ModelType::IMAGE_DIFFUSION;
     if (value == "video") return ModelType::VIDEO_DIFFUSION;
+    if (value == "embedding") return ModelType::EMBEDDING;
     return ModelType::UNKNOWN;
 }
 

@@ -19,6 +19,7 @@ import pathlib
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import openapi_check
+import tiny_embedding_model
 
 ADMIN = "a" * 40
 failures = 0
@@ -285,12 +287,26 @@ class OtherServer:
                     names = ["org/chat", "think", "bad", "busy", "cut", "junk", "silent", "endless", "slow", 5, "a\nb", ""]
                     self.answer(200, {"data": [{"id": name} for name in names]})
 
+            def embed(self, body):
+                if owner.fail_with:
+                    return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
+                if body["model"] == "bad":
+                    return self.answer(400, {"error": {"message": "Not an embedding model"}})
+                if body["model"] == "junk":
+                    return self.answer(200, {"data": [{"index": 0, "embedding": ["x"]}]})
+                data = [{"object": "embedding", "index": i, "embedding": [len(text), i, 0.5]}
+                        for i, text in enumerate(body["input"])]
+                usage = {} if body["model"] == "silent" else {"usage": {"prompt_tokens": 9, "total_tokens": 9}}
+                self.answer(200, {"data": data[::-1], **usage})  # The order is not promised
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not self.allowed():
                     return
                 owner.requests.append((body, dict(self.headers)))
                 model = body["model"]
+                if self.path == "/v1/embeddings":
+                    return self.embed(body)
                 if owner.fail_with:
                     return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
                 if model == "bad":
@@ -486,6 +502,127 @@ def check_servers(server):
     check("server.save" in actions and "server.delete" in actions, "audit log", actions)
     for target in (path + "/self", path + "/gpu", "/api/v1/routes/team", "/api/v1/keys/" + made["key"]["id"]):
         check(call("DELETE", target, key=ADMIN)[0] == 200, "clean up " + target)
+
+
+def check_remote_embeddings(server):
+    """/v1/embeddings with models of other servers."""
+    call = server.call
+    servers = {"one": OtherServer(), "two": OtherServer()}
+    for name, other in servers.items():
+        call("POST", "/api/v1/servers", {"name": name, "url": other.url, "api_key": other.KEY}, ADMIN)
+
+    def embed(model, texts=None, key=ADMIN, **more):
+        return call("POST", "/v1/embeddings", {"model": model, "input": texts or ["Hello", "Hi"], **more}, key)[:2]
+
+    status, reply = embed("one/org/chat", dimensions=3)
+    check(status == 200 and [d["embedding"] for d in reply["data"]] == [[5, 0, 0.5], [2, 1, 0.5]] and
+          [d["index"] for d in reply["data"]] == [0, 1] and reply["model"] == "one/org/chat" and
+          reply["usage"] == {"prompt_tokens": 9, "total_tokens": 9}, "embeddings of another server", reply)
+    sent = servers["one"].requests[-1][0]
+    check(sent == {"model": "org/chat", "input": ["Hello", "Hi"], "encoding_format": "float", "dimensions": 3}, "sent", sent)
+    status, reply = embed("one/silent", "x" * 400, encoding_format="base64")
+    check(status == 200 and base64.b64decode(reply["data"][0]["embedding"])[8:] == b"\0\0\0\x3f" and
+          reply["usage"]["prompt_tokens"] == 101, "estimated tokens", reply)
+    status, reply = embed("one/bad")
+    check(status == 400 and "Not an embedding model" in reply["error"]["message"], "the reason of the server", reply)
+    check(embed("one/junk")[0] == 502, "not embeddings")
+    check(embed("nobody/x")[0] == 422, "unknown server")
+
+    # A route may only have the same model on several servers
+    call("POST", "/api/v1/routes", {"name": "vectors", "models": ["one/org/chat", "two/org/chat"]}, ADMIN)
+    call("POST", "/api/v1/routes", {"name": "mixed", "models": ["one/org/chat", "two/silent"]}, ADMIN)
+    check(embed("vectors")[1]["model"] == "one/org/chat", "first model of a route")
+    servers["one"].fail_with = (500, ())
+    status, reply = embed("vectors")
+    check(status == 200 and reply["model"] == "two/org/chat", "the same model of the next server", reply)
+    check(embed("one/org/chat")[0] == 502, "no other server without a route")
+    servers["one"].fail_with = None
+    status, reply = embed("mixed")
+    check(status == 422 and "cannot be compared" in reply["error"]["message"], "different models", reply)
+
+    # Keys: only their models, and their tokens count
+    _, made, _ = call("POST", "/api/v1/keys", {"name": "Vectors", "allowed_models": ["two/org/chat"], "tokens_per_day": 15}, ADMIN)
+    key = made["api_key"]
+    check(embed("one/org/chat", key=key)[0] == 403, "a model that the key may not use")
+    results = [embed("two/org/chat", key=key)[0] for _ in range(3)]
+    check(results == [200, 200, 429], "tokens of a key", results)
+    total = call("GET", "/api/v1/usage", key=key)[1]["total"]
+    check(total["input_tokens"] == 18 and total["output_tokens"] == 0 and total["requests"] == 2, "usage", total)
+
+    for name, other in servers.items():
+        call("DELETE", "/api/v1/servers/" + name, key=ADMIN)
+        other.stop()
+    for target in ("routes/vectors", "routes/mixed", "keys/" + made["key"]["id"]):
+        call("DELETE", "/api/v1/" + target, key=ADMIN)
+
+
+def check_embeddings(server, folder):
+    """A model on this computer that makes embeddings and cannot chat."""
+    call = server.call
+    for name, pooling in (("tiny-embed", 1), ("tiny-rank", 4)):
+        tiny_embedding_model.write(folder / (name + ".gguf"), pooling)
+        status, reply, _ = call("POST", "/api/v1/models/load", {
+            "model_id": name, "file_path": str(folder / (name + ".gguf"))}, ADMIN)
+        check(status == 201 and reply["active"] is False, "load " + name, reply)
+
+    def embed(texts, model="tiny-embed", key=ADMIN, **more):
+        return call("POST", "/v1/embeddings", {"model": model, "input": texts, **more}, key)[:2]
+
+    def vectors(texts, **more):
+        status, reply = embed(texts, **more)
+        check(status == 200, "embeddings", reply)
+        return [entry["embedding"] for entry in reply["data"]] if status == 200 else []
+
+    def alike(a, b):
+        return len(a) == len(b) and all(abs(x - y) < 1e-3 for x, y in zip(a, b))
+
+    texts = [f"text {i} " + "abc " * (i % 12) for i in range(150)]  # More than one step
+    together = vectors(texts)
+    check(len(together) == 150 and all(len(v) == 32 and abs(sum(x * x for x in v) - 1) < 1e-4 for v in together),
+          "vectors of length 1")
+    check(not alike(together[0], together[1]), "different texts differ")
+    with ThreadPoolExecutor(8) as pool:
+        alone = list(pool.map(lambda text: vectors(text)[0], texts[:24]))
+    check(all(alike(a, b) for a, b in zip(alone, together)), "the same vectors alone and together")
+    short = vectors(texts[3], dimensions=8)[0]
+    size = sum(x * x for x in together[3][:8]) ** 0.5
+    check(alike(short, [x / size for x in together[3][:8]]), "fewer dimensions", short)
+    packed = base64.b64decode(vectors(texts[3], encoding_format="base64")[0])
+    check(alike(struct.unpack("<32f", packed), together[3]), "base64")
+    check(embed("abc")[1]["usage"] == {"prompt_tokens": 5, "total_tokens": 5}, "tokens", embed("abc"))
+    for bad in ({"input": "a" * 200}, {"input": ["a", ""]}, {"input": [1, 2]}, {"input": "a", "dimensions": 33},
+                {"input": []}, {"input": "a", "encoding_format": "x"}, {}):
+        status, reply, _ = call("POST", "/v1/embeddings", {"model": "tiny-embed", **bad}, ADMIN)
+        check(status == 400, "bad embedding request", (bad, status, reply))
+    status, reply = embed(["fine", "a" * 200])
+    check("Text 2 is too long" in reply["error"]["message"], "says which text is too long", reply)
+
+    # Each model only does what it was made for
+    listed = {m["id"]: m["type"] for m in call("GET", "/api/v1/models", key=ADMIN)[1]["models"]}
+    check(listed["tiny-embed"] == "embedding" and listed["tiny-rank"] == "ranking" and listed["small"] == "llm", "types", listed)
+    only = call("GET", "/api/v1/models?type=embedding", key=ADMIN)[1]["models"]
+    check([m["id"] for m in only] == ["tiny-embed"], "filter by type", only)
+    ask = [{"role": "user", "content": "Hi"}]
+    for model in ("tiny-embed", "tiny-rank"):
+        check(call("POST", "/v1/chat/completions", {"model": model, "messages": ask}, ADMIN)[0] == 422, "no chat with " + model)
+        check(call("POST", "/api/v1/generate", {"model": model, "prompt": "Hi"}, ADMIN)[0] == 422, "no text from " + model)
+        check(call("POST", "/api/v1/contexts/ingest", {"model_id": model, "content": "Hi"}, ADMIN)[0] == 409, "no document")
+        check(call("POST", "/api/v1/models/switch", {"model_id": model}, ADMIN)[0] == 422, "not the active model")
+    for _ in range(4):
+        check(call("POST", "/v1/chat/completions", {"messages": ask, "max_tokens": 2}, ADMIN)[1].get("model") == "small",
+              "a request without a model gets one that writes")
+    for model in ("small", "tiny-rank", "absent"):
+        check(embed("Hi", model)[0] == 422, "no embeddings of " + model)
+
+    # Unloading waits for requests in progress; the next load works again
+    with ThreadPoolExecutor(5) as pool:
+        busy = [pool.submit(embed, texts * 4) for _ in range(4)]
+        check(call("POST", "/api/v1/models/unload", {"model_id": "tiny-embed"}, ADMIN)[0] == 200, "unload")
+        check(all(done.result()[0] in (200, 422, 503) for done in busy), "unload while busy", [d.result()[0] for d in busy])
+    call("POST", "/api/v1/models/load", {"model_id": "tiny-embed", "file_path": str(folder / "tiny-embed.gguf")}, ADMIN)
+    check(alike(vectors(texts[5])[0], together[5]), "after loading again")
+    for model in ("tiny-embed", "tiny-rank"):
+        call("POST", "/api/v1/models/unload", {"model_id": model}, ADMIN)
 
 
 def check_sharing(server):
@@ -838,6 +975,8 @@ def check_cloud(server):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, body, dict(self.headers)))
+            if self.path == "/v1/embeddings":
+                return self.answer(200, json.dumps({"data": [{"embedding": [1, 0]}], "usage": {"prompt_tokens": 500}}).encode())
             if set(body) - {"model", "messages", "max_tokens", "stream", "stream_options", "temperature", "top_p"} or \
                     set(body["stream_options"]) != {"include_usage"}:
                 return self.answer(400, b'{"error": {"message": "unknown field"}}')
@@ -902,6 +1041,9 @@ def check_cloud(server):
     rows = [row for row in call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"] if row["model"] == "cloud/org/big"]
     check(abs(sum(row["cost"] for row in rows) - 3 * cost) < 1e-9, "cost in usage", rows)
     check(chat("cloud/secret-model")[0] == 422, "a model that was not chosen")
+    before = spent()
+    check(call("POST", "/v1/embeddings", {"model": "cloud/org/big", "input": "Hi"}, ADMIN)[0] == 200, "embeddings")
+    check(abs(spent() - before - 500 * 3 / 1e6) < 1e-9, "cost of embeddings", spent() - before)
 
     # Keys need permission, also through a route
     _, made, _ = call("POST", "/api/v1/keys", {"name": "Cloud"}, ADMIN)
@@ -1671,6 +1813,7 @@ def main():
         server = Server(binary, other_home, other_home / "workspace", ADMIN)
         try:
             check_servers(server)
+            check_remote_embeddings(server)
             check_sharing(server)
             check_cloud(server)
             check_sign_on(server)
@@ -1693,6 +1836,7 @@ def main():
                 server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
                 check_tools(server)
                 check_formats(server)
+                check_embeddings(server, workspace / "models")
                 check_stop(server)
                 check_parallel_chats(server)
                 check_routed_replies(server, local)

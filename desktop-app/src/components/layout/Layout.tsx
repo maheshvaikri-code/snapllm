@@ -48,6 +48,7 @@ export const Layout: React.FC = () => {
           apiType === 'diffusion' ? 'diffusion' :
           apiType === 'vision' ? 'vision' :
           apiType === 'embedding' ? 'embedding' :
+          apiType === 'ranking' ? 'ranking' :
           'llm';
 
         return ({

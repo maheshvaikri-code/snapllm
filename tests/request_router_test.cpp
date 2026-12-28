@@ -84,6 +84,12 @@ int main() {
                                          "", {{99, 500.0}, {0, 1.0}, {0, 1.0}});
     assert(pinned.accepted && pinned.model == "chat-a");
 
+    // Embedding models never write text, also if no other model is loaded
+    const std::vector<ModelType> with_embeddings{ModelType::EMBEDDING};
+    assert(!RequestRouter::choose({"", "", "text"}, {"embed"}, with_embeddings, "", {{0, 0.0}}).accepted);
+    assert(!RequestRouter::choose({"embed", "", "text"}, {"embed"}, with_embeddings, "", {{0, 0.0}}).accepted);
+    assert(RequestRouter::choose({"embed", "", "embedding"}, {"embed"}, with_embeddings, "", {{0, 0.0}}).accepted);
+
     auto bad_loads = RequestRouter::choose({"", "", "text"}, models, types,
                                            "", {{0, 0.0}});
     assert(!bad_loads.accepted && bad_loads.error.find("inconsistent") != std::string::npos);

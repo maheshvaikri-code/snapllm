@@ -24,6 +24,7 @@
 #include "snapllm/server_security.h"
 #include "snapllm/tool_messages.h"
 #include "snapllm/answer_format.h"
+#include "snapllm/embedding_request.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
@@ -1041,8 +1042,8 @@ ModelChoice SnapLLMServer::pick_text_models(
     if (choice.models.empty()) {
         if (local_only && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
-            send_error(res, "Models on other servers can only be used with /v1/chat/completions "
-                            "and /v1/messages", "route_rejected", 422);
+            send_error(res, "Models on other servers can only be used with /v1/chat/completions, "
+                            "/v1/messages and /v1/embeddings", "route_rejected", 422);
             return {};
         }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
@@ -1060,28 +1061,31 @@ ModelChoice SnapLLMServer::pick_text_models(
     std::string error;
     for (const auto& model : choice.models) {
         if (!manager_->is_loaded(model) && remote_->has(model)) {
-            if (request.modality == "text" || request.modality == "chat") models.push_back(model);
+            if (request.modality == "text" || request.modality == "chat" || request.modality == "embedding") models.push_back(model);
             else if (error.empty()) error = "Models on other servers only support text here";
             continue;
         }
         RouteRequest one = request;
         one.requested_model = model;
         const auto decision = choose_scheduled_model(one, anyone);
-        if (decision.accepted) models.push_back(decision.model);
-        else if (error.empty()) error = decision.error;
+        if (decision.accepted) {
+            models.push_back(decision.model);
+        } else if (error.empty()) {
+            const bool embeds = manager_->get_model_type(model) == ModelType::EMBEDDING;
+            error = embeds ? "The model '" + model + "' makes embeddings and cannot write text. Use it with /v1/embeddings"
+                  : request.modality == "embedding"
+                      ? "The model '" + model + "' does not make embeddings. Load one that does, such as nomic-embed-text"
+                      : decision.error;
+        }
     }
     if (models.empty()) send_error(res, error, "route_rejected", 422);
     choice.models = std::move(models);
     return choice;
 }
 
-void SnapLLMServer::chat_with_fallback(
-    const ModelChoice& choice, const std::vector<ChatMessageData>& messages,
-    const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
-    std::string& model) {
-    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-    const std::string preferred = share ? placement_.find(messages) : std::string();
-    const uint64_t turn = share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0;
+void SnapLLMServer::run_with_fallback(
+    const ModelChoice& choice, const std::string& preferred, uint64_t turn, const Attempt& attempt,
+    const ChatOptions& options, ChatStats& stats, std::string& model) {
     const auto start = std::chrono::steady_clock::now();
     std::string first_error;
     int first_status = 400;
@@ -1091,22 +1095,17 @@ void SnapLLMServer::chat_with_fallback(
         const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
         stats = {};
         bool wrote = false;
-        const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
-            // Errors are handled below
-            if (is_done && !wrote && !stats.error.empty()) return true;
-            wrote = true;
-            return callback(token, token_id, is_done);
-        };
+        const auto mark = [&wrote] { wrote = true; };
         if (!manager_->is_loaded(model) && remote_->server_of(model)) {
             std::shared_ptr<void> reserved;
             std::string refusal;
-            if (const auto cost = remote_->highest_cost(model, messages, options.max_tokens)) {
+            if (const auto cost = remote_->highest_cost(model, attempt.texts, attempt.bytes, attempt.max_tokens)) {
                 const auto server = remote_->server_of(model);
                 reserved = usage_->reserve(options.owner, options.cost_per_month, server ? server->server.name : "",
                                            server ? server->server.monthly_budget : 0.0, *cost, refusal);
             }
             if (refusal.empty()) {
-                remote_->chat(model, messages, guarded, options, stats);
+                attempt.run(model, true, mark);
                 stats.reserved_budget = std::move(reserved);
             } else {
                 stats.error = refusal;
@@ -1117,13 +1116,9 @@ void SnapLLMServer::chat_with_fallback(
             stats.error_status = 503;
         } else {
             const InferenceGateGuard gate_guard(true, [this, group = model] { release_inference_gate(group); });
-            manager_->chat(model, messages, guarded, options, stats);
+            attempt.run(model, false, mark);
         }
-        if (stats.error.empty()) {
-            if (share) placement_.remember(messages, model);
-            return true;
-        }
-        if (wrote) return true;
+        if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
             lost.input_tokens = stats.prompt_tokens;
@@ -1168,6 +1163,32 @@ void SnapLLMServer::chat_with_fallback(
     stats.error_status = first_status;
 }
 
+void SnapLLMServer::chat_with_fallback(
+    const ModelChoice& choice, const std::vector<ChatMessageData>& messages,
+    const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
+    std::string& model) {
+    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    Attempt attempt;
+    attempt.texts = messages.size();
+    for (const auto& message : messages) attempt.bytes += message.content.size();
+    attempt.max_tokens = options.max_tokens;
+    attempt.run = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
+        bool started = false;
+        const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
+            // Errors are handled by the caller
+            if (is_done && !started && !stats.error.empty()) return true;
+            if (!std::exchange(started, true)) wrote();
+            return callback(token, token_id, is_done);
+        };
+        if (remote) remote_->chat(name, messages, guarded, options, stats);
+        else manager_->chat(name, messages, guarded, options, stats);
+        if (share && stats.error.empty()) placement_.remember(messages, name);
+    };
+    run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
+                      share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+                      attempt, options, stats, model);
+}
+
 // ============================================================================
 // Server Lifecycle
 // ============================================================================
@@ -1190,6 +1211,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /health                      - Health check\n";
     std::cout << "    GET  /v1/models                   - List models (OpenAI)\n";
     std::cout << "    POST /v1/chat/completions         - Chat completion (OpenAI)\n";
+    std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
     std::cout << "    POST /v1/messages                 - Messages API (Anthropic/Claude Code)\n";
     std::cout << "    GET  /api/v1/models               - List models (extended)\n";
     std::cout << "    POST /api/v1/models/load          - Load model\n";
@@ -1522,6 +1544,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     // Chat and messages POST routes
     if (path == "/v1/chat/completions") {
         handle_chat_completions(req, res);
+        return true;
+    }
+    if (path == "/v1/embeddings") {
+        handle_embeddings(req, res);
         return true;
     }
     if (path == "/v1/messages") {
@@ -2244,7 +2270,9 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     // Add LLM models (from ModelManager)
     for (const auto& model : models) {
         if (!caller.may_use(model)) continue;
-        std::string model_type = "llm";  // Default type for models in ModelManager
+        const ModelType made_for = manager_->get_model_type(model);
+        const std::string model_type = made_for == ModelType::EMBEDDING ? "embedding"
+                                     : made_for == ModelType::RANKING ? "ranking" : "llm";
         // `memory_bytes` is the bridge's tracked GPU residency for the model.
         // CPU-only loads intentionally report zero here, so do not label them
         // as GPU-backed merely because the server was built with GPU support.
@@ -2253,8 +2281,9 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
             model_info && model_info->memory_bytes > 0 ? "gpu" : "cpu";
 
         // Check if this model should be included based on filter
-        if (!type_filter.empty() && type_filter != "llm" && type_filter != "text") {
-            continue;  // Skip LLM models if filtering for other types
+        if (!type_filter.empty() && type_filter != model_type &&
+            !(type_filter == "text" && model_type == "llm")) {
+            continue;
         }
 
         double tokens_per_second = 0.0;
@@ -2717,6 +2746,79 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             send_json(res, dump_response(response));
         }
 
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body");
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+}
+
+// ============================================================================
+// Embeddings Endpoint (OpenAI-compatible)
+// ============================================================================
+
+void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    total_requests_++;
+    const std::string via = req.get_header_value(RemoteServers::kViaHeader);
+    if (is_circle(via, instance_id_)) {
+        send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
+        return;
+    }
+    try {
+        EmbeddingRequest request;
+        std::string error;
+        if (!read_embedding_request(json::parse(req.body), request, error)) {
+            send_error(res, error);
+            return;
+        }
+        RouteRequest route_request;
+        route_request.requested_model = request.model;
+        route_request.modality = "embedding";
+        const bool cloud = may_use_cloud(caller, req);
+        const ModelChoice choice = pick_text_models(route_request, caller, res, false, cloud);
+        if (choice.models.empty()) return;
+        // Also if only one of them can be used now: the next request could get another
+        if (choice.models != std::vector<std::string>{request.model}) {
+            const auto route = routes_->match(request.model);
+            if (route && !is_one_model(route->models)) {
+                send_error(res, "The route '" + request.model + "' has different models. Their embeddings cannot be "
+                                "compared, so it can only be used for them with one model, on one or more servers",
+                           "route_rejected", 422);
+                return;
+            }
+        }
+
+        ChatOptions options;
+        options.owner = caller.key_id;
+        options.allow_cloud = cloud;
+        options.cost_per_month = caller.limits.cost_per_month;
+        options.via = via;
+        ChatStats stats;
+        std::string model;
+        std::vector<std::vector<float>> vectors;
+        Attempt attempt;
+        attempt.texts = request.texts.size();
+        for (const auto& text : request.texts) attempt.bytes += text.size();
+        attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
+            if (remote) {
+                remote_->embed(name, request.texts, request.dimensions, options, vectors, stats);
+            } else {
+                manager_->embed(name, request.texts, request.dimensions,
+                                [&req] { return !req.is_connection_closed(); }, vectors, stats);
+            }
+        };
+        const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+        run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+                          attempt, options, stats, model);
+        if (!stats.error.empty()) {
+            if (stats.error_status == 499) record_chat_metrics(caller, model, stats);  // It was partly computed
+            send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
+                       stats.error_status);
+            return;
+        }
+        record_chat_metrics(caller, model, stats);
+        send_json(res, embedding_reply(vectors, request.base64, model, stats.prompt_tokens));
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
     } catch (const std::exception& e) {
@@ -3709,7 +3811,8 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             detected_type = mmproj_path.empty()
                 ? detect_model_type(path)
                 : ModelType::MULTIMODAL_VL;
-        } else if (model_type_str == "llm" || model_type_str == "text") {
+        } else if (model_type_str == "llm" || model_type_str == "text" || model_type_str == "embedding") {
+            // The file says which of the two it is
             detected_type = ModelType::TEXT_LLM;
         } else if (model_type_str == "diffusion" || model_type_str == "sd") {
             detected_type = ModelType::IMAGE_DIFFUSION;
@@ -3720,7 +3823,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         } else {
             send_error(
                 res,
-                "'model_type' must be auto, llm, text, diffusion, sd, vision, vl, or video");
+                "'model_type' must be auto, llm, text, embedding, diffusion, sd, vision, vl, or video");
             return;
         }
 
@@ -3884,9 +3987,11 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             bool active = false;
             // Vision-named models loaded without a projector are served as text.
             if (loaded_as_text) {
-                detected_type = ModelType::TEXT_LLM;
-                active = manager_->switch_model(name);
-                if (!active) {
+                const ModelType loaded_type = manager_->get_model_type(name);
+                const bool writes = loaded_type != ModelType::EMBEDDING && loaded_type != ModelType::RANKING;
+                detected_type = writes ? ModelType::TEXT_LLM : loaded_type;
+                active = writes && manager_->switch_model(name);
+                if (writes && !active) {
                     send_error(
                         res,
                         "Model loaded but could not be made ready: " + name,
@@ -3894,7 +3999,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                         500);
                     return;
                 }
-                std::cout << "[Server] Auto-switched to model: " << name << std::endl;
+                if (active) std::cout << "[Server] Auto-switched to model: " << name << std::endl;
             }
 
             json response = {
@@ -3952,6 +4057,13 @@ void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Re
         }
         if (!limits::is_valid_identifier_component(name)) {
             send_error(res, "'model_id' must be a safe model identifier");
+            return;
+        }
+
+        const ModelType made_for = manager_->get_model_type(name);
+        if (made_for == ModelType::EMBEDDING || made_for == ModelType::RANKING) {
+            send_error(res, "The model '" + name + "' cannot write text, so it cannot be the active model",
+                       "invalid_request_error", 422);
             return;
         }
 

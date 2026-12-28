@@ -14,6 +14,7 @@
 #include "cache_precision.h"
 #include "chat_message.h"
 #include "chat_session.h"
+#include "embedding_engine.h"
 #include "inference_gate.h"
 #include "dequant_cache.h"
 #include "vpid_hot_cache.h"
@@ -442,18 +443,44 @@ public:
         const std::string& model_name, const DocumentRef& document, const std::string& query,
         const ChatOptions& options, const TokenCallback& callback, ChatStats& stats);
 
+    /** What a loaded model is made for. */
+    ModelPurpose purpose_of(const std::string& model_name) const;
+
+    /**
+     * Turn texts into vectors of length 1. `dimensions` shortens them unless it is 0.
+     * `stats` gets the tokens and the time, or the error.
+     */
+    void embed(const std::string& model_name, const std::vector<std::string>& texts, size_t dimensions,
+               const std::function<bool()>& keep_going, std::vector<std::vector<float>>& vectors,
+               ChatStats& stats);
+
     /** SHA-256 of a model's file; empty if it was not loaded. */
     std::string model_file_hash(const std::string& model_name) const;
 
     /** Conversations that are kept loaded, sorted by model name. */
     std::vector<ChatSessionInfo> chat_session_infos();
 
-    /** Free the memory of conversations that are kept loaded. */
+    /** Free the memory of conversations that are kept loaded, and of embeddings. */
     void release_chat_sessions();
 
 private:
     static constexpr size_t kMaxChatSessions = 2;
-    struct ChatSlot;
+    static constexpr size_t kMaxEmbeddingEngines = 2;
+    /// A place for a request that shares its model with others.
+    struct ChatSlot {
+        explicit ChatSlot(VPIDBridge& owner, std::string model = {})
+            : bridge(owner), group(std::move(model)) { bridge.acquire_inference_slot(group); }
+        ~ChatSlot() { bridge.release_inference_slot(group); }
+        ChatSlot(const ChatSlot&) = delete;
+        ChatSlot& operator=(const ChatSlot&) = delete;
+        VPIDBridge& bridge;
+        const std::string group;
+    };
+    static std::vector<int32_t> tokenize_text(const llama_model* model, const std::string& text);
+    std::shared_ptr<EmbeddingEngine> embedding_engine(const std::string& model_name, size_t text_size);
+    std::mutex embedding_creation_mutex_;
+    std::mutex embedding_engines_mutex_;
+    std::unordered_map<std::string, std::shared_ptr<EmbeddingEngine>> embedding_engines_;
     /// The engine for chats with a model. Without `create`, only one that exists.
     std::shared_ptr<ChatSession> chat_session(
         const std::string& model_name, const ChatOptions& options, bool create);

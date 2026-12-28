@@ -210,3 +210,14 @@ test('no page has to be moved sideways on a phone', async ({ page }) => {
   }
   expect(tooWide).toEqual([]);
 });
+
+test('an embedding model is explained and cannot be made active', async ({ page }) => {
+  await connect(page, [model('tiny', { active: true }), model('nomic', { type: 'embedding', throughput_toks: 0 })]);
+  await page.goto('/models');
+  await expect(page.getByText('For programs that search documents by meaning. It cannot chat.')).toBeVisible();
+  await page.getByRole('link', { name: 'How to use it' }).click();
+  await expect(page.getByText('/v1/embeddings', { exact: true })).toBeVisible();
+  await page.goto('/switch');
+  await expect(page.locator('main').getByText('tiny').first()).toBeVisible();
+  await expect(page.locator('main').getByText('nomic')).toHaveCount(0);
+});

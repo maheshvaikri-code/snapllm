@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `/v1/embeddings` in the format of OpenAI, for local embedding models, connected servers and
+  cloud providers. Many texts are computed in one step, and long requests let others in between.
+- Recognize embedding and ranking models by their file. They are no longer used for chats, and
+  do not become the active model. `/api/v1/models` lists them as `embedding` and `ranking`.
 - Add `response_format` to `/v1/chat/completions`, and `output_config.format` to `/v1/messages`.
   With a JSON schema, a local model can only write answers that match it. Before, the setting
   was ignored. With `"strict": true`, a schema with rules that cannot be guaranteed is refused.
