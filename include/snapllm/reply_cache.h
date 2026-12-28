@@ -92,6 +92,7 @@ private:
     Entries entries_;              // Used last comes first
     std::map<Key, Entries::iterator> by_key_;
     size_t bytes_ = 0;
+    Clock::time_point cleaned_{};  // When old ones were removed
     uint64_t hits_ = 0;
     uint64_t saved_tokens_ = 0;
     double saved_cost_ = 0.0;

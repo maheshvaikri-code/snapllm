@@ -205,6 +205,7 @@ private:
         if (!finish.empty()) {
             ended_ = true;
             stats_.hit_length_limit = finish == "length";
+            stats_.withheld = finish != "length" && finish != "stop" && finish != "tool_calls";
         }
         return true;
     }

@@ -813,14 +813,16 @@ This is for `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, also as 
   With `no-store`, SnapLLM neither uses nor keeps an answer.
 - **How to see it:** the reply has `"saved_reply": true` in `/v1/chat/completions`, and the header
   `X-SnapLLM-Saved-Reply: true` in all three if it is not a stream. The tokens in `usage` are those of the first time.
-- **Limits:** a saved answer counts as a request, but not as tokens or costs. Whoever has used up a limit gets no
-  saved answers either.
+- **Limits:** a saved answer counts as a request, but not as tokens or costs. Whoever has used up a limit for requests
+  or tokens gets no saved answers either. With a used-up budget they still work, because they cost nothing.
+- **Routes** look for a saved answer of any of their models first, also if that model is busy or paused.
 - **Guardrails** and permissions are checked first. What is refused now is also not given from memory.
 - **Memory only:** answers are not written to the disk, and a restart deletes them. When the memory is full, those
-  that were not used for the longest time go first. One answer may use an eighth of it.
-- **Deleted early** when a model with this name is loaded or unloaded, or a connected server is changed or removed.
+  that were not used for the longest time go first. One answer may use an eighth of it, and at most 1 MB.
+- **Deleted early** when a model with this name is loaded or unloaded, the chat memory precision changes, or a connected server is changed or removed.
   If a connected server exchanges a model itself, old answers stay until their time is over.
-- **Not saved:** errors, empty answers, and answers that the app did not read to the end.
+- **Not saved:** errors, empty answers, streams that the app did not read to the end, and answers that a provider's
+  filter ended.
 - `GET /api/v1/saved-replies` shows requests, tokens and costs that were saved since the start, and `DELETE` empties
   the memory (admin key).
 

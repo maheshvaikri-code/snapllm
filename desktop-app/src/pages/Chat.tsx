@@ -222,6 +222,13 @@ export default function Chat() {
   const streamingMetricsRef = useRef({ startTime: 0, tokenCount: 0 });
   const streamingSourcesRef = useRef<FoundPassage[] | undefined>(undefined);
   const onCompleteCalledRef = useRef(false);
+  /** What "Answer again" took away, to put it back if there is no new answer */
+  const replacedRef = useRef<Message[]>([]);
+  const putBack = useCallback(() => {
+    const replaced = replacedRef.current;
+    replacedRef.current = [];
+    if (replaced.length > 0) setMessages(prev => [...prev.slice(0, -1), ...replaced]);
+  }, []);
 
   // Expanded thinking state (which message's thinking is expanded)
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(new Set());
@@ -411,6 +418,7 @@ export default function Chat() {
         content: `Error: ${error.response?.data?.error?.message || error.message || 'Unknown error'}`,
         timestamp: new Date(),
       };
+      putBack();
       setMessages(prev => [...prev, errorMessage]);
     },
   });
@@ -463,6 +471,8 @@ export default function Chat() {
         sources: streamingSourcesRef.current,
       };
       setMessages(prev => [...prev, assistantMessage]);
+    } else {
+      putBack();
     }
 
     // Clear all streaming state
@@ -470,7 +480,7 @@ export default function Chat() {
     streamingTextRef.current = '';
     streamingMetricsRef.current = { startTime: 0, tokenCount: 0 };
     setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
-  }, [streamingClient, settings.filter_chain_of_thought, selectedModel]);
+  }, [streamingClient, settings.filter_chain_of_thought, selectedModel, putBack]);
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -488,9 +498,11 @@ export default function Chat() {
     }
   }, [activeModelId, selectedModel, loadedModels]);
 
-  /** Sends `text` after the `earlier` messages. `again` replaces what followed them. */
-  const send = useCallback((text: string, earlier: Message[], again: boolean) => {
+  /** Sends `text` after the `earlier` messages. The answer takes the place of `replaced`. */
+  const send = useCallback((text: string, earlier: Message[], replaced: Message[]) => {
     if (!text.trim() || !requestModelId) return;
+    const again = replaced.length > 0;
+    replacedRef.current = replaced;
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -768,6 +780,7 @@ export default function Chat() {
             content: `Streaming error: ${error.message}`,
             timestamp: new Date(),
           };
+          putBack();
           setMessages(prev => [...prev, errorMessage]);
         },
         () => {
@@ -835,6 +848,7 @@ export default function Chat() {
             }
           } else {
             console.warn('[Chat] onComplete called with empty text');
+            putBack();
           }
 
           // Clear streaming state
@@ -881,8 +895,8 @@ export default function Chat() {
         }),
       });
     }
-  }, [requestModelId, settings, chatMutation, streamingClient, collection, activeConversationId]);
-  const handleSend = () => send(input, messages, false);
+  }, [requestModelId, settings, chatMutation, streamingClient, collection, activeConversationId, putBack]);
+  const handleSend = () => send(input, messages, []);
 
   // Handle key press
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -946,7 +960,7 @@ export default function Chat() {
     }
     if (userMessageIndex === -1) return;
 
-    send(messages[userMessageIndex].content, messages.slice(0, userMessageIndex), true);
+    send(messages[userMessageIndex].content, messages.slice(0, userMessageIndex), messages.slice(userMessageIndex));
   };
 
 
@@ -1212,13 +1226,13 @@ export default function Chat() {
                       message.role === 'user' ? 'justify-end' : ''
                     )}>
                       <span>{message.timestamp.toLocaleTimeString()}</span>
-                      {message.role === 'assistant' && message.tokensPerSecond && (
+                      {message.role === 'assistant' && !!message.tokensPerSecond && (
                         <span className="flex items-center gap-1">
                           <Zap className="w-3 h-3" />
                           {speed(message.tokensPerSecond)}
                         </span>
                       )}
-                      {message.role === 'assistant' && message.latencyMs && (
+                      {message.role === 'assistant' && !!message.latencyMs && (
                         <span className="flex items-center gap-1">
                           <Clock className="w-3 h-3" />
                           {message.latencyMs}ms

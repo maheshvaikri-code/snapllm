@@ -734,7 +734,7 @@ const std::array<uint64_t, kRuleCount>& RequestCheck::found() {
     return found_;
 }
 
-RequestCheck::Answer RequestCheck::look(Place place) {
+RequestCheck::Answer RequestCheck::look(Place place, bool count) {
     Answer answer;
     if (!checker_) {
         if (place == Place::Here) return answer;
@@ -753,7 +753,7 @@ RequestCheck::Answer RequestCheck::look(Place place) {
     }
     if (!blocked_) {
         answer.texts = &masked_;
-        if (!std::exchange(counted_masked_, true)) {
+        if (count && !std::exchange(counted_masked_, true)) {
             for (size_t i = 0; i < kRuleCount; ++i) counts_.rules[i].masked += found_[i];
         }
         return answer;
@@ -764,9 +764,9 @@ RequestCheck::Answer RequestCheck::look(Place place) {
         if (!blocking_[i]) continue;
         list += (list.empty() ? "" : left == 1 ? " and " : ", ") + std::string(kDescriptions[i]);
         --left;
-        if (!counted_blocked_) counts_.rules[i].blocked++;
+        if (count && !counted_blocked_) counts_.rules[i].blocked++;
     }
-    counted_blocked_ = true;
+    counted_blocked_ = counted_blocked_ || count;
     answer.refusal = "The request contains " + list + ". The guardrails of this server do not let " +
                      std::string(kPlaces[static_cast<size_t>(place)]) + " get that";
     return answer;

@@ -427,7 +427,7 @@ class OtherServer:
                 if model == "cut":
                     return
                 send({"content": "lo \u00fc"})
-                send({}, "length" if body["max_tokens"] == 3 else "stop")
+                send({}, "content_filter" if model == "filter" else "length" if body["max_tokens"] == 3 else "stop")
                 if model != "silent":
                     usage = {"prompt_tokens": 11, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 4}}
                     self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
@@ -2435,6 +2435,25 @@ def check_saved_replies(binary, home, model):
             near.fail_with = (503, [])
             check(asked() == 1 and "saved_reply" in chat("route " + mode, mode)[1] and not asked(), "a route", mode)
             near.fail_with = None
+        # A full server does not lead to a new answer that has to be paid
+        setting(cloud_providers=True)
+        call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY, "parallel": 1})
+        call("/api/v1/routes", {"name": "over", "mode": "overflow", "models": ["near/org/chat", "cloud/org/chat"]})
+        chat("over", "over")
+        near.started.clear()
+        near.go_on.clear()
+        asked(), asked(cloud)
+        with ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(chat, "fills it", "near/slow")
+            check(near.started.wait(20), "near is full")
+            check("saved_reply" in chat("over", "over")[1] and asked(cloud) == 0, "saved before paid")
+            check("saved_reply" not in chat("else", "over")[1] and asked(cloud) == 1, "other questions overflow")
+            near.go_on.set()
+            slow.result()
+        for value in (1, 2):
+            check("saved_reply" not in chat("seed", seed=value)[1], "another seed wants another answer")
+        chat("x", "near/filter")
+        check("saved_reply" not in chat("x", "near/filter")[1], "an answer that a filter ended")
         check(add_near() == 200 and "saved_reply" not in chat("one")[1], "a changed server may have other models")
         with ThreadPoolExecutor(8) as pool:
             check(all(reply[0] == 200 for reply in pool.map(lambda i: chat("many %d" % (i % 5)), range(80))), "many at once")

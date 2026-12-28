@@ -1260,13 +1260,14 @@ void SnapLLMServer::chat_with_fallback(
     ChatOptions checked = options;
     ReplyCache::Key key{};
     uint64_t version = 0;
-    attempt.begin = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
-        const auto allowed = guard.look(place_of(name, remote));
+    /// Finds out what this model may get. Returns false with the reason in the stats if that is nothing.
+    const auto prepare = [&](const std::string& name, bool remote, bool count) {
+        const auto allowed = guard.look(place_of(name, remote), count);
         if (!allowed.refusal.empty()) {
             stats.error = allowed.refusal;
             stats.error_status = allowed.status;
             stats.refused_by_rule = true;
-            return true;
+            return false;
         }
         checked.allow_cloud = options.allow_cloud && !allowed.stay_in_network;
         if (allowed.texts && masked.empty()) {
@@ -1276,15 +1277,18 @@ void SnapLLMServer::chat_with_fallback(
         usable = allowed.texts ? &masked : &messages;
         // The grammar makes the model write what is in it
         if (!remote && !options.grammar.empty()) {
-            const auto grammar = guardrails_->check({}, options.grammar).look(guardrails::Place::Here);
+            const auto grammar = guardrails_->check({}, options.grammar).look(guardrails::Place::Here, count);
             if (!grammar.refusal.empty()) {
                 stats.error = grammar.refusal;
                 stats.error_status = grammar.status;
                 stats.refused_by_rule = true;
-                return true;
+                return false;
             }
         }
-        if (!caching) return false;
+        return true;
+    };
+    /// Sends the saved reply of this model, if there is one.
+    const auto repeat = [&](const std::string& name, const std::function<void()>& wrote) {
         version = replies_.version();
         key = ReplyCache::key(name, *usable, checked);
         const auto saved = options.use_saved_reply ? replies_.find(key) : nullptr;
@@ -1297,6 +1301,9 @@ void SnapLLMServer::chat_with_fallback(
         callback(saved->text, 0, false);
         callback("", -1, true);
         return true;
+    };
+    attempt.begin = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
+        return !prepare(name, remote, true) || (caching && repeat(name, wrote));
     };
     attempt.run = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
         const size_t most = caching && options.save_reply ? replies_.max_reply_bytes() : 0;
@@ -1315,20 +1322,26 @@ void SnapLLMServer::chat_with_fallback(
         if (share) placement_.remember(messages, name);
         if (caching) replies_.count_miss();
         // An empty reply is more likely a mishap than an answer
-        if (!reply.empty() && reply.size() <= most && !stats.client_left) {
+        if (!reply.empty() && reply.size() <= most && !stats.client_left && !stats.withheld) {
             replies_.put(key, {name, std::move(reply), stats.prompt_tokens, stats.generated_tokens,
                                stats.hit_length_limit, stats.cost}, version);
         }
     };
-    const std::string preferred = share ? placement_.find(messages) : std::string();
-    if (caching && std::find(choice.models.begin(), choice.models.end(), preferred) != choice.models.end()) {
-        // It may be too busy to be asked first, but does not have to do anything for a saved reply
+    if (caching && options.use_saved_reply && choice.models.size() > 1) {
+        // A saved reply of any model will do before another one has to work or is paid. It does
+        // not matter whether its model is busy or paused.
+        for (const auto& name : choice.models) {
+            stats = {};
+            const bool remote = !manager_->is_loaded(name) && remote_->server_of(name);
+            if (!prepare(name, remote, false)) continue;
+            model = name;
+            if (!repeat(name, [] {})) continue;
+            guard.look(place_of(name, remote));  // Now it counts
+            return;
+        }
         stats = {};
-        model = preferred;
-        const bool remote = !manager_->is_loaded(model) && remote_->server_of(model);
-        if (attempt.begin(model, remote, [] {}) && stats.from_cache) return;
     }
-    run_with_fallback(choice, preferred,
+    run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
                       share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
 }
@@ -2929,7 +2942,11 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     options.response_format = format.forwarded;
     bill_to(options, caller, req);
     read_cache_wishes(options, req);
-    options.ends_at = json{stops, has_tools, tool_request.parallel}.dump(-1, ' ', false, json::error_handler_t::replace);
+    json ignored = json::object();   // SnapLLM does not use these, but whoever changes them wants a new reply
+    for (const char* field : {"seed", "n", "presence_penalty", "frequency_penalty", "logit_bias", "min_p"}) {
+        if (body.contains(field)) ignored[field] = body[field];
+    }
+    options.ends_at = json{stops, has_tools, tool_request.parallel, ignored}.dump(-1, ' ', false, json::error_handler_t::replace);
     options.sampling = sent_sampling(body);
     options.via = via;
     if (body.contains("context_compaction")) {
@@ -4241,6 +4258,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         remote_->set_cloud_allowed(updated.cloud_providers);
         configure_saved_replies(updated);
         if (bridge) bridge->set_cache_precision(updated.cache_precision);
+        if (updated.cache_precision != previous.cache_precision) replies_.clear();  // It can change what models write
 
         json response = {
             {"status", "success"},

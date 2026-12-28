@@ -116,7 +116,8 @@ public:
         const std::vector<std::string>* texts = nullptr;  ///< Use these instead, if not null
         bool stay_in_network = false;                   ///< The server must not pass it on to a provider
     };
-    Answer look(Place place);
+    /// Without `count`, only to find out: the model may not be used in the end.
+    Answer look(Place place, bool count = true);
 
     /// The masked texts, or null if nothing has to be masked. Not counted.
     const std::vector<std::string>* masked();

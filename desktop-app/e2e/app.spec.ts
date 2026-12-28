@@ -1089,6 +1089,7 @@ test('saved answers are set up, and answering again asks for a new one', async (
   await page.route('**/v1/chat/completions', (route) => {
     const body = route.request().postDataJSON();
     chats.push({ messages: body.messages, wish: route.request().headers()['cache-control'] });
+    if (chats.length === 4) return route.fulfill({ status: 503, json: { error: { message: 'Too busy' } } });
     const saved = chats.length === 1 ? { saved_reply: true } : {};
     const chunk = (delta: object, finish: string | null) =>
       `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }], x_mcb_cache_hit: false, ...saved })}\n\n`;
@@ -1129,4 +1130,7 @@ test('saved answers are set up, and answering again asks for a new one', async (
   await expect(page.getByText('Answer 3')).toBeVisible();
   expect(chats[2].messages.filter((message) => message.role !== 'system')).toHaveLength(3);
   await expect(page.getByRole('button', { name: 'Answer again' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Answer again' }).click();     // Fails, so the old answer stays
+  await expect(page.getByText(/Too busy/)).toBeVisible();
+  await expect(page.getByText('Answer 3')).toBeVisible();
 });

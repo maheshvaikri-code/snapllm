@@ -12,7 +12,8 @@ the same API key. An admin switches this on and sets how long answers are kept a
 - **One place for all three chat formats,** where a model is called. There, the model and the text after
   guardrails are known. So a rule or a permission that changed also counts for saved answers.
 - **Before waiting and before reserving a budget,** so that a saved answer is there at once when all models are busy.
-  Routes ask their models in the usual order, so an answer of the first model comes before one of the second.
+  A route first looks for a saved answer of any of its models, in the order of the route, before a model has to
+  work or is paid. So an answer of the second model can come although the first one is free again.
 - **Separate for each API key.** Otherwise the speed of a reply would tell what others asked.
 - **SHA-256 over all parts with their lengths,** not a short hash. Two requests that look the same by accident
   would get each other's answers.

@@ -70,6 +70,7 @@ struct ChatStats {
     double cost = 0.0;             ///< US dollars, for cloud models
     bool from_cache = false;       ///< No model was asked. The tokens are those of the first time
     bool client_left = false;      ///< Nobody read the reply to its end
+    bool withheld = false;         ///< A provider ended the reply for a reason of its own, such as a filter
     std::shared_ptr<void> reserved_budget;  ///< Hold it until the cost is recorded
 };
 
