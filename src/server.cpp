@@ -26,6 +26,7 @@
 #include "snapllm/tool_messages.h"
 #include "snapllm/answer_format.h"
 #include "snapllm/embedding_request.h"
+#include "snapllm/ranking_request.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
@@ -1046,7 +1047,7 @@ ModelChoice SnapLLMServer::pick_text_models(
         if (local_only && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
             send_error(res, "Models on other servers can only be used with /v1/chat/completions, "
-                            "/v1/messages and /v1/embeddings", "route_rejected", 422);
+                            "/v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
             return {};
         }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
@@ -1064,7 +1065,8 @@ ModelChoice SnapLLMServer::pick_text_models(
     std::string error;
     for (const auto& model : choice.models) {
         if (!manager_->is_loaded(model) && remote_->has(model)) {
-            if (request.modality == "text" || request.modality == "chat" || request.modality == "embedding") models.push_back(model);
+            if (request.modality == "text" || request.modality == "chat" || request.modality == "embedding" ||
+                request.modality == "ranking") models.push_back(model);
             else if (error.empty()) error = "Models on other servers only support text here";
             continue;
         }
@@ -1074,11 +1076,19 @@ ModelChoice SnapLLMServer::pick_text_models(
         if (decision.accepted) {
             models.push_back(decision.model);
         } else if (error.empty()) {
-            const bool embeds = manager_->get_model_type(model) == ModelType::EMBEDDING;
-            error = embeds ? "The model '" + model + "' makes embeddings and cannot write text. Use it with /v1/embeddings"
-                  : request.modality == "embedding"
-                      ? "The model '" + model + "' does not make embeddings. Load one that does, such as nomic-embed-text"
-                      : decision.error;
+            const ModelType type = manager_->get_model_type(model);
+            error = "The model '" + model + "' ";
+            if (request.modality == "embedding") {
+                error += "does not make embeddings. Load one that does, such as nomic-embed-text";
+            } else if (request.modality == "ranking") {
+                error += "does not rank texts. Load one that does, such as bge-reranker-v2-m3";
+            } else if (type == ModelType::EMBEDDING) {
+                error += "makes embeddings and cannot write text. Use it with /v1/embeddings";
+            } else if (type == ModelType::RANKING) {
+                error += "ranks texts and cannot write. Use it with /v1/rerank";
+            } else {
+                error = decision.error;
+            }
         }
     }
     if (models.empty()) send_error(res, error, "route_rejected", 422);
@@ -1215,6 +1225,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /v1/models                   - List models (OpenAI)\n";
     std::cout << "    POST /v1/chat/completions         - Chat completion (OpenAI)\n";
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
+    std::cout << "    POST /v1/rerank                   - Sort texts by how well they answer (Cohere, Jina)\n";
     std::cout << "    GET/POST /api/v1/collections      - Documents that can be searched\n";
     std::cout << "    POST /v1/messages                 - Messages API (Anthropic/Claude Code)\n";
     std::cout << "    GET  /api/v1/models               - List models (extended)\n";
@@ -1566,6 +1577,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/v1/embeddings") {
         handle_embeddings(req, res);
+        return true;
+    }
+    if (path == "/v1/rerank" || path == "/v2/rerank") {
+        handle_rerank(req, res);
         return true;
     }
     if (path == "/v1/messages") {
@@ -2893,6 +2908,79 @@ void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Resp
         }
         record_chat_metrics(caller, model, stats);
         send_json(res, embedding_reply(vectors, request.base64, model, stats.prompt_tokens));
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body");
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+}
+
+// ============================================================================
+// Ranking Endpoint (compatible with Cohere, Jina and vLLM)
+// ============================================================================
+
+ModelChoice SnapLLMServer::pick_ranking_models(const std::string& name, const Caller& caller,
+                                               const httplib::Request& req, httplib::Response& res) {
+    RouteRequest route_request;
+    route_request.requested_model = name;
+    route_request.modality = "ranking";
+    return pick_text_models(route_request, caller, res, false, may_use_cloud(caller, req));
+}
+
+void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller, const ModelChoice& choice,
+                               const std::string& query, const std::vector<std::string>& documents,
+                               size_t max_document_tokens, std::vector<float>& scores, ChatStats& stats,
+                               std::string& model) {
+    ChatOptions options;
+    options.owner = caller.key_id;
+    options.allow_cloud = may_use_cloud(caller, req);
+    options.cost_per_month = caller.limits.cost_per_month;
+    options.via = req.get_header_value(RemoteServers::kViaHeader);
+    Attempt attempt;
+    attempt.texts = documents.size();
+    for (const auto& document : documents) attempt.bytes += query.size() + document.size();
+    attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
+        if (remote) {
+            remote_->rank(name, query, documents, max_document_tokens, options, scores, stats);
+        } else {
+            manager_->rank(name, query, documents, max_document_tokens,
+                           [&req] { return !req.is_connection_closed(); }, scores, stats);
+        }
+    };
+    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+                      attempt, options, stats, model);
+}
+
+void SnapLLMServer::handle_rerank(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    total_requests_++;
+    if (is_circle(req.get_header_value(RemoteServers::kViaHeader), instance_id_)) {
+        send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
+        return;
+    }
+    try {
+        RankingRequest request;
+        std::string error;
+        if (!read_ranking_request(json::parse(req.body), request, error)) {
+            send_error(res, error);
+            return;
+        }
+        const ModelChoice choice = pick_ranking_models(request.model, caller, req, res);
+        if (choice.models.empty()) return;
+        ChatStats stats;
+        std::string model;
+        std::vector<float> scores;
+        rank_texts(req, caller, choice, request.query, request.documents, request.max_tokens_per_document,
+                   scores, stats, model);
+        if (!stats.error.empty()) {
+            if (stats.error_status == 499) record_chat_metrics(caller, model, stats);  // It was partly computed
+            send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
+                       stats.error_status);
+            return;
+        }
+        record_chat_metrics(caller, model, stats);
+        send_json(res, dump_response(ranking_reply(request, scores, model, stats.prompt_tokens)));
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
     } catch (const std::exception& e) {

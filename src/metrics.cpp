@@ -9,6 +9,7 @@ namespace {
 
 constexpr std::string_view kEndpoints[] = {
     "/", "/api", "/health", "/v1/health", "/v1/models", "/v1/chat/completions", "/v1/embeddings", "/v1/messages",
+    "/v1/rerank", "/v2/rerank",
     "/api/v1/audit", "/api/v1/auth/bootstrap", "/api/v1/auth/callback", "/api/v1/auth/key",
     "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/methods", "/api/v1/backup", "/api/v1/backup/check",
     "/api/v1/backup/restore", "/api/v1/collections", "/api/v1/config", "/api/v1/config/recommendations", "/api/v1/contexts",

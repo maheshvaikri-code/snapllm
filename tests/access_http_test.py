@@ -299,6 +299,17 @@ class OtherServer:
                 usage = {} if body["model"] == "silent" else {"usage": {"prompt_tokens": 9, "total_tokens": 9}}
                 self.answer(200, {"data": data[::-1], **usage})  # The order is not promised
 
+            def rank(self, body):
+                if owner.fail_with:
+                    return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
+                if body["model"] == "bad":
+                    return self.answer(400, {"error": {"message": "Not a ranking model"}})
+                results = [{"index": i, "relevance_score": len(text) - 4.5} for i, text in enumerate(body["documents"])]
+                if body["model"] == "junk":
+                    results.pop()
+                usage = {} if body["model"] == "silent" else {"usage": {"total_tokens": 9}}
+                self.answer(200, {"results": results, **usage})
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not self.allowed():
@@ -307,6 +318,8 @@ class OtherServer:
                 model = body["model"]
                 if self.path == "/v1/embeddings":
                     return self.embed(body)
+                if self.path == "/v1/rerank":
+                    return self.rank(body)
                 if owner.fail_with:
                     return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
                 if model == "bad":
@@ -540,6 +553,25 @@ def check_remote_embeddings(server):
     status, reply = embed("mixed")
     check(status == 422 and "cannot be compared" in reply["error"]["message"], "different models", reply)
 
+    def rank(model, documents=("a", "abc", "ab"), key=ADMIN, **more):
+        return call("POST", "/v1/rerank", {"model": model, "query": "q", "documents": list(documents), **more}, key)[:2]
+
+    status, reply = rank("one/org/chat", top_n=2, max_tokens_per_doc=5)
+    check(status == 200 and reply == {
+        "object": "list", "model": "one/org/chat", "usage": {"prompt_tokens": 9, "total_tokens": 9},
+        "results": [{"index": 1, "relevance_score": -1.5}, {"index": 2, "relevance_score": -2.5}]}, "ranking of another server", reply)
+    sent = servers["one"].requests[-1][0]
+    check(sent == {"model": "org/chat", "query": "q", "documents": ["a", "abc", "ab"], "top_n": 3, "return_documents": False,
+                   "max_tokens_per_doc": 5}, "sent for ranking", sent)
+    check(rank("one/silent", ["x" * 399])[1]["usage"]["prompt_tokens"] == 101, "estimated tokens for ranking")
+    status, reply = rank("one/bad")
+    check(status == 400 and "Not a ranking model" in reply["error"]["message"], "why it cannot rank", reply)
+    check(rank("one/junk")[0] == 502, "a document without a score")
+    servers["one"].fail_with = (500, ())
+    status, reply = rank("mixed")
+    check(status == 200 and reply["model"] == "two/silent", "ranking with the next model of a route", reply)
+    servers["one"].fail_with = None
+
     # Keys: only their models, and their tokens count
     _, made, _ = call("POST", "/api/v1/keys", {"name": "Vectors", "allowed_models": ["two/org/chat"], "tokens_per_day": 15}, ADMIN)
     key = made["api_key"]
@@ -559,7 +591,7 @@ def check_remote_embeddings(server):
 def check_embeddings(server, folder):
     """A model on this computer that makes embeddings and cannot chat."""
     call = server.call
-    for name, pooling in (("tiny-embed", 1), ("tiny-rank", 4)):
+    for name, pooling in (("tiny-embed", 1), ("tiny-rank", 4), ("tiny-judge", None)):
         tiny_embedding_model.write(folder / (name + ".gguf"), pooling)
         status, reply, _ = call("POST", "/api/v1/models/load", {
             "model_id": name, "file_path": str(folder / (name + ".gguf"))}, ADMIN)
@@ -597,9 +629,37 @@ def check_embeddings(server, folder):
     status, reply = embed(["fine", "a" * 200])
     check("Text 2 is too long" in reply["error"]["message"], "says which text is too long", reply)
 
+    def rank(documents, model="tiny-judge", path="/v1/rerank", **more):
+        return call("POST", path, {"model": model, "query": "abc", "documents": documents, **more}, ADMIN)[:2]
+
+    status, reply = rank(texts)
+    check(status == 200 and len(reply["results"]) == 150, "ranking", reply)
+    scores = {result["index"]: result["relevance_score"] for result in reply["results"]}
+    order = [result["relevance_score"] for result in reply["results"]]
+    check(order == sorted(order, reverse=True) and len(set(order)) > 50 and all(0 < score < 1 for score in order), "best first", order)
+    alone = [rank([text])[1]["results"][0]["relevance_score"] for text in texts[:12]]
+    check(all(abs(score - scores[i]) < 1e-3 for i, score in enumerate(alone)), "the same scores alone and together", (alone, [scores[i] for i in range(12)]))
+    status, reply = rank(["a"], "tiny-rank")
+    check(status == 422 and "no layer for ranking" in reply["error"]["message"], "a damaged ranking model", reply)
+    status, reply = rank([{"text": "one"}, "two"], path="/v2/rerank", top_n=1, return_documents=True)
+    check(status == 200 and len(reply["results"]) == 1 and reply["results"][0]["document"]["text"] in ("one", "two"), "one with its text", reply)
+
+    def tokens(document, **more):
+        return rank([document], **more)[1]["usage"]["prompt_tokens"]
+
+    check(tokens("[SEP]") - tokens("a") == 4, "markup in a document is only text", tokens("[SEP]"))
+    status, reply = rank(["fine", "a" * 100])
+    check(status == 400 and "Document 2 is too long" in reply["error"]["message"], "says which document is too long", reply)
+    check(tokens("a" * 100, max_tokens_per_doc=10) - tokens("a") == 9, "cut off if asked to")
+    for bad in ({"documents": []}, {"query": ""}, {"top_n": 0}):
+        body = {"model": "tiny-judge", "query": "a", "documents": ["a"], **bad}
+        check(call("POST", "/v1/rerank", body, ADMIN)[0] == 400, "bad ranking request", bad)
+    for model in ("small", "tiny-embed", "absent"):
+        check(rank(["a"], model)[0] == 422, "no ranking with " + model)
+
     # Each model only does what it was made for
     listed = {m["id"]: m["type"] for m in call("GET", "/api/v1/models", key=ADMIN)[1]["models"]}
-    check(listed["tiny-embed"] == "embedding" and listed["tiny-rank"] == "ranking" and listed["small"] == "llm", "types", listed)
+    check(listed["tiny-embed"] == "embedding" and listed["tiny-rank"] == listed["tiny-judge"] == "ranking" and listed["small"] == "llm", "types", listed)
     only = call("GET", "/api/v1/models?type=embedding", key=ADMIN)[1]["models"]
     check([m["id"] for m in only] == ["tiny-embed"], "filter by type", only)
     ask = [{"role": "user", "content": "Hi"}]
@@ -621,7 +681,7 @@ def check_embeddings(server, folder):
         check(all(done.result()[0] in (200, 422, 503) for done in busy), "unload while busy", [d.result()[0] for d in busy])
     call("POST", "/api/v1/models/load", {"model_id": "tiny-embed", "file_path": str(folder / "tiny-embed.gguf")}, ADMIN)
     check(alike(vectors(texts[5])[0], together[5]), "after loading again")
-    for model in ("tiny-embed", "tiny-rank"):
+    for model in ("tiny-embed", "tiny-rank", "tiny-judge"):
         call("POST", "/api/v1/models/unload", {"model_id": model}, ADMIN)
 
 

@@ -116,6 +116,11 @@ public:
                const std::function<bool()>& keep_going, std::vector<std::vector<float>>& vectors,
                ChatStats& stats);
 
+    /** Judge how well documents answer a query. See VPIDBridge::rank. */
+    void rank(const std::string& model_name, const std::string& query, const std::vector<std::string>& documents,
+              size_t max_document_tokens, const std::function<bool()>& keep_going, std::vector<float>& scores,
+              ChatStats& stats);
+
     // Reserved compatibility surface; throws because cache-only inference is
     // not implemented.
     std::string run_inference_from_cache(const std::string& model_name,

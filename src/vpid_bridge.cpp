@@ -398,6 +398,8 @@ bool VPIDBridge::load_and_dequantize_model(
     }
 
     // Store model pointer for inference
+    const ModelPurpose purpose = model_purpose(model, gguf_path);
+    const bool incomplete_ranker = purpose == ModelPurpose::Ranking && !has_judging_layer(gguf_path);
     {
         std::lock_guard<std::mutex> lock(models_mutex_);
 
@@ -414,6 +416,9 @@ bool VPIDBridge::load_and_dequantize_model(
         }
 
         loaded_models_[model_name] = model;
+        purposes_[model_name] = purpose;
+        incomplete_rankers_.erase(model_name);
+        if (incomplete_ranker) incomplete_rankers_.insert(model_name);
         model_file_hashes_[model_name] = *gguf_hash;
         model_access_times_[model_name] = std::chrono::steady_clock::now();
         

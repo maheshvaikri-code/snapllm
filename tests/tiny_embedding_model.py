@@ -12,7 +12,8 @@ def text(value):
 
 
 def write(path, pooling=1):
-    """`pooling` is 1 for the mean of all words, 4 for a model that ranks texts."""
+    """`pooling` is 1 for the mean of all words, 4 for a model that ranks texts. Without it, the
+    file has a layer for ranking and does not say so, like bge-reranker-v2-m3."""
     letters = "abcdefghijklmnopqrstuvwxyz0123456789.,?!"
     vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", *("\u2581" + c for c in letters), *letters]
 
@@ -25,7 +26,7 @@ def write(path, pooling=1):
         "bert.context_length": whole(LONGEST), "bert.embedding_length": whole(WIDTH),
         "bert.feed_forward_length": whole(FEED_FORWARD), "bert.block_count": whole(1),
         "bert.attention.head_count": whole(HEADS), "bert.attention.layer_norm_epsilon": real(1e-12),
-        "bert.attention.causal": yes(False), "bert.pooling_type": whole(pooling),
+        "bert.attention.causal": yes(False), **({"bert.pooling_type": whole(pooling)} if pooling else {}),
         "tokenizer.ggml.model": struct.pack("<I", 8) + text("bert"),
         "tokenizer.ggml.token_type_count": whole(2),
         "tokenizer.ggml.tokens": struct.pack("<IIQ", 9, 8, len(vocabulary)) + b"".join(map(text, vocabulary)),
@@ -44,6 +45,8 @@ def write(path, pooling=1):
         tensors[f"blk.0.{name}.weight"], tensors[f"blk.0.{name}.bias"] = (WIDTH, WIDTH), (WIDTH,)
     for name in ("token_embd_norm", "blk.0.attn_output_norm", "blk.0.layer_output_norm"):
         tensors[name + ".weight"], tensors[name + ".bias"] = (WIDTH,), (WIDTH,)
+    if not pooling:
+        tensors.update({"cls.weight": (WIDTH, WIDTH), "cls.bias": (WIDTH,), "cls.output.weight": (WIDTH, 1), "cls.output.bias": (1,)})
 
     chance = random.Random(7)
     infos, data = b"", b""

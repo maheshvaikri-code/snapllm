@@ -8,6 +8,9 @@
   used by programs through `/api/v1/collections` and `collection` in `/v1/chat/completions`.
 - Fix the chat on narrow screens: the list of chats no longer covers it when a window gets narrow,
   and the buttons below an answer stay visible. The copy button has a name for screen readers.
+- Add `/v1/rerank` in the format of Cohere, Jina and vLLM, for local ranking models and connected
+  servers. It sorts texts by how well they answer a question. SnapLLM recognizes models such as
+  bge-reranker-v2-m3 by their layers, because their file does not say what they are for.
 - Add `/v1/embeddings` in the format of OpenAI, for local embedding models, connected servers and
   cloud providers. Many texts are computed in one step, and long requests let others in between.
 - Recognize embedding and ranking models by their file. They are no longer used for chats, and
