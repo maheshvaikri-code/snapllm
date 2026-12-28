@@ -1,0 +1,37 @@
+{
+  "people": [],
+  "settings": {
+    "allow_cloud": false,
+    "allowed": [
+      "example.com"
+    ],
+    "allowed_models": [],
+    "client_id": "snapllm",
+    "cost_per_month": 0.0,
+    "enabled": false,
+    "encrypted_client_secret": "v1:GdtOfJ7VUTtfthIsCqpYjMqB2ihptWpJMVS4Uo17Gby/ShVzFYELk75ZOjECqVR2d+OpeGo=",
+    "groups_claim": "groups",
+    "issuer": "https://login.example.com",
+    "name": "Keycloak",
+    "public_url": "https://ai.example.com",
+    "requests_per_minute": 0,
+    "role": "user",
+    "rules": [
+      {
+        "match": "lab",
+        "role": "operator",
+        "team": "team_58c20acf723e17b4"
+      },
+      {
+        "match": "boss@example.com",
+        "role": "admin"
+      }
+    ],
+    "scopes": "openid email profile",
+    "session_hours": 8,
+    "team": "team_7cbe527f03cc33d6",
+    "tokens_per_day": 0,
+    "tokens_per_month": 0
+  },
+  "version": 2
+}

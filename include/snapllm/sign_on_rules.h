@@ -25,6 +25,7 @@ constexpr int kMaxSessionHours = 24 * 30;
 struct RoleRule {
     std::string match;
     Role role = Role::User;
+    std::string team{};                 ///< Id of a team, or empty for the one of everybody
 };
 
 /// The connection to a login provider with OpenID Connect.
@@ -61,6 +62,7 @@ struct Person {
     Role role = Role::User;             ///< At the last sign-in
     int64_t last_sign_in = 0;           ///< Unix time
     bool blocked = false;
+    std::string team{};                 ///< At the last sign-in, or empty
 
     const std::string& label() const { return !email.empty() ? email : !name.empty() ? name : id; }
 };
@@ -84,6 +86,8 @@ std::optional<Identity> read_identity(const std::string& id_token, const std::st
 
 /// The role of a person, or nothing if they may not sign in. The highest rule counts.
 std::optional<Role> role_for(const Settings& settings, const Identity& identity);
+/// The team of a person: that of the first rule that matches and names one, else that of everybody.
+std::string team_for(const Settings& settings, const Identity& identity);
 
 std::string person_id(const std::string& issuer, const std::string& subject);
 
@@ -100,7 +104,7 @@ struct Content {
 };
 /// Throws if the text is not valid. The error does not quote it.
 Content read(const std::string& text, encryption::SecretBox& secrets);
-constexpr int kVersion = 1;                 ///< Of the file, see saved_file.h
+constexpr int kVersion = 2;                 ///< Of a file with teams, see saved_file.h
 /// The client secret is encrypted for this computer and for its provider.
 std::optional<std::string> write(const Content& content, encryption::SecretBox& secrets, std::string& error);
 /// With a readable secret. Only for the inside of an encrypted backup.

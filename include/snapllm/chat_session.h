@@ -48,6 +48,8 @@ struct ChatOptions {
     std::string via;               ///< SnapLLM servers that already passed this request on
     bool allow_cloud = false;      ///< The chat may leave this network
     double cost_per_month = 0.0;   ///< Budget of the API key in US dollars, 0 for no limit
+    std::string team;              ///< Of the API key, or empty
+    double team_cost_per_month = 0.0;  ///< Budget that the team shares
 };
 
 struct ChatStats {

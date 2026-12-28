@@ -7,12 +7,14 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import {
-  getApiBaseUrl, getSignOn, handleApiError, listPeople, saveSignOn, setPersonBlocked, type Role, type SignOnReply,
+  getApiBaseUrl, getSignOn, handleApiError, listPeople, saveSignOn, setPersonBlocked,
+  type Role, type SignOnReply, type SignOnRule,
 } from '../lib/api';
 import { draftOf, isValid, limitsOf } from '../lib/limits';
 import { ROLES, roleTitle } from '../lib/roles';
 import { compactNumber } from '../lib/usage';
 import LimitFields from '../components/LimitFields';
+import TeamSelect from '../components/TeamSelect';
 import { Alert, Badge, Button, Card, IconButton, Input, Select, Spinner, Textarea, Toggle } from '../components/ui';
 
 /** What differs between providers. The addresses in capitals have to be filled in. */
@@ -89,7 +91,7 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
         client_id: form.client_id.trim(),
         public_url: form.public_url.trim(),
         allowed: lines(form.allowed),
-        rules: form.rules.map(({ match, role }) => ({ match: match.trim(), role })),
+        rules: form.rules.map((rule) => ({ ...rule, match: rule.match.trim() })),
         session_hours: Number(hours),
         ...(secret ? { client_secret: secret.trim() } : {}),
       });
@@ -101,7 +103,7 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
       void queryClient.invalidateQueries({ queryKey: ['me'] });
     },
   });
-  const setRule = (index: number, part: Partial<{ match: string; role: Role }>) =>
+  const setRule = (index: number, part: Partial<SignOnRule>) =>
     change({ rules: form.rules.map((rule, at) => (at === index ? { ...rule, ...part } : rule)) });
 
   return (
@@ -170,18 +172,19 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
           placeholder={'example.com\nana@example.org'}
           hint="One per line. Use * for everyone that the provider lets in. Groups and addresses below may sign in as well."
         />
-        <div className="max-w-xs">
+        <div className="grid sm:grid-cols-2 gap-5">
           <Select
             label="Their role"
             options={roleOptions(false)}
             value={form.role}
             onChange={(e) => change({ role: e.target.value as Role })}
           />
+          <TeamSelect label="Their team" value={form.team} onChange={(team) => change({ team })} />
         </div>
         <fieldset className="space-y-3">
-          <legend className="label">Other roles</legend>
+          <legend className="label">Other roles and teams</legend>
           {form.rules.map((rule, index) => (
-            <div key={index} className="flex items-start gap-2">
+            <div key={index} className="flex flex-wrap sm:flex-nowrap items-start gap-2">
               <Input
                 aria-label={`Group or email address ${index + 1}`}
                 placeholder="Group, or email address"
@@ -196,6 +199,9 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
                   onChange={(e) => setRule(index, { role: e.target.value as Role })}
                 />
               </div>
+              <div className="w-40 flex-shrink-0">
+                <TeamSelect ariaLabel={`Team ${index + 1}`} none="As above" value={rule.team} onChange={(team) => setRule(index, { team })} />
+              </div>
               <IconButton
                 type="button"
                 icon={<Trash2 className="w-4 h-4" />}
@@ -208,11 +214,11 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
             type="button"
             variant="secondary"
             leftIcon={<Plus className="w-4 h-4" />}
-            onClick={() => change({ rules: [...form.rules, { match: '', role: 'operator' }] })}
+            onClick={() => change({ rules: [...form.rules, { match: '', role: 'operator', team: null }] })}
           >
             Add role
           </Button>
-          <p className="text-sm text-surface-500">If several match, the highest role counts. It is checked at each sign-in.</p>
+          <p className="text-sm text-surface-500">If several match, the highest role and the first team count. They are checked at each sign-in.</p>
         </fieldset>
         <Input
           label="Hours until people sign in again"
@@ -268,7 +274,7 @@ function People() {
           <table className="w-full text-sm text-left">
             <thead className="text-surface-500 border-b border-surface-200 dark:border-surface-700">
               <tr>
-                {['Person', 'Role', 'Last sign-in', 'Tokens this month', 'Access'].map((title) => (
+                {['Person', 'Role', 'Team', 'Last sign-in', 'Tokens this month', 'Access'].map((title) => (
                   <th key={title} scope="col" className="py-2 pr-4 font-medium whitespace-nowrap">{title}</th>
                 ))}
               </tr>
@@ -281,6 +287,7 @@ function People() {
                     {person.name && person.email && <span className="block text-surface-500 break-all">{person.email}</span>}
                   </td>
                   <td className="py-3 pr-4">{roleTitle(person.role)}</td>
+                  <td className="py-3 pr-4">{person.team ?? '–'}</td>
                   <td className="py-3 pr-4 whitespace-nowrap">{new Date(person.last_sign_in * 1000).toLocaleString()}</td>
                   <td className="py-3 pr-4">{compactNumber(person.tokens_this_month)}</td>
                   <td className="py-3">

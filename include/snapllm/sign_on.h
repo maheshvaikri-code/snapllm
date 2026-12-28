@@ -67,6 +67,7 @@ private:
     struct Session {
         std::string person;
         Role role = Role::User;
+        std::string team;
         Clock::time_point created;
         Clock::time_point expires;
     };

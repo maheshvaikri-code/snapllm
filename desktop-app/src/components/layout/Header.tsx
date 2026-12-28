@@ -48,6 +48,7 @@ const pageTitles: Record<string, string> = {
   '/batch': 'Batch Processing',
   '/metrics': 'Metrics',
   '/keys': 'API Keys',
+  '/teams': 'Teams',
   '/sign-on': 'Single Sign-On',
   '/usage': 'Usage',
   '/audit': 'Audit Log',

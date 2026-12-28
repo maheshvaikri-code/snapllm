@@ -81,6 +81,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/keys', label: 'Open API Keys' },
       },
       {
+        title: 'Share one budget',
+        lines: ['API keys and people in a team share its limits. Pausing the team stops all of them at once.'],
+        link: { path: '/teams', label: 'Open Teams' },
+      },
+      {
         title: 'Use other servers and the cloud',
         lines: [
           'Connect other SnapLLM, vLLM, SGLang or Ollama servers, or cloud providers.',

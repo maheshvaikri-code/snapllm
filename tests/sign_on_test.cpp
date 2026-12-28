@@ -196,6 +196,20 @@ void check_file(const std::filesystem::path& folder) {
     std::string error;
     const auto text = write(content, secrets, error);
     assert(text && text->find("very-secret") == std::string::npos);
+    assert(json::parse(*text)["version"] == 1);  // Earlier programs can read it
+
+    Content teams = content;
+    teams.settings.limits.team = "team_all";
+    teams.settings.rules = {{"admins", Role::Admin}, {"staff", Role::User, "team_staff"}, {"late", Role::User, "team_late"}};
+    teams.people[0].team = "team_staff";
+    const auto with_teams = write(teams, secrets, error);
+    assert(with_teams && json::parse(*with_teams)["version"] == 2);  // They would ignore its limits
+    const Content read_teams = read(*with_teams, secrets);
+    assert(read_teams.settings.limits.team == "team_all" && read_teams.settings.rules[1].team == "team_staff" &&
+           read_teams.settings.rules[0].team.empty() && read_teams.people[0].team == "team_staff");
+    assert(team_for(teams.settings, {"1", "", "", false, "", {"late", "staff"}}) == "team_staff");
+    assert(team_for(teams.settings, {"1", "", "", false, "", {"admins", "late"}}) == "team_late");
+    assert(team_for(teams.settings, {"1", "", "staff", false, "", {}}) == "team_all");
     const Content again = read(*text, secrets);
     assert(again.settings.client_secret == "very-secret" && again.settings.rules.size() == 1 &&
            again.settings.rules[0].role == Role::Admin && again.settings.limits.tokens_per_day == 5 &&

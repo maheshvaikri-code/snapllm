@@ -383,6 +383,22 @@ void check_saved_data(const fs::path& folder) {
     check(backup && backup->parts.size() == 6 && backup->count("keys") == 2, "saved backup");
 }
 
+/// The same for the formats with teams.
+void check_saved_teams(const fs::path& folder) {
+    fs::copy(fs::path(SNAPLLM_SAVED_DATA) / "next-teams", folder, fs::copy_options::recursive);
+    const ApiKeyStore keys(folder / "keys.json");
+    const auto app = keys.find("snapllm_c1b5e617be5acaffabba4de473a175728ed8cc76e6ec8e8c8c78731fa0df83c4");
+    const auto team = app ? keys.team(app->limits.team) : std::nullopt;
+    check(team && team->name == "Support" && team->limits.tokens_per_month == 100000 && team->limits.cost_per_month == 50 &&
+          team->limits.allow_cloud && keys.teams().size() == 3 && !keys.teams()[2].enabled, "saved team");
+    encryption::SecretBox secrets(folder);
+    const auto sign_on = sign_on::read(read(folder / "sign_on.json"), secrets).settings;
+    check(team && sign_on.limits.team == team->id && sign_on.rules.size() == 2 &&
+          keys.team_name_of(sign_on.rules[0].team) == "Research" && sign_on.client_secret == "client-secret", "saved sign-on with teams");
+    const auto rows = UsageStore(folder / "usage.json").rows("2026-12-28", "2026-12-28", {}, team ? team->id : "none");
+    check(rows.size() == 2, "saved usage of a team");
+}
+
 void check_newer_files(const fs::path& folder) {
     const std::string newer = R"({"version":99,"keys":[],"routes":[],"rows":[],"last_used":{}})";
     std::string error;
@@ -417,6 +433,7 @@ int main() {
     check_backup(folder / "from", folder / "to");
     check_copies(folder / "copies");
     check_saved_data(folder / "saved");
+    check_saved_teams(folder / "saved_teams");
     check_newer_files(folder / "newer");
     std::error_code ignored;
     fs::remove_all(folder, ignored);

@@ -29,6 +29,7 @@ const percent = (part: number, whole: number): string =>
 export default function Usage() {
   const [period, setPeriod] = useState('30');
   const [keyId, setKeyId] = useState('');
+  const [teamId, setTeamId] = useState('');
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const days = Number(period);
 
@@ -43,16 +44,18 @@ export default function Usage() {
   const keys = useMemo(() => groupUsage(allRows, 'key'), [allRows]);
   // A key without use in the chosen period is not in the list
   const selectedKey = keys.some((key) => key.id === keyId) ? keyId : '';
+  const teams = useMemo(() => groupUsage(allRows, 'team').filter(({ id }) => id), [allRows]);
+  const selectedTeam = teams.some((team) => team.id === teamId) ? teamId : '';
   const rows = useMemo(
-    () => (selectedKey ? allRows.filter((row) => row.key_id === selectedKey) : allRows),
-    [allRows, selectedKey]);
+    () => allRows.filter((row) => (!selectedKey || row.key_id === selectedKey) && (!selectedTeam || row.team_id === selectedTeam)),
+    [allRows, selectedKey, selectedTeam]);
   const total = useMemo(() => sumUsage(rows), [rows]);
   const daily = useMemo(() => (data ? dailyUsage(rows, data.from, data.to) : []), [data, rows]);
 
   const download = async () => {
     setDownloadError(null);
     try {
-      const url = URL.createObjectURL(await getUsageCsv(days, selectedKey || undefined));
+      const url = URL.createObjectURL(await getUsageCsv(days, selectedKey || undefined, selectedTeam || undefined));
       const link = document.createElement('a');
       link.href = url;
       link.download = `snapllm-usage-${data?.from}-to-${data?.to}.csv`;
@@ -68,7 +71,7 @@ export default function Usage() {
       <div>
         <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Usage</h1>
         <p className="text-surface-500">
-          What each key and model used. Prompts and replies are not stored.
+          What each key, team and model used. Prompts and replies are not stored.
         </p>
       </div>
 
@@ -84,6 +87,16 @@ export default function Usage() {
             onChange={(e) => setKeyId(e.target.value)}
           />
         </div>
+        {teams.length > 0 && (
+          <div className="w-56">
+            <Select
+              label="Team"
+              options={[{ value: '', label: 'All teams' }, ...teams.map((team) => ({ value: team.id, label: team.name }))]}
+              value={selectedTeam}
+              onChange={(e) => setTeamId(e.target.value)}
+            />
+          </div>
+        )}
         <Button variant="secondary" onClick={() => void refetch()} disabled={isFetching}>
           <RefreshCw className="w-4 h-4" />
           Refresh
@@ -128,6 +141,7 @@ export default function Usage() {
 
           <div className="grid grid-cols-1 2xl:grid-cols-2 gap-6">
             <Breakdown title="By API key" column="Key" groups={groupUsage(rows, 'key')} />
+            {teams.length > 0 && <Breakdown title="By team" column="Team" groups={groupUsage(rows, 'team')} />}
             <Breakdown title="By model" column="Model" groups={groupUsage(rows, 'model')} />
           </div>
           <p className="text-sm text-surface-500">

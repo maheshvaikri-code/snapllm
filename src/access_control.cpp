@@ -1,6 +1,8 @@
 #include "snapllm/access_control.h"
 #include "snapllm/log_line.h"
 
+#include "limits_json.h"
+
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
@@ -12,6 +14,7 @@ extern "C" {
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -26,6 +29,12 @@ using json = nlohmann::json;
 constexpr int kFileVersion = 1;
 /// For keys with other roles than "user". Earlier programs would let viewers use models.
 constexpr int kKeysWithRoles = 2;
+/// For keys with teams. Earlier programs would ignore the limits of the team.
+constexpr int kKeysWithTeams = 3;
+/// For usage of teams. Earlier programs would write the file without the teams, which refills budgets.
+constexpr int kUsageWithTeams = 2;
+/// How many deleted teams keep their name for past usage.
+constexpr size_t kDeletedTeams = 1000;
 constexpr size_t kMaxNameBytes = 100;
 constexpr size_t kHintLength = 4;
 constexpr auto kWriteDelay = std::chrono::seconds(3);
@@ -77,18 +86,44 @@ std::time_t local_midnight(std::time_t now, int days, int months = 0) {
     return std::mktime(&parts);
 }
 
+void add_shared_limits(json& item, const ApiKeyLimits& limits) {
+    item["allowed_models"] = limits.allowed_models;
+    item["requests_per_minute"] = limits.requests_per_minute;
+    item["tokens_per_day"] = limits.tokens_per_day;
+    item["tokens_per_month"] = limits.tokens_per_month;
+    item["allow_cloud"] = limits.allow_cloud;
+    item["cost_per_month"] = limits.cost_per_month;
+}
+
 json to_json(const ApiKey& key) {
-    return {
+    json item = {
         {"id", key.id}, {"name", key.name}, {"hint", key.hint}, {"hash", key.hash},
         {"created_at", key.created_at}, {"enabled", key.enabled}, {"deleted", key.deleted},
-        {"role", role_name(key.limits.role)},
-        {"allowed_models", key.limits.allowed_models},
-        {"requests_per_minute", key.limits.requests_per_minute},
-        {"tokens_per_day", key.limits.tokens_per_day},
-        {"tokens_per_month", key.limits.tokens_per_month},
-        {"allow_cloud", key.limits.allow_cloud},
-        {"cost_per_month", key.limits.cost_per_month}
+        {"role", role_name(key.limits.role)}
     };
+    add_shared_limits(item, key.limits);
+    if (!key.limits.team.empty()) item["team"] = key.limits.team;
+    return item;
+}
+
+json to_json(const Team& team) {
+    json item = {{"id", team.id}, {"name", team.name}, {"created_at", team.created_at},
+                 {"enabled", team.enabled}, {"deleted", team.deleted}};
+    add_shared_limits(item, team.limits);
+    return item;
+}
+
+Team team_from_json(const json& item) {
+    Team team;
+    team.id = item.at("id").get<std::string>();
+    if (team.id.empty()) throw std::runtime_error("a team without id");
+    team.name = item.at("name").get<std::string>();
+    team.created_at = item.at("created_at").get<int64_t>();
+    team.enabled = item.at("enabled").get<bool>();
+    team.deleted = item.at("deleted").get<bool>();
+    team.limits = limits_from_file(item);
+    team.limits.team.clear();
+    return team;
 }
 
 ApiKey key_from_json(const json& item) {
@@ -102,13 +137,8 @@ ApiKey key_from_json(const json& item) {
     key.deleted = item.at("deleted").get<bool>();
     const auto role = parse_role(item.value("role", "user"));
     if (!role) throw std::runtime_error("unknown role");
+    key.limits = limits_from_file(item);
     key.limits.role = *role;
-    key.limits.allowed_models = item.at("allowed_models").get<std::vector<std::string>>();
-    key.limits.requests_per_minute = item.at("requests_per_minute").get<uint64_t>();
-    key.limits.tokens_per_day = item.at("tokens_per_day").get<uint64_t>();
-    key.limits.tokens_per_month = item.at("tokens_per_month").get<uint64_t>();
-    key.limits.allow_cloud = item.value("allow_cloud", false);
-    key.limits.cost_per_month = item.value("cost_per_month", 0.0);
     return key;
 }
 
@@ -141,6 +171,26 @@ bool is_one_of(std::string_view path, const std::string_view (&paths)[N]) {
 }
 
 }  // namespace
+
+ApiKeyLimits limits_from_file(const json& item) {
+    const auto count = [&](const char* field) {
+        const json& value = item.at(field);
+        if (!value.is_number_unsigned()) throw std::runtime_error(std::string("a wrong limit: ") + field);
+        return value.get<uint64_t>();
+    };
+    ApiKeyLimits limits;
+    limits.allowed_models = item.at("allowed_models").get<std::vector<std::string>>();
+    limits.requests_per_minute = count("requests_per_minute");
+    limits.tokens_per_day = count("tokens_per_day");
+    limits.tokens_per_month = count("tokens_per_month");
+    limits.allow_cloud = item.value("allow_cloud", false);
+    limits.cost_per_month = item.value("cost_per_month", 0.0);
+    if (!std::isfinite(limits.cost_per_month) || limits.cost_per_month < 0.0) {
+        throw std::runtime_error("a wrong limit: cost_per_month");
+    }
+    if (item.contains("team") && !item["team"].is_null()) limits.team = item["team"].get<std::string>();
+    return limits;
+}
 
 const char* role_name(Role role) { return kRoleNames[static_cast<size_t>(role)]; }
 
@@ -195,11 +245,29 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
             path.substr(path.size() - kCheck.size()) == kCheck);
 }
 
-bool Caller::may_use(const std::string& model) const {
+bool Caller::may_use(const std::string& model, const std::string& route) const {
     if (role == Role::Admin) return true;
-    if (role == Role::Rejected) return false;
-    const auto& allowed = limits.allowed_models;
-    return allowed.empty() || std::find(allowed.begin(), allowed.end(), model) != allowed.end();
+    if (role == Role::Rejected || !team_problem().empty()) return false;
+    const auto allows = [&](const std::vector<std::string>& allowed) {
+        return allowed.empty() || std::find(allowed.begin(), allowed.end(), model) != allowed.end() ||
+               (!route.empty() && std::find(allowed.begin(), allowed.end(), route) != allowed.end());
+    };
+    return allows(limits.allowed_models) && (!team || allows(team->limits.allowed_models));
+}
+
+bool Caller::may_use_cloud() const {
+    if (role == Role::Admin) return true;
+    return role != Role::Rejected && team_problem().empty() && limits.allow_cloud &&
+           (!team || team->limits.allow_cloud);
+}
+
+std::string Caller::team_problem() const {
+    if (role == Role::Admin || limits.team.empty()) return {};
+    // Without its team nobody knows the limits, so nothing is allowed
+    if (!team || team->id != limits.team || team->deleted) {
+        return "The team of this account does not exist any more. An admin has to choose another one";
+    }
+    return team->enabled ? "" : "The team '" + team->name + "' is paused";
 }
 
 // =============================================================================
@@ -213,17 +281,21 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
         std::ifstream input(path_, std::ios::binary);
         const json content = json::parse(input);
         const int version = content.at("version").get<int>();
-        if (version != kFileVersion && version != kKeysWithRoles) throw std::runtime_error("unknown version");
+        if (version < kFileVersion || version > kKeysWithTeams) throw std::runtime_error("unknown version");
         for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
+        if (version >= kKeysWithTeams || content.contains("teams")) {
+            for (const auto& item : content.at("teams")) teams_.push_back(team_from_json(item));
+        }
     } catch (const std::exception& e) {
         keys_.clear();
-        problem_ = saved_file::problem(path_, kKeysWithRoles);
+        teams_.clear();
+        problem_ = saved_file::problem(path_, kKeysWithTeams);
         LogLine(std::cerr) << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
                   << e.what() << ". " << problem_ << std::endl;
     }
 }
 
-bool ApiKeyStore::save(const std::vector<ApiKey>& keys, std::string& error) {
+bool ApiKeyStore::save(std::vector<ApiKey> keys, std::vector<Team> teams, std::string& error) {
     if (damaged()) {
         error = problem_;
         return false;
@@ -233,11 +305,22 @@ bool ApiKeyStore::save(const std::vector<ApiKey>& keys, std::string& error) {
     const bool roles = std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) {
         return !key.deleted && key.limits.role != Role::User;
     });
-    const json content = {{"version", roles ? kKeysWithRoles : kFileVersion}, {"keys", std::move(items)}};
+    json content = {{"version", roles ? kKeysWithRoles : kFileVersion}, {"keys", std::move(items)}};
+    // Names of deleted teams are no reason to keep earlier programs out
+    if (std::any_of(teams.begin(), teams.end(), [](const Team& team) { return !team.deleted; }) ||
+        std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) { return !key.deleted && !key.limits.team.empty(); })) {
+        content["version"] = kKeysWithTeams;
+    }
+    if (!teams.empty()) {
+        content["teams"] = json::array();
+        for (const auto& team : teams) content["teams"].push_back(to_json(team));
+    }
     if (!security::write_private_file(path_, content.dump(2) + "\n")) {
         error = "The key file could not be written";
         return false;
     }
+    keys_ = std::move(keys);
+    teams_ = std::move(teams);
     return true;
 }
 
@@ -248,11 +331,17 @@ static bool same_name(const std::string& a, const std::string& b) {
     });
 }
 
+static bool is_name(const std::string& name) {
+    return !name.empty() && name.size() <= kMaxNameBytes &&
+           std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+bool ApiKeyStore::has_team(const std::string& id) const {
+    return std::any_of(teams_.begin(), teams_.end(), [&](const Team& team) { return !team.deleted && team.id == id; });
+}
+
 std::string ApiKeyStore::check_name(const std::string& name, const std::string& own_id) const {
-    if (name.empty() || name.size() > kMaxNameBytes ||
-        std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
-        return "The name must have 1 to 100 characters";
-    }
+    if (!is_name(name)) return "The name must have 1 to 100 characters";
     for (const auto& key : keys_) {
         if (!key.deleted && key.id != own_id && same_name(key.name, name)) {
             return "Another key already has this name";
@@ -265,6 +354,7 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
     const std::string& name, const ApiKeyLimits& limits, std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);
     error = check_name(name, {});
+    if (error.empty() && !limits.team.empty() && !has_team(limits.team)) error = "There is no such team";
     if (error.empty() && static_cast<size_t>(std::count_if(keys_.begin(), keys_.end(),
             [](const ApiKey& key) { return !key.deleted; })) >= kMaxKeys) {
         error = "There are too many keys. Delete some first.";
@@ -282,8 +372,7 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
 
     auto keys = keys_;
     keys.push_back(key);
-    if (!save(keys, error)) return {};
-    keys_ = std::move(keys);
+    if (!save(std::move(keys), teams_, error)) return {};
     return {key, secret};
 }
 
@@ -299,13 +388,15 @@ bool ApiKeyStore::update(const std::string& id, const std::string& name, bool en
         return false;
     }
     error = check_name(name, id);
+    // A key whose team is missing can still be renamed or turned off
+    if (error.empty() && !limits.team.empty() && limits.team != key->limits.team && !has_team(limits.team)) {
+        error = "There is no such team";
+    }
     if (!error.empty()) return false;
     key->name = name;
     key->enabled = enabled;
     key->limits = limits;
-    if (!save(keys, error)) return false;
-    keys_ = std::move(keys);
-    return true;
+    return save(std::move(keys), teams_, error);
 }
 
 bool ApiKeyStore::remove(const std::string& id, std::string& error) {
@@ -321,9 +412,7 @@ bool ApiKeyStore::remove(const std::string& id, std::string& error) {
     key->deleted = true;
     key->enabled = false;
     key->hash.clear();
-    if (!save(keys, error)) return false;
-    keys_ = std::move(keys);
-    return true;
+    return save(std::move(keys), teams_, error);
 }
 
 std::optional<ApiKey> ApiKeyStore::get(const std::string& id) const {
@@ -364,6 +453,95 @@ std::string ApiKeyStore::name_of(const std::string& id) const {
     return id;
 }
 
+std::string ApiKeyStore::check_team_name(const std::string& name, const std::string& own_id) const {
+    if (!is_name(name)) return "The name must have 1 to 100 characters";
+    for (const auto& team : teams_) {
+        if (!team.deleted && team.id != own_id && same_name(team.name, name)) return "Another team already has this name";
+    }
+    return {};
+}
+
+std::optional<Team> ApiKeyStore::create_team(const std::string& name, bool enabled, const ApiKeyLimits& limits,
+                                             std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    error = check_team_name(name, {});
+    if (error.empty() && static_cast<size_t>(std::count_if(teams_.begin(), teams_.end(),
+            [](const Team& team) { return !team.deleted; })) >= kMaxTeams) {
+        error = "There are too many teams. Delete some first.";
+    }
+    if (!error.empty()) return std::nullopt;
+    Team team;
+    team.id = "team_" + security::generate_api_key().substr(0, 16);
+    team.name = name;
+    team.created_at = static_cast<int64_t>(std::time(nullptr));
+    team.enabled = enabled;
+    team.limits = limits;
+    auto teams = teams_;
+    teams.push_back(team);
+    if (!save(keys_, std::move(teams), error)) return std::nullopt;
+    return team;
+}
+
+bool ApiKeyStore::update_team(const std::string& id, const std::string& name, bool enabled,
+                              const ApiKeyLimits& limits, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto teams = teams_;
+    const auto team = std::find_if(teams.begin(), teams.end(), [&](const Team& item) {
+        return !item.deleted && item.id == id;
+    });
+    error = team == teams.end() ? "Team not found" : check_team_name(name, id);
+    if (!error.empty()) return false;
+    team->name = name;
+    team->enabled = enabled;
+    team->limits = limits;
+    return save(keys_, std::move(teams), error);
+}
+
+bool ApiKeyStore::remove_team(const std::string& id, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto teams = teams_;
+    const auto team = std::find_if(teams.begin(), teams.end(), [&](const Team& item) {
+        return !item.deleted && item.id == id;
+    });
+    if (team == teams.end()) {
+        error = "Team not found";
+        return false;
+    }
+    if (std::any_of(keys_.begin(), keys_.end(), [&](const ApiKey& key) { return !key.deleted && key.limits.team == id; })) {
+        error = "This team still has API keys. Move or delete them first";
+        return false;
+    }
+    team->deleted = true;
+    team->enabled = false;
+    if (static_cast<size_t>(std::count_if(teams.begin(), teams.end(), [](const Team& item) { return item.deleted; })) > kDeletedTeams) {
+        teams.erase(std::find_if(teams.begin(), teams.end(), [](const Team& item) { return item.deleted; }));  // The oldest
+    }
+    return save(keys_, std::move(teams), error);
+}
+
+std::optional<Team> ApiKeyStore::team(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& team : teams_) {
+        if (!team.deleted && team.id == id) return team;
+    }
+    return std::nullopt;
+}
+
+std::vector<Team> ApiKeyStore::teams() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Team> teams;
+    std::copy_if(teams_.begin(), teams_.end(), std::back_inserter(teams), [](const Team& team) { return !team.deleted; });
+    return teams;
+}
+
+std::string ApiKeyStore::team_name_of(const std::string& id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& team : teams_) {
+        if (team.id == id) return team.deleted ? team.name + " (deleted)" : team.name;
+    }
+    return id;
+}
+
 // =============================================================================
 // Usage
 // =============================================================================
@@ -397,7 +575,8 @@ UsageStore::~UsageStore() {
 
 UsageStore::Content UsageStore::parse(std::istream& input) {
     const json content = json::parse(input);
-    if (content.at("version").get<int>() != kFileVersion) throw std::runtime_error("unknown version");
+    const int version = content.at("version").get<int>();
+    if (version < kFileVersion || version > kUsageWithTeams) throw std::runtime_error("unknown version");
     Content result;
     for (const auto& item : content.at("rows")) {
         UsageAmount amount;
@@ -408,7 +587,8 @@ UsageStore::Content UsageStore::parse(std::istream& input) {
         amount.latency_ms = item.at("latency_ms").get<double>();
         amount.cost = item.value("cost", 0.0);
         result.days[item.at("date").get<std::string>()]
-                   [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>()}] += amount;
+                   [{item.at("key_id").get<std::string>(), item.at("model").get<std::string>(),
+                     item.value("team", "")}] += amount;
     }
     result.last_used = content.at("last_used").get<std::unordered_map<std::string, int64_t>>();
     return result;
@@ -432,13 +612,18 @@ void UsageStore::load() {
         Content content = parse(input);
         days_ = std::move(content.days);
         last_used_ = std::move(content.last_used);
+        for (const auto& [date, day] : days_) {
+            for (const auto& [who, amount] : day) {
+                if (!std::get<2>(who).empty()) team_days_[std::get<2>(who)][date] += amount;
+            }
+        }
     } catch (const std::exception& e) {
         days_.clear();
         last_used_.clear();
         const std::string text = read_text(path_);
-        if (saved_file::is_newer(text, kFileVersion)) {
+        if (saved_file::is_newer(text, kUsageWithTeams)) {
             keep_file_ = true;
-            LogLine(std::cerr) << "[Usage] " << saved_file::problem(path_, kFileVersion)
+            LogLine(std::cerr) << "[Usage] " << saved_file::problem(path_, kUsageWithTeams)
                       << " Until then usage and limits are counted from zero and not saved." << std::endl;
             return;
         }
@@ -451,68 +636,98 @@ void UsageStore::load() {
 }
 
 void UsageStore::record(const std::string& key_id, const std::string& model,
-                        const UsageAmount& amount) {
+                        const UsageAmount& amount, const std::string& team) {
     {
         const std::string today = date();
         std::lock_guard<std::mutex> lock(mutex_);
-        days_[today][{key_id, model}] += amount;
+        days_[today][{key_id, model, team}] += amount;
+        if (!team.empty()) team_days_[team][today] += amount;
         last_used_[key_id] = static_cast<int64_t>(clock_());
         changed_ = true;
     }
     wake_.notify_all();
 }
 
-std::optional<UsageStore::Refusal> UsageStore::admit(
-    const std::string& key_id, const ApiKeyLimits& limits) {
+std::optional<UsageStore::Refusal> UsageStore::admit(const Caller& caller, bool is_new) {
+    struct Quota {
+        const std::string& id;
+        const ApiKeyLimits& limits;
+        bool team;
+        const char* who;
+    };
+    std::vector<Quota> quotas{{caller.key_id, caller.limits, false, "This API key"}};
+    if (caller.team) quotas.push_back({caller.team->id, caller.team->limits, true, "The team of this API key"});
+
     const std::time_t now = clock_();
     const std::string today = date();
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto reached = [&](uint64_t limit, const std::string& from, const char* period,
-                             std::time_t until) -> std::optional<Refusal> {
-        if (limit == 0 || total_locked(from, key_id).tokens() < limit) return std::nullopt;
-        return Refusal{"This API key has used its " + std::to_string(limit) + " tokens for " + period,
-                       std::max<int64_t>(1, static_cast<int64_t>(until - now))};
-    };
-    if (auto refusal = reached(limits.tokens_per_month, today.substr(0, 8) + "01", "this month",
-                               local_midnight(now, 0, 1))) {
-        return refusal;
+    for (const auto& quota : quotas) {
+        const auto reached = [&](uint64_t limit, const std::string& from, const char* period,
+                                 std::time_t until) -> std::optional<Refusal> {
+            if (limit == 0) return std::nullopt;
+            const auto used = quota.team ? team_total_locked(from, quota.id) : total_locked(from, quota.id);
+            if (used.tokens() < limit) return std::nullopt;
+            return Refusal{std::string(quota.who) + " has used its " + std::to_string(limit) + " tokens for " + period,
+                           std::max<int64_t>(1, static_cast<int64_t>(until - now))};
+        };
+        if (auto refusal = reached(quota.limits.tokens_per_month, today.substr(0, 8) + "01", "this month",
+                                   local_midnight(now, 0, 1))) {
+            return refusal;
+        }
+        if (auto refusal = reached(quota.limits.tokens_per_day, today, "today", local_midnight(now, 1))) {
+            return refusal;
+        }
     }
-    if (auto refusal = reached(limits.tokens_per_day, today, "today", local_midnight(now, 1))) {
-        return refusal;
-    }
-    if (limits.requests_per_minute > 0) {
-        auto& times = recent_[key_id];
+    if (!is_new) return std::nullopt;
+    for (const auto& quota : quotas) {
+        if (quota.limits.requests_per_minute == 0) continue;
+        auto& times = recent_[quota.id];
         while (!times.empty() && times.front() <= now - 60) times.pop_front();
-        if (times.size() >= limits.requests_per_minute) {
-            return Refusal{"This API key may send " + std::to_string(limits.requests_per_minute) +
+        if (times.size() >= quota.limits.requests_per_minute) {
+            return Refusal{std::string(quota.who) + " may send " + std::to_string(quota.limits.requests_per_minute) +
                                " requests per minute",
                            std::max<int64_t>(1, static_cast<int64_t>(times.front() + 60 - now))};
         }
-        times.push_back(now);
+    }
+    // Only now, so that a request that the team refuses does not count for the key
+    for (const auto& quota : quotas) {
+        if (quota.limits.requests_per_minute > 0) recent_[quota.id].push_back(now);
     }
     return std::nullopt;
 }
 
-std::shared_ptr<void> UsageStore::reserve(const std::string& key_id, double key_limit,
-                                          const std::string& server, double server_limit, double cost,
-                                          std::string& error) {
+std::shared_ptr<void> UsageStore::reserve(const Payer& payer, const std::string& server, double server_limit,
+                                          double cost, std::string& error) {
     const std::string month = date().substr(0, 8) + "01";
     std::lock_guard<std::mutex> lock(mutex_);
-    if (key_limit > 0.0 && total_locked(month, key_id).cost + reserved_by_key_[key_id] + cost > key_limit) {
+    if (payer.key_limit > 0.0 &&
+        total_locked(month, payer.key_id).cost + reserved_by_key_[payer.key_id] + cost > payer.key_limit) {
         error = "The budget of this API key for this month does not cover another chat with a cloud model";
+        return nullptr;
+    }
+    if (payer.team_limit > 0.0 && !payer.team.empty() &&
+        team_total_locked(month, payer.team).cost + reserved_by_team_[payer.team] + cost > payer.team_limit) {
+        error = "The budget of the team for this month does not cover another chat with a cloud model";
         return nullptr;
     }
     if (server_limit > 0.0 && server_cost_locked(month, server) + reserved_by_server_[server] + cost > server_limit) {
         error = "The budget of '" + server + "' for this month does not cover this chat";
         return nullptr;
     }
-    reserved_by_key_[key_id] += cost;
-    reserved_by_server_[server] += cost;
-    return std::shared_ptr<void>(static_cast<void*>(this), [this, key_id, server, cost](void*) {
+    const auto release = [this, key_id = payer.key_id, team = payer.team, server, cost](void*) {
         std::lock_guard<std::mutex> release_lock(mutex_);
-        reserved_by_key_[key_id] = std::max(0.0, reserved_by_key_[key_id] - cost);
-        reserved_by_server_[server] = std::max(0.0, reserved_by_server_[server] - cost);
-    });
+        const auto subtract = [cost](std::map<std::string, double>& reserved, const std::string& id) {
+            const auto found = reserved.find(id);
+            if (found != reserved.end()) found->second = std::max(0.0, found->second - cost);
+        };
+        subtract(reserved_by_key_, key_id);
+        if (!team.empty()) subtract(reserved_by_team_, team);
+        subtract(reserved_by_server_, server);
+    };
+    reserved_by_key_[payer.key_id] += cost;
+    if (!payer.team.empty()) reserved_by_team_[payer.team] += cost;
+    reserved_by_server_[server] += cost;
+    return std::shared_ptr<void>(static_cast<void*>(this), release);
 }
 
 double UsageStore::server_cost(const std::string& server) const {
@@ -526,20 +741,21 @@ double UsageStore::server_cost_locked(const std::string& from, const std::string
     double cost = 0.0;
     for (auto day = days_.lower_bound(from); day != days_.end(); ++day) {
         for (const auto& [who, amount] : day->second) {
-            if (who.second.compare(0, prefix.size(), prefix) == 0) cost += amount.cost;
+            if (std::get<1>(who).compare(0, prefix.size(), prefix) == 0) cost += amount.cost;
         }
     }
     return cost;
 }
 
 std::vector<UsageRow> UsageStore::rows(const std::string& from, const std::string& to,
-                                       const std::string& key_id) const {
+                                       const std::string& key_id, const std::string& team) const {
     std::vector<UsageRow> result;
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto day = days_.lower_bound(from); day != days_.end() && day->first <= to; ++day) {
         for (const auto& [who, amount] : day->second) {
-            if (key_id.empty() || key_id == who.first) {
-                result.push_back({day->first, who.first, who.second, amount});
+            const auto& [row_key, model, row_team] = who;
+            if ((key_id.empty() || key_id == row_key) && (team.empty() || team == row_team)) {
+                result.push_back({day->first, row_key, model, amount, row_team});
             }
         }
     }
@@ -549,12 +765,32 @@ std::vector<UsageRow> UsageStore::rows(const std::string& from, const std::strin
 UsageAmount UsageStore::total_locked(const std::string& from, const std::string& key_id) const {
     UsageAmount total;
     for (auto day = days_.lower_bound(from); day != days_.end(); ++day) {
-        for (auto row = day->second.lower_bound({key_id, ""});
-             row != day->second.end() && row->first.first == key_id; ++row) {
+        for (auto row = day->second.lower_bound({key_id, "", ""});
+             row != day->second.end() && std::get<0>(row->first) == key_id; ++row) {
             total += row->second;
         }
     }
     return total;
+}
+
+UsageAmount UsageStore::team_total_locked(const std::string& from, const std::string& team) const {
+    UsageAmount total;
+    const auto days = team_days_.find(team);
+    if (days == team_days_.end()) return total;
+    for (auto day = days->second.lower_bound(from); day != days->second.end(); ++day) total += day->second;
+    return total;
+}
+
+UsageAmount UsageStore::team_today(const std::string& team) const {
+    const std::string from = date();
+    std::lock_guard<std::mutex> lock(mutex_);
+    return team_total_locked(from, team);
+}
+
+UsageAmount UsageStore::team_this_month(const std::string& team) const {
+    const std::string from = date().substr(0, 8) + "01";
+    std::lock_guard<std::mutex> lock(mutex_);
+    return team_total_locked(from, team);
 }
 
 UsageAmount UsageStore::today(const std::string& key_id) const {
@@ -596,19 +832,24 @@ bool UsageStore::flush() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!changed_ || keep_file_) return true;
         days_.erase(days_.begin(), days_.lower_bound(oldest));
+        for (auto& [team, days] : team_days_) days.erase(days.begin(), days.lower_bound(oldest));
         json rows = json::array();
+        bool teams = false;
         for (const auto& [day, amounts] : days_) {
             for (const auto& [who, amount] : amounts) {
                 rows.push_back({
-                    {"date", day}, {"key_id", who.first}, {"model", who.second},
+                    {"date", day}, {"key_id", std::get<0>(who)}, {"model", std::get<1>(who)},
                     {"requests", amount.requests}, {"input_tokens", amount.input_tokens},
                     {"cached_tokens", amount.cached_tokens}, {"output_tokens", amount.output_tokens},
                     {"latency_ms", amount.latency_ms}
                 });
                 if (amount.cost > 0.0) rows.back()["cost"] = amount.cost;
+                if (std::get<2>(who).empty()) continue;
+                rows.back()["team"] = std::get<2>(who);
+                teams = true;
             }
         }
-        content = {{"version", kFileVersion}, {"rows", std::move(rows)}, {"last_used", last_used_}};
+        content = {{"version", teams ? kUsageWithTeams : kFileVersion}, {"rows", std::move(rows)}, {"last_used", last_used_}};
         changed_ = false;
     }
     if (security::write_private_file(
@@ -634,15 +875,18 @@ void UsageStore::write_loop() {
 }
 
 std::string usage_csv(const std::vector<UsageRow>& rows,
-                      const std::function<std::string(const std::string&)>& key_name) {
-    std::string text = "date,key,key_id,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd\r\n";
+                      const std::function<std::string(const std::string&)>& key_name,
+                      const std::function<std::string(const std::string&)>& team_name) {
+    std::string text = "date,key,key_id,model,requests,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd,"
+                       "team,team_id\r\n";
     for (const auto& row : rows) {
         text += row.date + "," + csv_field(key_name(row.key_id)) + "," + csv_field(row.key_id) + "," +
                 csv_field(row.model) + "," + std::to_string(row.amount.requests) + "," +
                 std::to_string(row.amount.input_tokens) + "," +
                 std::to_string(row.amount.cached_tokens) + "," +
                 std::to_string(row.amount.output_tokens) + "," +
-                std::to_string(row.amount.tokens()) + "," + std::to_string(row.amount.cost) + "\r\n";
+                std::to_string(row.amount.tokens()) + "," + std::to_string(row.amount.cost) + "," +
+                csv_field(row.team.empty() ? "" : team_name(row.team)) + "," + csv_field(row.team) + "\r\n";
     }
     return text;
 }

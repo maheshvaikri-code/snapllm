@@ -1,5 +1,7 @@
 #include "snapllm/sign_on_rules.h"
 
+#include "limits_json.h"
+
 #include "snapllm/remote_address.h"
 #include "snapllm/server_security.h"
 
@@ -80,17 +82,27 @@ std::string secret_context(const Settings& settings) {
     return "sign-on-secret\n" + settings.issuer + "\n" + settings.client_id;
 }
 
+/// Of files without teams. Earlier programs would ignore the limits of a team.
+constexpr int kWithoutTeams = 1;
+
 json to_json(const Content& content) {
     const Settings& from = content.settings;
     json rules = json::array();
-    for (const auto& rule : from.rules) rules.push_back({{"match", rule.match}, {"role", role_name(rule.role)}});
+    bool teams = !from.limits.team.empty();
+    for (const auto& rule : from.rules) {
+        rules.push_back({{"match", rule.match}, {"role", role_name(rule.role)}});
+        if (rule.team.empty()) continue;
+        rules.back()["team"] = rule.team;
+        teams = true;
+    }
     json people = json::array();
     for (const auto& person : content.people) {
         people.push_back({{"id", person.id}, {"name", person.name}, {"email", person.email},
                           {"role", role_name(person.role)}, {"last_sign_in", person.last_sign_in},
                           {"blocked", person.blocked}});
+        if (!person.team.empty()) people.back()["team"] = person.team;
     }
-    return {{"version", kVersion},
+    json file = {{"version", teams ? kVersion : kWithoutTeams},
             {"settings", {{"enabled", from.enabled}, {"name", from.name}, {"issuer", from.issuer},
                           {"client_id", from.client_id}, {"public_url", from.public_url},
                           {"scopes", from.scopes}, {"groups_claim", from.groups_claim},
@@ -104,6 +116,8 @@ json to_json(const Content& content) {
                           {"cost_per_month", from.limits.cost_per_month},
                           {"session_hours", from.session_hours}}},
             {"people", std::move(people)}};
+    if (!from.limits.team.empty()) file["settings"]["team"] = from.limits.team;
+    return file;
 }
 
 std::string dump(const json& content) {
@@ -252,14 +266,24 @@ std::optional<Identity> read_identity(const std::string& id_token, const std::st
     return identity;
 }
 
-std::optional<Role> role_for(const Settings& settings, const Identity& identity) {
+static bool matches_rule(const RoleRule& rule, const Identity& identity) {
     // An address that is not verified could be made up
+    return (identity.email_verified && !identity.email.empty() && lower(rule.match) == identity.email) ||
+           std::find(identity.groups.begin(), identity.groups.end(), rule.match) != identity.groups.end();
+}
+
+std::string team_for(const Settings& settings, const Identity& identity) {
+    for (const auto& rule : settings.rules) {
+        if (!rule.team.empty() && matches_rule(rule, identity)) return rule.team;
+    }
+    return settings.limits.team;
+}
+
+std::optional<Role> role_for(const Settings& settings, const Identity& identity) {
     const std::string email = identity.email_verified ? identity.email : std::string();
     std::optional<Role> role;
     for (const auto& rule : settings.rules) {
-        const bool matches = (!email.empty() && lower(rule.match) == email) ||
-            std::find(identity.groups.begin(), identity.groups.end(), rule.match) != identity.groups.end();
-        if (matches && (!role || rule.role > *role)) role = rule.role;
+        if (matches_rule(rule, identity) && (!role || rule.role > *role)) role = rule.role;
     }
     if (role) return role;
 
@@ -334,7 +358,8 @@ std::string cookie(std::string_view header, std::string_view name) {
 Content read(const std::string& text, encryption::SecretBox& secrets) {
     const json file = json::parse(text, nullptr, false);
     try {
-        if (!file.is_object() || file.at("version").get<int>() != kVersion) throw std::runtime_error("");
+        const int version = file.is_object() ? file.at("version").get<int>() : 0;
+        if (version != kWithoutTeams && version != kVersion) throw std::runtime_error("");
         Content content;
         const json& from = file.at("settings");
         Settings& settings = content.settings;
@@ -347,15 +372,10 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
         settings.groups_claim = from.at("groups_claim").get<std::string>();
         settings.allowed = from.at("allowed").get<std::vector<std::string>>();
         for (const auto& rule : from.at("rules")) {
-            settings.rules.push_back({rule.at("match").get<std::string>(), role_from(rule)});
+            settings.rules.push_back({rule.at("match").get<std::string>(), role_from(rule), rule.value("team", "")});
         }
+        settings.limits = limits_from_file(from);
         settings.limits.role = role_from(from);
-        settings.limits.allowed_models = from.at("allowed_models").get<std::vector<std::string>>();
-        settings.limits.requests_per_minute = from.at("requests_per_minute").get<uint64_t>();
-        settings.limits.tokens_per_day = from.at("tokens_per_day").get<uint64_t>();
-        settings.limits.tokens_per_month = from.at("tokens_per_month").get<uint64_t>();
-        settings.limits.allow_cloud = from.at("allow_cloud").get<bool>();
-        settings.limits.cost_per_month = from.at("cost_per_month").get<double>();
         settings.session_hours = from.at("session_hours").get<int>();
         if (from.contains("client_secret")) {
             settings.client_secret = from["client_secret"].get<std::string>();
@@ -368,7 +388,8 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
         for (const auto& item : file.at("people")) {
             content.people.push_back({item.at("id").get<std::string>(), item.at("name").get<std::string>(),
                                       item.at("email").get<std::string>(), role_from(item),
-                                      item.at("last_sign_in").get<int64_t>(), item.at("blocked").get<bool>()});
+                                      item.at("last_sign_in").get<int64_t>(), item.at("blocked").get<bool>(),
+                                      item.value("team", "")});
         }
         if (content.people.size() > kMaxPeople) throw std::runtime_error("");
         return content;

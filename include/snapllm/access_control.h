@@ -3,7 +3,9 @@
  * @brief Named API keys with limits, and the token usage of every key
  *
  * The admin key (or, on a server that only accepts local connections, anyone)
- * has full control. Named keys can only run models, within their limits.
+ * has full control. Named keys can only run models, within their limits. Keys and
+ * people can belong to a team, whose limits they share. Both limits have to allow
+ * a request.
  * Usage is stored as daily totals; prompts and replies are never stored.
  */
 
@@ -23,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -47,6 +50,7 @@ bool is_model_endpoint(std::string_view method, std::string_view path);
 /// What a named key may do. Zero and an empty list mean "no limit". Admins have no limits.
 struct ApiKeyLimits {
     Role role = Role::User;
+    std::string team;                  ///< Id of the team whose limits count as well, or empty
     std::vector<std::string> allowed_models;
     uint64_t requests_per_minute = 0;
     uint64_t tokens_per_day = 0;       ///< Input and output, by server date
@@ -66,6 +70,16 @@ struct ApiKey {
     ApiKeyLimits limits;
 };
 
+/// Keys and people who share limits.
+struct Team {
+    std::string id;
+    std::string name;
+    int64_t created_at = 0;
+    bool enabled = true;               ///< Otherwise its members cannot use models
+    bool deleted = false;              ///< Kept so that past usage has a name
+    ApiKeyLimits limits;               ///< For all together. Role and team have no meaning here
+};
+
 /// Who sent a request.
 struct Caller {
     using Role = snapllm::Role;
@@ -74,13 +88,20 @@ struct Caller {
     Role role = Role::Rejected;
     std::string key_id;
     ApiKeyLimits limits;
+    std::optional<Team> team;          ///< What `limits.team` names. If it is missing, no model may be used
 
-    bool may_use(const std::string& model) const;
+    /// Whether the key and its team both allow a model, by its name or as part of `route`.
+    bool may_use(const std::string& model, const std::string& route = {}) const;
+    bool may_use_cloud() const;
+    /// Why the team does not let this caller use any model, or empty.
+    std::string team_problem() const;
 };
 
-/// Named keys, stored in a file that only its owner can read.
+/// Named keys and teams, stored in one file that only its owner can read. They are together
+/// so that a key can never be restored without the limits of its team.
 class ApiKeyStore {
 public:
+    static constexpr size_t kMaxTeams = 200;
     static constexpr std::string_view kPrefix = "snapllm_";
     static constexpr size_t kMaxKeys = 1000;
 
@@ -101,13 +122,26 @@ public:
     std::string name_of(const std::string& id) const;        ///< Also of deleted keys
     bool damaged() const { return !problem_.empty(); }                ///< The file could not be read
 
+    std::optional<Team> create_team(const std::string& name, bool enabled, const ApiKeyLimits& limits,
+                                    std::string& error);
+    bool update_team(const std::string& id, const std::string& name, bool enabled,
+                     const ApiKeyLimits& limits, std::string& error);
+    /// Only a team without keys, because they would lose its limits.
+    bool remove_team(const std::string& id, std::string& error);
+    std::optional<Team> team(const std::string& id) const;   ///< Not deleted ones
+    std::vector<Team> teams() const;                         ///< Not deleted ones
+    std::string team_name_of(const std::string& id) const;   ///< Also of deleted teams
+
 private:
-    bool save(const std::vector<ApiKey>& keys, std::string& error);
+    bool save(std::vector<ApiKey> keys, std::vector<Team> teams, std::string& error);
     std::string check_name(const std::string& name, const std::string& own_id) const;
+    std::string check_team_name(const std::string& name, const std::string& own_id) const;
+    bool has_team(const std::string& id) const;
 
     std::filesystem::path path_;
     mutable std::mutex mutex_;
     std::vector<ApiKey> keys_;
+    std::vector<Team> teams_;
     std::string problem_;              ///< Why the file could not be read. It is then not overwritten
 };
 
@@ -128,6 +162,7 @@ struct UsageRow {
     std::string key_id;
     std::string model;
     UsageAmount amount;
+    std::string team{};                ///< Of the key at that time, or empty
 };
 
 /// Daily totals per key and model, written to disk a few seconds after a change.
@@ -141,28 +176,41 @@ public:
     UsageStore(const UsageStore&) = delete;
     UsageStore& operator=(const UsageStore&) = delete;
 
-    void record(const std::string& key_id, const std::string& model, const UsageAmount& amount);
+    /// Usage stays with the team that it was recorded for, also if the key moves or is deleted.
+    void record(const std::string& key_id, const std::string& model, const UsageAmount& amount,
+                const std::string& team = {});
 
     struct Refusal {
         std::string message;
         int64_t retry_after = 0;       ///< Seconds
     };
-    /// Counts a request of this key, or says which limit it has reached. A running
-    /// request may still exceed a token limit, because its length is not known.
-    std::optional<Refusal> admit(const std::string& key_id, const ApiKeyLimits& limits);
+    /// Counts a request of this caller, or says which limit of the key or its team is
+    /// reached. A running request may still exceed a token limit, because its length is
+    /// not known. `is_new` is false to check the tokens again during a request.
+    std::optional<Refusal> admit(const Caller& caller, bool is_new = true);
+
+    /// Whose budgets a chat with a cloud model counts against. Limits of 0 mean "no limit".
+    struct Payer {
+        std::string key_id;
+        double key_limit = 0.0;
+        std::string team;
+        double team_limit = 0.0;
+    };
 
     /// Sets money aside for a chat with a cloud model, so that chats at the same time
     /// cannot exceed a budget together. It is free again when the result is destroyed,
     /// which must be after `record`. Limits of 0 mean "no limit". On refusal returns
     /// nothing and explains why.
-    std::shared_ptr<void> reserve(const std::string& key_id, double key_limit, const std::string& server,
+    std::shared_ptr<void> reserve(const Payer& payer, const std::string& server,
                                   double server_limit, double cost, std::string& error);
     /// This month's cost of the models called "<server>/...".
     double server_cost(const std::string& server) const;
 
-    /// Rows from `from` to `to` inclusive, oldest first. An empty key means all keys.
+    /// Rows from `from` to `to` inclusive, oldest first. An empty key or team means all.
     std::vector<UsageRow> rows(const std::string& from, const std::string& to,
-                               const std::string& key_id = {}) const;
+                               const std::string& key_id = {}, const std::string& team = {}) const;
+    UsageAmount team_today(const std::string& team) const;
+    UsageAmount team_this_month(const std::string& team) const;
     UsageAmount today(const std::string& key_id) const;
     UsageAmount this_month(const std::string& key_id) const;
     int64_t last_used(const std::string& key_id) const;  ///< 0 if never
@@ -176,7 +224,8 @@ public:
     static bool is_valid(const std::string& content);
 
 private:
-    using Day = std::map<std::pair<std::string, std::string>, UsageAmount>;
+    using Who = std::tuple<std::string, std::string, std::string>;  ///< Key, model and team
+    using Day = std::map<Who, UsageAmount>;
 
     struct Content {
         std::map<std::string, Day> days;
@@ -185,6 +234,7 @@ private:
     static Content parse(std::istream& input);  ///< Throws
     void load();
     UsageAmount total_locked(const std::string& from, const std::string& key_id) const;
+    UsageAmount team_total_locked(const std::string& from, const std::string& team) const;
     void write_loop();
     double server_cost_locked(const std::string& from, const std::string& server) const;
 
@@ -192,9 +242,11 @@ private:
     Clock clock_;
     mutable std::mutex mutex_;
     std::map<std::string, Day> days_;
+    std::unordered_map<std::string, std::map<std::string, UsageAmount>> team_days_;  ///< Sums of days_
     std::unordered_map<std::string, int64_t> last_used_;
     std::unordered_map<std::string, std::deque<std::time_t>> recent_;  ///< Last minute
     std::map<std::string, double> reserved_by_key_;
+    std::map<std::string, double> reserved_by_team_;
     std::map<std::string, double> reserved_by_server_;
     bool changed_ = false;
     bool keep_file_ = false;           ///< It is from a newer version, so do not write it
@@ -206,6 +258,7 @@ private:
 
 /// CSV with a header line. Text that a spreadsheet could run as a formula is quoted.
 std::string usage_csv(const std::vector<UsageRow>& rows,
-                      const std::function<std::string(const std::string&)>& key_name);
+                      const std::function<std::string(const std::string&)>& key_name,
+                      const std::function<std::string(const std::string&)>& team_name);
 
 }  // namespace snapllm

@@ -201,6 +201,7 @@ once, because the server stores only a hash of it.
 | `allow_cloud` | `true` lets the key use [cloud providers](#cloud-providers); `false` if left out |
 | `cost_per_month` | Budget for cloud models in US dollars; 0 means no limit |
 | `enabled` | `false` pauses the key (only when changing a key) |
+| `team` | The id of a [team](#teams) whose limits count as well; `null` for none |
 
 `POST /api/v1/keys/{id}` changes only the settings it is given, and
 `DELETE /api/v1/keys/{id}` deletes the key.
@@ -217,9 +218,9 @@ with status 403. When a limit is reached, the answer is 429 with a `Retry-After`
   can leave out its key and has full access. Limits then apply only to programs
   that send their key.
 
-`GET /api/v1/usage` returns requests and tokens per day, key and model. Choose the
+`GET /api/v1/usage` returns requests and tokens per day, key, model and team. Choose the
 period with `days` (default 30, including today) or `from` and `to`
-(`YYYY-MM-DD`), one key with `key_id`, and `format=csv` for a spreadsheet:
+(`YYYY-MM-DD`), one key with `key_id`, one team with `team_id`, and `format=csv` for a spreadsheet:
 
 ```bash
 curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
@@ -234,6 +235,56 @@ next to the server's config file. Usage is saved within about three seconds, for
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
 
+### Teams
+
+API keys and people in a team share limits and a budget, for example a department or a
+project. Create teams on the **Teams** page, or with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/teams \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Support", "tokens_per_month": 1000000, "allow_cloud": true, "cost_per_month": 50}'
+```
+
+The settings are those of a key, without `role` and `team`. Put a key into a team with its
+`team` setting. For people who sign in, choose a team for everybody or for a group on the
+[Single Sign-On](#single-sign-on) page.
+
+```mermaid
+flowchart LR
+    request["Request"] --> key{"Allowed by<br/>the key?"}
+    key -- yes --> team{"Allowed by<br/>its team?"}
+    team -- yes --> model["Model"]
+    key -- no --> refused["403 or 429,<br/>with the reason"]
+    team -- no --> refused
+```
+
+- **Both have to allow a request**, the key and its team: the model, cloud providers, the
+  requests per minute, the tokens, and the budget. A key cannot get more than its team has.
+- `"enabled": false` pauses a team. Its members cannot use models until it continues.
+- Usage stays with the team that spent it. Deleting a key or moving it to another team does
+  not refill the budget.
+- Token limits are checked before a request, and its length is not known then. Requests that
+  run at the same time can therefore end above a token limit. The budget for cloud models
+  covers such chats: the highest expected cost of each is set aside before it starts.
+- Admins have no limits. What they use counts for their team.
+- A list of models does not hold back operators on local models, because they can load a
+  model under any name. In routes, they can only use models that they may use themselves.
+- A changed or paused team counts from the next request, and within a long document from its
+  next part. A chat that is being answered is finished.
+- Members see the limits of their team and what it used in total, but not who used it.
+- A team can only be deleted when no key and no sign-on setting uses it. If the team of a key
+  is missing, for example after editing files by hand, the key cannot use any model.
+- Earlier versions of SnapLLM cannot read `keys.json` and `usage.json` once there are teams,
+  nor `sign_on.json` if it names one, because they would ignore the shared limits.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/teams` | List teams with their use, or create one (admin) |
+| POST | `/api/v1/teams/{id}` | Changes only the settings it is given (admin) |
+| DELETE | `/api/v1/teams/{id}` | Deletes a team without members (admin) |
+
 ### Roles
 
 | Role | May do |
@@ -246,6 +297,7 @@ days. Servers that run at the same time each need their own config folder
 - Only admins can change settings, API keys and connected servers, make or restore
   backups, restart the server, and see contexts.
 - Operators can change what stands behind a route, and that affects everyone who uses it.
+  They can only add models that they may use themselves.
 - A changed role takes effect with the next request. The audit log records it.
 - `GET /api/v1/me` tells a key its own name and role. The web UI uses it to show only the
   pages that a key can use.
@@ -282,6 +334,8 @@ need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
   can be `user`, `viewer` or `operator`.
 - `rules` give a [role](#roles) to a group or an email address, and let these people in as
   well. If several match, the highest role counts. Only here can people become admins.
+- `team` is the [team](#teams) of everybody. A rule can name another `team`; the first rule
+  that fits and has one counts. The team is chosen at each sign-in, like the role.
 - Only email addresses that the provider has confirmed count.
 - The limits for models, requests, tokens, costs and cloud providers apply to each person
   separately. [Usage](#named-api-keys-and-usage) and the [audit log](#audit-log) show their
@@ -326,6 +380,7 @@ and alerts to start from.
 | `snapllm_model_in_progress`, `snapllm_model_loaded` | Current state by `model` |
 | `snapllm_server_up`, `_paused`, `_chats` | Connected servers, by `server` |
 | `snapllm_provider_month_cost_dollars`, `_budget_dollars` | Cloud providers, by `server` |
+| `snapllm_team_month_tokens`, `_token_limit`, `_cost_dollars`, `_budget_dollars` | Use and limits of [teams](#teams) this month, by `team` |
 | `snapllm_build_info`, `snapllm_uptime_seconds` | Version, and time since the start |
 
 Counters start at 0 when the server starts, which Prometheus expects. They contain no
@@ -354,6 +409,8 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
 - Newest first; `limit` is 1 to 1000, by default 100. It needs the role `viewer` or higher.
 - The web UI shows it on the **Audit Log** page.
 - A `status` of 400 or above means that the change was refused.
+- For teams, the limits that were sent are part of `target`. For single sign-on, `target` has
+  the role, team, limits and rules.
 - Behind a proxy, `address` is the address of the proxy.
 - The log is kept in `audit.log` next to the config file, one JSON object per line. At
   5 MB a new file is started, and the four before it are kept. It contains no keys,

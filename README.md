@@ -61,7 +61,7 @@ flowchart LR
     prom["Prometheus"] --> access
 
     subgraph snap["SnapLLM"]
-        access["Access<br/>keys, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
+        access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
         access --> records["Usage, audit log, metrics"]
         routes --> engine["Local engine<br/>text, vision, images"]
         routes --> connect["Connected servers"]
@@ -119,6 +119,7 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
+| **Teams** (new) | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
@@ -166,7 +167,7 @@ sequenceDiagram
     participant B as Local model
 
     App->>Snap: Chat with model "fast"
-    Snap->>Snap: Check key, role and limits
+    Snap->>Snap: Check key, role, and limits of key and team
     Snap->>Snap: Order the models of the route
     Snap->>A: Chat
     A--xSnap: Not reachable
@@ -755,7 +756,9 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 |--------|----------|-------------|
 | GET, POST | `/api/v1/keys` | List or create named API keys |
 | POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
-| GET | `/api/v1/usage` | Requests and tokens per day, key and model (JSON or CSV) |
+| GET, POST | `/api/v1/teams` | List or create [teams](DEVELOPER_GUIDE.md#teams) that share limits |
+| POST, DELETE | `/api/v1/teams/{id}` | Change, pause or delete a team |
+| GET | `/api/v1/usage` | Requests and tokens per day, key, model and team (JSON or CSV) |
 | GET | `/api/v1/me` | Name and role of the key that is used |
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
 | GET | `/api/v1/people` | People who have signed in |
@@ -994,7 +997,7 @@ the server:
 
 ```mermaid
 flowchart TB
-    http["HTTP server<br/>checks address, origin, key, role and limits"]
+    http["HTTP server<br/>checks address, origin, key, role, limits of key and team"]
     http --> admin["Administration<br/>settings, keys, sign-on, routes, servers, backup"]
     http --> choose["Model choice<br/>routes, load, budgets"]
     choose --> remote["Remote servers<br/>health checks, pauses, retries"]
@@ -1046,7 +1049,7 @@ that its role can use.
 | **Overview** | Dashboard |
 | **Use** | Chat, Images, Vision, Contexts, Batch Processing |
 | **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
-| **Access & Usage** (new) | API Keys, Single Sign-On, Usage, Metrics, Audit Log |
+| **Access & Usage** (new) | API Keys, Teams, Single Sign-On, Usage, Metrics, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 

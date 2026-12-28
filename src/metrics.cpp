@@ -18,12 +18,12 @@ constexpr std::string_view kEndpoints[] = {
     "/api/v1/metrics", "/api/v1/models", "/api/v1/models/cache/clear", "/api/v1/models/cache/stats",
     "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
     "/api/v1/openapi.json", "/api/v1/people", "/api/v1/routes", "/api/v1/server/metrics",
-    "/api/v1/server/restart", "/api/v1/servers", "/api/v1/sign-on", "/api/v1/usage", "/api/v1/vision/generate"};
+    "/api/v1/server/restart", "/api/v1/servers", "/api/v1/sign-on", "/api/v1/teams", "/api/v1/usage", "/api/v1/vision/generate"};
 
 /// These are followed by a name.
 constexpr std::string_view kNamed[] = {"/api/v1/collections/", "/api/v1/contexts/", "/api/v1/images/", "/api/v1/keys/", "/api/v1/models/",
                                        "/api/v1/people/",
-                                       "/api/v1/routes/", "/api/v1/servers/", "/api/v1/videos/"};
+                                       "/api/v1/routes/", "/api/v1/servers/", "/api/v1/teams/", "/api/v1/videos/"};
 
 bool starts_with(std::string_view text, std::string_view start) { return text.substr(0, start.size()) == start; }
 

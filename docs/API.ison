@@ -77,6 +77,10 @@ path method description
 /api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin (admin key)"
 /api/v1/keys/{id} POST "Change a named API key (admin key)"
 /api/v1/keys/{id} DELETE "Delete a named API key (admin key)"
+/api/v1/teams GET "Teams, whose keys and people share limits, with their use (admin key)"
+/api/v1/teams POST "Create a team: name and the limits of a key (admin key)"
+/api/v1/teams/{id} POST "Change a team; enabled: false pauses it (admin key)"
+/api/v1/teams/{id} DELETE "Delete a team without members (admin key)"
 /api/v1/auth/methods GET "Whether people can sign in with a company account (no key needed)"
 /api/v1/auth/login GET "Sends the browser to the login provider"
 /api/v1/auth/callback GET "The login provider sends the browser back here"
@@ -87,7 +91,7 @@ path method description
 /api/v1/people/{id} POST "Block or unblock a person: blocked (admin)"
 /api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000 (role viewer)"
 /api/v1/metrics GET "Counters in the text format of Prometheus (role viewer)"
-/api/v1/usage GET "Usage per day, key and model; ?days= or ?from=&to=, ?key_id=, ?format=csv"
+/api/v1/usage GET "Usage per day, key, model and team; ?days= or ?from=&to=, ?key_id=, ?team_id=, ?format=csv"
 
 # ============================================================================
 # OPENAI-COMPATIBLE ENDPOINTS

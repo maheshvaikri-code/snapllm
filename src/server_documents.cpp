@@ -208,15 +208,13 @@ void SnapLLMServer::handle_document_delete(const httplib::Request& req, httplib:
     send_json(res, dump({{"status", "success"}, {"id", document}}));
 }
 
-bool SnapLLMServer::embed_for_collection(const httplib::Request& req, const Caller& caller,
+bool SnapLLMServer::embed_for_collection(const httplib::Request& req, Caller caller,
                                          const DocumentCollection& collection, const ModelChoice& choice,
                                          const std::vector<std::string>& texts, std::vector<float>& vectors,
                                          size_t& dimensions, std::string& model_hash, ChatStats& stats) {
     vectors.clear();
     dimensions = collection.dimensions;
     model_hash = collection.model_hash;
-    ApiKeyLimits token_limits = caller.limits;
-    token_limits.requests_per_minute = 0;  // It is still the same request
     for (size_t begin = 0; begin < texts.size(); begin += kTextsInOneStep) {
         const auto first = texts.begin() + static_cast<std::ptrdiff_t>(begin);
         const std::vector<std::string> step(first, first + static_cast<std::ptrdiff_t>(std::min(kTextsInOneStep, texts.size() - begin)));
@@ -247,11 +245,20 @@ bool SnapLLMServer::embed_for_collection(const httplib::Request& req, const Call
         if (model_hash.empty()) model_hash = hash;
         for (const auto& vector : made) vectors.insert(vectors.end(), vector.begin(), vector.end());
         if (caller.role != Role::Admin && begin + kTextsInOneStep < texts.size()) {
-            if (const auto refusal = usage_->admit(caller.key_id, token_limits)) {
-                stats.error = refusal->message;
-                stats.error_status = 429;
+            // A long document takes a while. What an admin changes meanwhile counts for the rest of it
+            Caller now = identify(req);
+            std::string problem = now.team_problem();
+            if (problem.empty() && (now.key_id != caller.key_id || !role_allows(now.role, req.method, req.path) ||
+                    resolve_model(collection.model, text_models(), now).problem == ModelChoice::Problem::NotAllowed)) {
+                problem = "This account may not add documents here any more";
+            }
+            const auto refusal = problem.empty() ? usage_->admit(now, false) : std::nullopt;
+            if (!problem.empty() || refusal) {
+                stats.error = refusal ? refusal->message : problem;
+                stats.error_status = refusal ? 429 : 403;
                 return false;
             }
+            caller = std::move(now);
         }
     }
     return true;

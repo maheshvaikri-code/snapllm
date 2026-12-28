@@ -6,16 +6,16 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { clsx } from 'clsx';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
-  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, updateApiKey,
-  type ApiKeySettings, type NamedApiKey, type Role,
+  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listTeams, updateApiKey,
+  type ApiKeySettings, type NamedApiKey, type Role, type Team,
 } from '../lib/api';
 import { ROLES, roleTitle } from '../lib/roles';
 import { NO_LIMITS, draftOf, isValid, limitsOf } from '../lib/limits';
-import { compactNumber, dollars } from '../lib/usage';
 import LimitFields from '../components/LimitFields';
+import Meter from '../components/Meter';
+import TeamSelect from '../components/TeamSelect';
 import {
   Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
 } from '../components/ui';
@@ -31,7 +31,11 @@ export default function ApiKeys() {
     queryFn: listApiKeys,
     refetchInterval: 10000,
   });
-  const reload = () => queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
+  const { data: teams } = useQuery({ queryKey: ['teams'], queryFn: listTeams, refetchInterval: 10000 });
+  const reload = () => {
+    void queryClient.invalidateQueries({ queryKey: ['teams'] });
+    return queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
+  };
 
   const toggle = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => updateApiKey(id, { enabled }),
@@ -87,14 +91,19 @@ export default function ApiKeys() {
         </Card>
       )}
 
-      {keys.map((key) => (
-        <Card key={key.id} className="p-5" data-testid={`key-${key.name}`}>
+      {keys.map((key) => {
+        const team = teams?.find(({ id }) => id === key.team);
+        return <Card key={key.id} className="p-5" data-testid={`key-${key.name}`}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="font-semibold text-surface-900 dark:text-white truncate">{key.name}</h2>
                 {key.role !== 'user' && <Badge variant={key.role === 'admin' ? 'warning' : 'info'}>{roleTitle(key.role)}</Badge>}
                 {!key.enabled && <Badge variant="warning">Off</Badge>}
+                {team && <Badge>{team.name}</Badge>}
+                {team && !team.enabled && key.role !== 'admin' && <Badge variant="warning">Team paused</Badge>}
+                {team?.enabled && key.role !== 'admin' && tokensUsedUp(team) && <Badge variant="error">Team limit reached</Badge>}
+                {key.team && teams && !team && <Badge variant="error">Team is missing</Badge>}
               </div>
               <p className="text-sm text-surface-500">
                 <span className="font-mono">snapllm_…{key.hint}</span>
@@ -104,9 +113,11 @@ export default function ApiKeys() {
                   : 'not used yet'}
               </p>
               {usesModels(key.role) && <p className="text-sm text-surface-500 mt-1 break-words">
-                {key.allowed_models.length ? `Models: ${key.allowed_models.join(', ')}` : 'All models'}
+                {key.allowed_models.length ? `Models: ${key.allowed_models.join(', ')}`
+                  : team?.allowed_models.length ? `Models of the team: ${team.allowed_models.join(', ')}` : 'All models'}
                 {key.requests_per_minute > 0 && ` · ${key.requests_per_minute.toLocaleString()} requests per minute`}
-                {key.allow_cloud && ' · may use cloud providers'}
+                {key.allow_cloud && (team && !team.allow_cloud
+                  ? ' · the team may not use cloud providers' : ' · may use cloud providers')}
               </p>}
             </div>
             <div className="flex items-center gap-2">
@@ -133,8 +144,8 @@ export default function ApiKeys() {
               <Meter label="Cloud cost this month" used={key.this_month.cost} limit={key.cost_per_month} money />
             )}
           </div>}
-        </Card>
-      ))}
+        </Card>;
+      })}
 
       {editing && (
         <KeyForm
@@ -176,41 +187,12 @@ export default function ApiKeys() {
   );
 }
 
+const tokensUsedUp = (team: Team): boolean =>
+  (team.tokens_per_day > 0 && team.today.total_tokens >= team.tokens_per_day) ||
+  (team.tokens_per_month > 0 && team.this_month.total_tokens >= team.tokens_per_month);
+
 /** Whether the models, limits and cloud permission of a key mean anything */
 const usesModels = (role: Role) => role === 'user' || role === 'operator';
-
-function Meter({ label, used, limit, money }: { label: string; used: number; limit: number; money?: boolean }) {
-  const show = money ? dollars : compactNumber;
-  const share = limit > 0 ? Math.min(used / limit, 1) : 0;
-  const full = limit > 0 && used >= limit;
-  return (
-    <div>
-      <div className="flex justify-between text-sm">
-        <span className="text-surface-500">{label}</span>
-        <span className="text-surface-900 dark:text-surface-100" title={money ? undefined : `${used.toLocaleString()} tokens`}>
-          {show(used)}
-          {limit > 0 ? ` of ${show(limit)}` : ''}
-          {full && <strong className="font-medium"> · limit reached</strong>}
-        </span>
-      </div>
-      {limit > 0 && (
-        <div className={clsx(
-          'h-2 mt-1.5 rounded-full overflow-hidden',
-          full ? 'bg-error-100 dark:bg-error-900/40'
-            : share >= 0.8 ? 'bg-warning-100 dark:bg-warning-900/40' : 'bg-brand-100 dark:bg-brand-900/40',
-        )}>
-          <div
-            className={clsx(
-              'h-full rounded-full',
-              full ? 'bg-error-500' : share >= 0.8 ? 'bg-warning-500' : 'bg-brand-500',
-            )}
-            style={{ width: `${share * 100}%` }}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
 
 // ----------------------------------------------------------------------------
 // Create and edit
@@ -225,12 +207,14 @@ function KeyForm({ apiKey, onClose, onSaved }: {
   const [role, setRole] = useState<Role>(apiKey?.role ?? 'user');
   const limited = usesModels(role);
   const [draft, setDraft] = useState(() => draftOf(apiKey));
+  const [team, setTeam] = useState(apiKey?.team ?? null);
 
   const save = useMutation({
     mutationFn: async () => {
       const settings: ApiKeySettings = {
         name: name.trim(),
         role,
+        team,
         ...(limited ? limitsOf(draft) : NO_LIMITS),
       };
       if (!apiKey) return (await createApiKey(settings)).api_key;
@@ -282,6 +266,13 @@ function KeyForm({ apiKey, onClose, onSaved }: {
             </label>
           ))}
         </fieldset>
+
+        <TeamSelect
+          label="Team"
+          value={team}
+          onChange={setTeam}
+          hint={role === 'admin' ? 'Usage counts for the team, but admins have no limits.' : 'The key shares the limits and budget of its team.'}
+        />
 
         {limited && <LimitFields draft={draft} onChange={setDraft} subject="chats with this key" />}
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
