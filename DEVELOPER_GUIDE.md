@@ -78,6 +78,7 @@ http://localhost:6930
 | Format | Endpoint | SDK Support |
 |--------|----------|-------------|
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
+| OpenAI | `/v1/responses` | openai-python, openai-node |
 | OpenAI | `/v1/embeddings` | openai-python, openai-node |
 | Cohere, Jina | `/v1/rerank`, `/v2/rerank` | cohere-python, LiteLLM |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
@@ -783,6 +784,57 @@ if message.tool_calls:                      # finish_reason is "tool_calls"
 - With `tools`, reasoning is returned as `reasoning_content`, apart from `content`. To
   turn it off, send `"chat_template_kwargs": {"enable_thinking": false}`.
 - The old `functions` and `function_call` fields are not supported.
+
+### Responses API
+
+`/v1/responses` is the newer chat format of OpenAI, which its SDKs and some apps prefer. It works
+with the same models, routes, keys, limits and budgets as `/v1/chat/completions`.
+
+```python
+response = client.responses.create(
+    model="your-model-name",
+    instructions="Answer in one sentence.",
+    input="What is the capital of Austria?",
+)
+print(response.output_text)
+```
+
+Streaming, function tools, `text.format` with a JSON schema, and the helpers `responses.stream()` and
+`responses.parse()` of the Python SDK work. The reasoning of a model is an item of its own, before
+the answer. `"reasoning": {"effort": "none"}` or `"minimal"` switches it off; other values make no
+difference to local models.
+
+**What is different from OpenAI**
+
+- **Chats are not stored.** Send the whole conversation in `input` with each request, as in the
+  example below. `previous_response_id`, `conversation` and `background` are refused instead of
+  being answered without the earlier messages. The reply always has `"store": false`.
+- Tools that only OpenAI can run, such as `web_search` or `file_search`, are left out, so the model
+  does not know about them. The `tools` of the reply shows which ones it got. For your own
+  documents, use [`collection`](#document-search).
+- Only text. Images go to the [Vision API](#vision-api-multimodal).
+- Without `max_output_tokens`, an answer ends after 4,096 tokens. The `status` is `incomplete` if an
+  answer was cut off.
+- If a streamed answer fails, the last event is `response.failed` with the reason.
+
+A conversation with a tool:
+
+```python
+conversation = [{"role": "user", "content": "What is the weather in Vienna?"}]
+tools = [{"type": "function", "name": "get_weather", "description": "Weather of a city",
+          "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                         "required": ["city"]}}]
+
+response = client.responses.create(model="your-model-name", input=conversation, tools=tools)
+conversation += response.output
+for item in response.output:
+    if item.type == "function_call":
+        conversation.append({"type": "function_call_output", "call_id": item.call_id,
+                             "output": "Sunny, 24 degrees"})
+response = client.responses.create(model="your-model-name", input=conversation, tools=tools)
+```
+
+This was tested with openai-python 2.48 and Qwen3 0.6B, and not yet with apps such as Codex.
 
 ### List Models
 
@@ -1956,6 +2008,7 @@ demote_context(context_id, "cold")
 | `/health` | GET | Health check |
 | `/v1/models` | GET | List models (OpenAI format) |
 | `/v1/chat/completions` | POST | Chat completion (OpenAI) |
+| `/v1/responses` | POST | Chat in the newer format of OpenAI |
 | `/v1/embeddings` | POST | Texts as vectors (OpenAI) |
 | `/v1/rerank`, `/v2/rerank` | POST | Texts sorted by how well they answer a question (Cohere, Jina) |
 | `/v1/messages` | POST | Messages API (Anthropic) |

@@ -28,6 +28,7 @@
 #include "snapllm/answer_format.h"
 #include "snapllm/embedding_request.h"
 #include "snapllm/ranking_request.h"
+#include "snapllm/responses_api.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
@@ -1052,7 +1053,7 @@ ModelChoice SnapLLMServer::pick_text_models(
         if (local_only && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
             send_error(res, "Models on other servers can only be used with /v1/chat/completions, "
-                            "/v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
+                            "/v1/responses, /v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
             return {};
         }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
@@ -1229,6 +1230,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /health                      - Health check\n";
     std::cout << "    GET  /v1/models                   - List models (OpenAI)\n";
     std::cout << "    POST /v1/chat/completions         - Chat completion (OpenAI)\n";
+    std::cout << "    POST /v1/responses                - Responses API (OpenAI)\n";
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
     std::cout << "    POST /v1/rerank                   - Sort texts by how well they answer (Cohere, Jina)\n";
     std::cout << "    GET/POST /api/v1/collections      - Documents that can be searched\n";
@@ -1577,6 +1579,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     // Chat and messages POST routes
     if (path == "/v1/chat/completions") {
         handle_chat_completions(req, res);
+        return true;
+    }
+    if (path == "/v1/responses") {
+        handle_responses(req, res);
         return true;
     }
     if (path == "/v1/embeddings") {
@@ -2452,174 +2458,198 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
 // With MCB (Model Context Bucket) integration for automatic L2 Context caching
 // ============================================================================
 
+std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
+    const std::string& text, const httplib::Request& req, const Caller& caller, httplib::Response& res) {
+    const std::string via = req.get_header_value(RemoteServers::kViaHeader);
+    if (is_circle(via, instance_id_)) {
+        send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
+        return std::nullopt;
+    }
+    json body = json::parse(text);
+    if (!body.is_object()) {
+        send_error(res, "Request body must be a JSON object");
+        return std::nullopt;
+    }
+
+    // Extract parameters
+    std::string validation_error;
+    std::string model;
+    if (!read_bounded_string(
+            body, "model", "",
+            limits::kMaximumStringBytes, true, model, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+    RouteRequest route_request;
+    route_request.requested_model = model;
+    if (body.contains("routing") && body["routing"].is_object()) {
+        if (!read_bounded_string(body["routing"], "task", "", limits::kMaximumStringBytes,
+                                 true, route_request.task, validation_error) ||
+            !read_bounded_string(body["routing"], "modality", "text", limits::kMaximumStringBytes,
+                                 true, route_request.modality, validation_error)) {
+            send_error(res, validation_error);
+            return std::nullopt;
+        }
+    }
+    const ModelChoice usable_models = pick_text_models(
+        route_request, caller, res, false, may_use_cloud(caller, req));
+    if (usable_models.models.empty()) return std::nullopt;
+    ToolRequest tool_request;
+    if (!read_openai_tools(body, tool_request, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+    const bool has_tools = !tool_request.tools.empty();
+    AnswerFormat format;
+    if (body.contains("response_format") || tool_request.required) {
+        // Again, because `body` does not keep the order of the properties
+        if (!read_openai_format(nlohmann::ordered_json::parse(text), tool_request, format, validation_error)) {
+            send_error(res, validation_error);
+            return std::nullopt;
+        }
+    }
+    std::vector<std::string> stops;
+    if (!read_stop_sequences(body, stops, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+    // Clients may send null for a setting they leave out
+    for (const char* field : {"stream", "max_tokens", "max_completion_tokens"}) {
+        if (body.contains(field) && body[field].is_null()) body.erase(field);
+    }
+    // As in the OpenAI API; its SDKs leave `stream` out to get one JSON reply
+    if (body.contains("stream") && !body["stream"].is_boolean()) {
+        send_error(res, "'stream' must be a boolean");
+        return std::nullopt;
+    }
+    const bool stream = body.value("stream", false);
+    // `max_completion_tokens` is OpenAI's newer name for `max_tokens`
+    int max_tokens = 0;
+    if (!read_bounded_integer(
+            body, body.contains("max_completion_tokens") ? "max_completion_tokens" : "max_tokens", 2000,
+            limits::kMinimumMaxTokens, limits::kMaximumMaxTokens,
+            max_tokens, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+    float temperature = 0.0f;
+    float top_p = 0.0f;
+    float repeat_penalty = 0.0f;
+    int top_k = 0;
+    if (!read_bounded_float(body, "temperature", 0.8, 0.0, 2.0, temperature, validation_error) ||
+        !read_bounded_float(body, "top_p", 0.95, 0.0, 1.0, top_p, validation_error) ||
+        !read_bounded_integer(body, "top_k", 40, 0, 1000, top_k, validation_error) ||
+        !read_bounded_float(body, "repeat_penalty", 1.1, 0.0, 10.0, repeat_penalty, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+
+    // MCB: Option to enable L2 Context caching
+    bool use_context_cache = body.value("use_context_cache", true);
+
+    // Qwen3 and other reasoning models honor this flag through their chat
+    // template. SnapLLM currently builds a portable prompt directly, so
+    // also add the model-recognized /no_think directive as a compatibility
+    // shim and strip any block that is nevertheless returned.
+    bool enable_thinking = true;
+    if (body.contains("chat_template_kwargs")) {
+        const auto& kwargs = body["chat_template_kwargs"];
+        if (!kwargs.is_object()) {
+            send_error(res, "'chat_template_kwargs' must be an object");
+            return std::nullopt;
+        }
+        if (kwargs.contains("enable_thinking")) {
+            if (!kwargs["enable_thinking"].is_boolean()) {
+                send_error(res, "'chat_template_kwargs.enable_thinking' must be a boolean");
+                return std::nullopt;
+            }
+            enable_thinking = kwargs["enable_thinking"].get<bool>();
+        }
+    }
+
+    if (!format.grammar.empty()) {
+        enable_thinking = false;  // The reasoning would not fit the format
+        // It is meant for text; JSON has to repeat its signs and names
+        if (!body.contains("repeat_penalty")) repeat_penalty = 1.0f;
+    }
+
+    if (!body.contains("messages")) {
+        send_error(res, "Missing 'messages' array in request body");
+        return std::nullopt;
+    }
+    std::vector<ChatMessageData> chat_messages;
+    if (!read_openai_messages(body["messages"],
+                              tool_instructions(tool_request.tools, tool_request.required) + format.instructions,
+                              chat_messages, validation_error)) {
+        send_error(res, validation_error);
+        return std::nullopt;
+    }
+
+    json sources;                    // Passages of documents that the model gets
+    if (body.contains("collection") && !body["collection"].is_null()) {
+        if (!body["collection"].is_string()) {
+            send_error(res, "'collection' must be the id of a collection");
+            return std::nullopt;
+        }
+        const auto found = add_passages_to_chat(req, caller, body["collection"].get<std::string>(), text,
+                                                chat_messages, res);
+        if (!found) return std::nullopt;
+        sources = found_passages_json(*found);
+    }
+
+    ChatOptions options = default_chat_options();
+    options.max_tokens = max_tokens;
+    options.temperature = temperature;
+    options.top_p = top_p;
+    options.top_k = top_k;
+    options.repeat_penalty = repeat_penalty;
+    options.reuse_session = use_context_cache;
+    options.no_think = !enable_thinking;
+    options.grammar = format.grammar;
+    options.response_format = format.forwarded;
+    options.owner = caller.key_id;
+    options.allow_cloud = may_use_cloud(caller, req);
+    options.cost_per_month = caller.limits.cost_per_month;
+    options.sampling = sent_sampling(body);
+    options.via = via;
+    if (body.contains("context_compaction")) {
+        if (!body["context_compaction"].is_boolean()) {
+            send_error(res, "'context_compaction' must be a boolean");
+            return std::nullopt;
+        }
+        options.compaction = body["context_compaction"].get<bool>();
+    }
+
+    ChatRequest request;
+    request.models = usable_models;
+    request.messages = std::move(chat_messages);
+    request.options = std::move(options);
+    request.stops = std::move(stops);
+    request.sources = std::move(sources);
+    request.stream = stream;
+    request.has_tools = has_tools;
+    request.one_call = !tool_request.parallel;
+    return request;
+}
+
 void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     total_requests_++;
 
-    const std::string via = req.get_header_value(RemoteServers::kViaHeader);
-    if (is_circle(via, instance_id_)) {
-        send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
-        return;
-    }
-
     try {
-        json body = json::parse(req.body);
-        if (!body.is_object()) {
-            send_error(res, "Request body must be a JSON object");
-            return;
-        }
-
-        // Extract parameters
-        std::string validation_error;
-        std::string model;
-        if (!read_bounded_string(
-                body, "model", "",
-                limits::kMaximumStringBytes, true, model, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-        RouteRequest route_request;
-        route_request.requested_model = model;
-        if (body.contains("routing") && body["routing"].is_object()) {
-            if (!read_bounded_string(body["routing"], "task", "", limits::kMaximumStringBytes,
-                                     true, route_request.task, validation_error) ||
-                !read_bounded_string(body["routing"], "modality", "text", limits::kMaximumStringBytes,
-                                     true, route_request.modality, validation_error)) {
-                send_error(res, validation_error);
-                return;
-            }
-        }
-        const ModelChoice usable_models = pick_text_models(
-            route_request, caller, res, false, may_use_cloud(caller, req));
-        if (usable_models.models.empty()) return;
-        ToolRequest tool_request;
-        if (!read_openai_tools(body, tool_request, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-        const bool has_tools = !tool_request.tools.empty();
-        AnswerFormat format;
-        if (body.contains("response_format") || tool_request.required) {
-            // Again, because `body` does not keep the order of the properties
-            if (!read_openai_format(nlohmann::ordered_json::parse(req.body), tool_request, format, validation_error)) {
-                send_error(res, validation_error);
-                return;
-            }
-        }
-        std::vector<std::string> stops;
-        if (!read_stop_sequences(body, stops, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-        // Clients may send null for a setting they leave out
-        for (const char* field : {"stream", "max_tokens", "max_completion_tokens"}) {
-            if (body.contains(field) && body[field].is_null()) body.erase(field);
-        }
-        // As in the OpenAI API; its SDKs leave `stream` out to get one JSON reply
-        if (body.contains("stream") && !body["stream"].is_boolean()) {
-            send_error(res, "'stream' must be a boolean");
-            return;
-        }
-        const bool stream = body.value("stream", false);
-        // `max_completion_tokens` is OpenAI's newer name for `max_tokens`
-        int max_tokens = 0;
-        if (!read_bounded_integer(
-                body, body.contains("max_completion_tokens") ? "max_completion_tokens" : "max_tokens", 2000,
-                limits::kMinimumMaxTokens, limits::kMaximumMaxTokens,
-                max_tokens, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-        float temperature = 0.0f;
-        float top_p = 0.0f;
-        float repeat_penalty = 0.0f;
-        int top_k = 0;
-        if (!read_bounded_float(body, "temperature", 0.8, 0.0, 2.0, temperature, validation_error) ||
-            !read_bounded_float(body, "top_p", 0.95, 0.0, 1.0, top_p, validation_error) ||
-            !read_bounded_integer(body, "top_k", 40, 0, 1000, top_k, validation_error) ||
-            !read_bounded_float(body, "repeat_penalty", 1.1, 0.0, 10.0, repeat_penalty, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-
-        // MCB: Option to enable L2 Context caching
-        bool use_context_cache = body.value("use_context_cache", true);
-
-        // Qwen3 and other reasoning models honor this flag through their chat
-        // template. SnapLLM currently builds a portable prompt directly, so
-        // also add the model-recognized /no_think directive as a compatibility
-        // shim and strip any block that is nevertheless returned.
-        bool enable_thinking = true;
-        if (body.contains("chat_template_kwargs")) {
-            const auto& kwargs = body["chat_template_kwargs"];
-            if (!kwargs.is_object()) {
-                send_error(res, "'chat_template_kwargs' must be an object");
-                return;
-            }
-            if (kwargs.contains("enable_thinking")) {
-                if (!kwargs["enable_thinking"].is_boolean()) {
-                    send_error(res, "'chat_template_kwargs.enable_thinking' must be a boolean");
-                    return;
-                }
-                enable_thinking = kwargs["enable_thinking"].get<bool>();
-            }
-        }
-
-        if (!format.grammar.empty()) {
-            enable_thinking = false;  // The reasoning would not fit the format
-            // It is meant for text; JSON has to repeat its signs and names
-            if (!body.contains("repeat_penalty")) repeat_penalty = 1.0f;
-        }
-
-        if (!body.contains("messages")) {
-            send_error(res, "Missing 'messages' array in request body");
-            return;
-        }
-        std::vector<ChatMessageData> chat_messages;
-        if (!read_openai_messages(body["messages"],
-                                  tool_instructions(tool_request.tools, tool_request.required) + format.instructions,
-                                  chat_messages, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-
-        json sources;                    // Passages of documents that the model gets
-        if (body.contains("collection") && !body["collection"].is_null()) {
-            if (!body["collection"].is_string()) {
-                send_error(res, "'collection' must be the id of a collection");
-                return;
-            }
-            const auto found = add_passages_to_chat(req, caller, body["collection"].get<std::string>(), req.body,
-                                                    chat_messages, res);
-            if (!found) return;
-            sources = found_passages_json(*found);
-        }
-
-        std::string completion_id = generate_completion_id();
-        int64_t created = get_timestamp();
-
-        ChatOptions options = default_chat_options();
-        options.max_tokens = max_tokens;
-        options.temperature = temperature;
-        options.top_p = top_p;
-        options.top_k = top_k;
-        options.repeat_penalty = repeat_penalty;
-        options.reuse_session = use_context_cache;
-        options.no_think = !enable_thinking;
-        options.grammar = format.grammar;
-        options.response_format = format.forwarded;
-        options.owner = caller.key_id;
-        options.allow_cloud = may_use_cloud(caller, req);
-        options.cost_per_month = caller.limits.cost_per_month;
-        options.sampling = sent_sampling(body);
-        options.via = via;
-        if (body.contains("context_compaction")) {
-            if (!body["context_compaction"].is_boolean()) {
-                send_error(res, "'context_compaction' must be a boolean");
-                return;
-            }
-            options.compaction = body["context_compaction"].get<bool>();
-        }
+        auto request = read_chat_request(req.body, req, caller, res);
+        if (!request) return;
+        const ModelChoice& usable_models = request->models;
+        const std::vector<ChatMessageData>& chat_messages = request->messages;
+        const ChatOptions& options = request->options;
+        const std::vector<std::string>& stops = request->stops;
+        json& sources = request->sources;
+        const bool stream = request->stream;
+        const bool has_tools = request->has_tools;
+        const bool one_call = request->one_call;
+        const bool enable_thinking = !options.no_think;
+        const std::string completion_id = generate_completion_id();
+        const int64_t created = get_timestamp();
 
         const auto usage_json = [](const ChatStats& stats) {
             return json{
@@ -2639,8 +2669,6 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         {"type", "function"},
                         {"function", {{"name", part.tool_name}, {"arguments", part.tool_input}}}};
         };
-        const bool one_call = !tool_request.parallel;
-
         if (stream) {
             res.set_header("Cache-Control", "no-cache");
             res.set_header("Connection", "keep-alive");
@@ -2828,6 +2856,121 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             send_json(res, dump_response(response));
         }
 
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body");
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+}
+
+// ============================================================================
+// Responses Endpoint (OpenAI-compatible)
+// ============================================================================
+
+void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    total_requests_++;
+
+    try {
+        std::string problem;
+        const auto asked = read_responses_request(nlohmann::ordered_json::parse(req.body), problem);
+        if (!asked) {
+            send_error(res, problem);
+            return;
+        }
+        const auto request = read_chat_request(asked->chat.dump(), req, caller, res);
+        if (!request) return;
+        if (!asked->left_out.empty()) {
+            LogLine() << "[Server] Left out " << asked->left_out.size()
+                      << " tools that only OpenAI can run" << std::endl;
+        }
+        const std::string name = asked->chat.value("model", std::string());
+
+        // Answers the request with this writer. Returns how it went.
+        const auto run = [this, caller, request = *request, name](
+            ResponsesWriter& writer, const std::function<bool()>& wanted, ChatStats& stats, std::string& model) {
+            const ChatOptions& options = request.options;
+            model = request.models.models.front();
+            writer.start(name.empty() ? model : name);
+            Utf8StreamBuffer utf8;
+            chat::EmptyThinkFilter think_filter;
+            ReplyParser parser(!options.no_think, request.has_tools);
+            StopFilter stop_filter(request.stops);
+            chat_with_fallback(
+                request.models, request.messages,
+                [&](const std::string& token, int /*token_id*/, bool is_done) {
+                    if (!wanted()) return false;
+                    std::string text = utf8.push(token);
+                    if (is_done) text += utf8.finish();
+                    if (options.no_think) {
+                        text = think_filter.push(text);
+                        if (is_done) text += think_filter.finish();
+                    }
+                    if (is_done && !stats.error.empty()) return true;  // Reported below
+                    writer.add(stop_filter.push(parser.push(text)), stats.generated_tokens, request.one_call);
+                    if (is_done) {
+                        writer.add(stop_filter.push(parser.finish(), true), stats.generated_tokens, request.one_call);
+                    }
+                    return wanted() && !parser.complete() && !stop_filter.complete() &&
+                           !(request.one_call && writer.calls() > 0);
+                },
+                options, stats, model);
+            if (!stats.error.empty()) total_errors_++;
+            total_tokens_ += stats.generated_tokens;
+            if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, model, stats);
+
+            ResponsesResult result;
+            result.model = model;
+            result.input_tokens = stats.prompt_tokens;
+            result.cached_tokens = stats.reused_tokens;
+            result.output_tokens = stats.generated_tokens;
+            result.cut_off = stats.hit_length_limit && !stop_filter.complete();
+            result.error = stats.error;
+            result.busy = stats.error_status == 503;
+            result.completed_at = get_timestamp();
+            json reply = writer.finish(result);
+            if (!request.sources.is_null()) reply["sources"] = request.sources;
+            return reply;
+        };
+        const auto new_id = [this](const char* prefix) { return prefix + generate_completion_id().substr(9); };
+
+        if (!request->stream) {
+            ResponsesWriter writer(*asked, get_timestamp(), new_id, {});
+            ChatStats stats;
+            std::string model;
+            const json reply = run(writer, [] { return true; }, stats, model);
+            if (!stats.error.empty()) {
+                send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
+                           stats.error_status);
+                return;
+            }
+            send_json(res, dump_response(reply));
+            return;
+        }
+
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("Connection", "keep-alive");
+        res.set_chunked_content_provider(
+            MIMETYPE_SSE,
+            [this, asked = *asked, run, new_id, messages = request->messages, options = request->options,
+             sources = request->sources](size_t /*offset*/, httplib::DataSink& sink) {
+                ResponsesWriter writer(asked, get_timestamp(), new_id,
+                                       [&](const std::string& event, const nlohmann::ordered_json& data) {
+                    json sent = data;
+                    if (!sources.is_null() && sent.contains("response")) sent["response"]["sources"] = sources;
+                    const std::string text = "event: " + event + "\ndata: " + dump_response(sent) + "\n\n";
+                    sink.write(text.data(), text.size());
+                });
+                ChatStats stats;
+                std::string model;
+                run(writer, [&] { return sink.is_writable(); }, stats, model);
+                sink.done();
+                // The client has the full reply, so this does not delay it
+                if (stats.error.empty() && !stats.raw_reply.empty()) {
+                    manager_->get_bridge()->compact_chat(model, messages, stats.raw_reply, options);
+                }
+                return false;
+            });
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
     } catch (const std::exception& e) {

@@ -180,6 +180,50 @@
         }
       }
     },
+    "/v1/responses": {
+      "post": {
+        "tags": ["Chat"],
+        "operationId": "createResponse",
+        "summary": "Chat, in the newer format of OpenAI",
+        "description": "Chats are not stored, so `previous_response_id`, `conversation` and `background` are refused. Send the whole conversation with each request.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ResponsesRequest"},
+              "example": {"model": "my-model", "input": "What is the capital of Austria?"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Response"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/ResponsesEvent"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/v1/embeddings": {
       "post": {
         "tags": ["Chat"],
@@ -2864,6 +2908,471 @@
           }
         ],
         "description": "One event of a streamed answer. The last chunk has `usage`; after it, `data: [DONE]` follows. An error that happens after the start is sent as an event."
+      },
+      "ResponsesRequest": {
+        "type": "object",
+        "required": ["input"],
+        "properties": {
+          "input": {
+            "oneOf": [
+              {"type": "string"},
+              {"type": "array", "minItems": 1, "items": {"$ref": "#/components/schemas/ResponseInputItem"}}
+            ],
+            "description": "The whole conversation, because SnapLLM does not store chats"
+          },
+          "model": {"type": "string", "description": "Name of a model or route. Without it, the active model answers."},
+          "instructions": {"type": ["string", "null"], "description": "Comes before the conversation"},
+          "stream": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "Send the answer piece by piece as server-sent events"
+          },
+          "max_output_tokens": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 32768,
+            "default": 4096,
+            "description": "The answer ends after this many tokens, including reasoning"
+          },
+          "temperature": {
+            "type": ["number", "null"],
+            "description": "How freely the model chooses words",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0.8
+          },
+          "top_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": 0.95},
+          "reasoning": {
+            "type": ["object", "null"],
+            "properties": {
+              "effort": {
+                "type": ["string", "null"],
+                "description": "`none` and `minimal` switch reasoning off. Other values make no difference"
+              }
+            }
+          },
+          "text": {
+            "type": ["object", "null"],
+            "properties": {
+              "format": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["type"],
+                    "properties": {"type": {"enum": ["text", "json_object"]}}
+                  },
+                  {
+                    "type": "object",
+                    "required": ["type", "schema"],
+                    "properties": {
+                      "type": {"const": "json_schema"},
+                      "name": {"type": "string"},
+                      "description": {"type": "string"},
+                      "strict": {"type": ["boolean", "null"], "default": false},
+                      "schema": {"type": "object", "description": "JSON schema of the answer"}
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "tools": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["type"],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "description": "`function`. Tools that only OpenAI can run, such as `web_search`, are left out"
+                },
+                "name": {"type": "string"},
+                "description": {"type": ["string", "null"]},
+                "parameters": {"type": ["object", "null"], "description": "JSON schema of the arguments"},
+                "strict": {"type": ["boolean", "null"]}
+              }
+            }
+          },
+          "tool_choice": {
+            "oneOf": [
+              {"enum": ["auto", "none", "required", null]},
+              {
+                "type": "object",
+                "required": ["type", "name"],
+                "properties": {"type": {"const": "function"}, "name": {"type": "string"}}
+              }
+            ],
+            "default": "auto"
+          },
+          "parallel_tool_calls": {"type": ["boolean", "null"], "default": true},
+          "metadata": {"type": ["object", "null"], "description": "Returned with the answer, and not stored"},
+          "store": {"type": ["boolean", "null"], "description": "Has no effect: answers are never stored"},
+          "stop": {
+            "type": ["string", "array", "null"],
+            "items": {"type": "string"},
+            "maxItems": 64,
+            "description": "The answer ends before the first of these texts"
+          },
+          "collection": {
+            "type": ["string", "null"],
+            "description": "Id of a collection. The model gets its passages that fit the last question; the reply has them as `sources`"
+          },
+          "routing": {
+            "type": "object",
+            "description": "Choose a model by task",
+            "properties": {
+              "task": {"type": "string", "description": "Prefer a loaded model whose name matches"},
+              "modality": {"type": "string", "default": "text"}
+            }
+          },
+          "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 40},
+          "repeat_penalty": {"type": "number", "minimum": 0, "maximum": 10, "default": 1.1},
+          "use_context_cache": {
+            "type": "boolean",
+            "description": "Continue from the conversation that is still in memory",
+            "default": true
+          },
+          "context_compaction": {
+            "type": "boolean",
+            "description": "Shorten a conversation that gets too long; the setting of the server counts if left out"
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Settings for the chat template of the model",
+            "properties": {
+              "enable_thinking": {
+                "type": "boolean",
+                "description": "Set to false so that reasoning models answer directly",
+                "default": true
+              }
+            }
+          }
+        }
+      },
+      "ResponseInputItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["role", "content"],
+            "properties": {
+              "type": {"const": "message"},
+              "role": {"enum": ["user", "assistant", "system", "developer"]},
+              "content": {
+                "oneOf": [
+                  {"type": "string"},
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["type", "text"],
+                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "call_id", "name", "arguments"],
+            "properties": {
+              "type": {"const": "function_call"},
+              "call_id": {"type": "string"},
+              "name": {"type": "string"},
+              "arguments": {"type": "string", "description": "JSON object"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "call_id", "output"],
+            "properties": {
+              "type": {"const": "function_call_output"},
+              "call_id": {"type": "string"},
+              "output": {
+                "oneOf": [
+                  {"type": "string"},
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["type", "text"],
+                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type"],
+            "properties": {"type": {"const": "reasoning"}},
+            "description": "Is left out"
+          }
+        ]
+      },
+      "ResponseOutputItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id", "type", "role", "content", "status"],
+            "properties": {
+              "id": {"type": "string"},
+              "type": {"const": "message"},
+              "role": {"const": "assistant"},
+              "content": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "text", "annotations", "logprobs"],
+                  "properties": {
+                    "type": {"const": "output_text"},
+                    "text": {"type": "string"},
+                    "annotations": {"type": "array", "maxItems": 0},
+                    "logprobs": {"type": "array", "maxItems": 0}
+                  }
+                }
+              },
+              "status": {"enum": ["in_progress", "completed", "incomplete"]}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["id", "type", "summary", "content", "status"],
+            "properties": {
+              "id": {"type": "string"},
+              "type": {"const": "reasoning"},
+              "summary": {"type": "array", "maxItems": 0},
+              "content": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "text"],
+                  "properties": {"type": {"const": "reasoning_text"}, "text": {"type": "string"}}
+                }
+              },
+              "status": {"enum": ["in_progress", "completed", "incomplete"]}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["id", "type", "call_id", "name", "arguments", "status"],
+            "properties": {
+              "id": {"type": "string"},
+              "type": {"const": "function_call"},
+              "call_id": {"type": "string"},
+              "name": {"type": "string"},
+              "arguments": {"type": "string", "description": "JSON object"},
+              "status": {"enum": ["in_progress", "completed", "incomplete"]}
+            }
+          }
+        ]
+      },
+      "Response": {
+        "type": "object",
+        "required": ["id", "object", "created_at", "status", "model", "output", "usage", "error", "incomplete_details"],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "response"},
+          "created_at": {"type": "integer"},
+          "status": {"enum": ["in_progress", "completed", "incomplete", "failed"]},
+          "background": {"const": false},
+          "completed_at": {"type": ["integer", "null"]},
+          "error": {
+            "type": ["object", "null"],
+            "required": ["code", "message"],
+            "properties": {"code": {"enum": ["server_error", "rate_limit_exceeded"]}, "message": {"type": "string"}}
+          },
+          "incomplete_details": {
+            "type": ["object", "null"],
+            "required": ["reason"],
+            "properties": {"reason": {"const": "max_output_tokens"}}
+          },
+          "model": {"type": "string", "description": "The model that answered, also if a route was asked for"},
+          "output": {"type": "array", "items": {"$ref": "#/components/schemas/ResponseOutputItem"}},
+          "usage": {
+            "type": ["object", "null"],
+            "required": ["input_tokens", "input_tokens_details", "output_tokens", "output_tokens_details", "total_tokens"],
+            "properties": {
+              "input_tokens": {"type": "integer"},
+              "input_tokens_details": {
+                "type": "object",
+                "required": ["cached_tokens", "cache_write_tokens"],
+                "properties": {
+                  "cached_tokens": {"type": "integer", "description": "Were still in memory"},
+                  "cache_write_tokens": {"const": 0}
+                }
+              },
+              "output_tokens": {"type": "integer"},
+              "output_tokens_details": {
+                "type": "object",
+                "required": ["reasoning_tokens"],
+                "properties": {"reasoning_tokens": {"type": "integer"}}
+              },
+              "total_tokens": {"type": "integer"}
+            }
+          },
+          "instructions": {"type": ["string", "null"]},
+          "max_output_tokens": {"type": ["integer", "null"]},
+          "metadata": {"type": "object", "additionalProperties": {}},
+          "parallel_tool_calls": {"type": "boolean"},
+          "previous_response_id": {"type": "null"},
+          "reasoning": {
+            "type": "object",
+            "required": ["effort", "summary"],
+            "properties": {"effort": {"type": ["string", "null"]}, "summary": {"type": "null"}}
+          },
+          "store": {"const": false},
+          "temperature": {"type": "number"},
+          "text": {
+            "type": "object",
+            "required": ["format"],
+            "properties": {"format": {"type": "object", "additionalProperties": {}}}
+          },
+          "tool_choice": {},
+          "tools": {"type": "array", "items": {"type": "object", "additionalProperties": {}}},
+          "top_p": {"type": "number"},
+          "truncation": {"const": "disabled"},
+          "sources": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/FoundPassage"},
+            "description": "If the request has a `collection`"
+          }
+        }
+      },
+      "ResponsesEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "response"],
+            "properties": {
+              "type": {
+                "enum": [
+                  "response.created",
+                  "response.in_progress",
+                  "response.completed",
+                  "response.incomplete",
+                  "response.failed"
+                ]
+              },
+              "sequence_number": {"type": "integer"},
+              "response": {"$ref": "#/components/schemas/Response"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "output_index", "item"],
+            "properties": {
+              "type": {"enum": ["response.output_item.added", "response.output_item.done"]},
+              "sequence_number": {"type": "integer"},
+              "output_index": {"type": "integer"},
+              "item": {"$ref": "#/components/schemas/ResponseOutputItem"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "content_index", "part"],
+            "properties": {
+              "type": {"enum": ["response.content_part.added", "response.content_part.done"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "content_index": {"type": "integer"},
+              "part": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["type", "text", "annotations", "logprobs"],
+                    "properties": {
+                      "type": {"const": "output_text"},
+                      "text": {"type": "string"},
+                      "annotations": {"type": "array", "maxItems": 0},
+                      "logprobs": {"type": "array", "maxItems": 0}
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["type", "text"],
+                    "properties": {"type": {"const": "reasoning_text"}, "text": {"type": "string"}}
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "content_index", "delta", "logprobs"],
+            "properties": {
+              "type": {"enum": ["response.output_text.delta"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "content_index": {"type": "integer"},
+              "delta": {"type": "string"},
+              "logprobs": {"type": "array", "maxItems": 0}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "content_index", "text", "logprobs"],
+            "properties": {
+              "type": {"enum": ["response.output_text.done"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "content_index": {"type": "integer"},
+              "text": {"type": "string"},
+              "logprobs": {"type": "array", "maxItems": 0}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "content_index", "delta"],
+            "properties": {
+              "type": {"enum": ["response.reasoning_text.delta"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "content_index": {"type": "integer"},
+              "delta": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "content_index", "text"],
+            "properties": {
+              "type": {"enum": ["response.reasoning_text.done"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "content_index": {"type": "integer"},
+              "text": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "delta"],
+            "properties": {
+              "type": {"enum": ["response.function_call_arguments.delta"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "delta": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "sequence_number", "item_id", "output_index", "name", "arguments"],
+            "properties": {
+              "type": {"enum": ["response.function_call_arguments.done"]},
+              "sequence_number": {"type": "integer"},
+              "item_id": {"type": "string"},
+              "output_index": {"type": "integer"},
+              "name": {"type": "string"},
+              "arguments": {"type": "string"}
+            }
+          }
+        ]
       },
       "EmbeddingRequest": {
         "type": "object",

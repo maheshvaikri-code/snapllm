@@ -465,6 +465,8 @@ def check_servers(server):
     check('"usage":{"input_tokens":11,"output_tokens":7}' in reply, "usage of streamed messages", reply)
     check(chat("gpu/org/chat", endpoint="/v1/messages", stop_sequences=5)[0] == 400, "bad stop_sequences")
 
+    check_responses(server, other, key)
+
     status, reply = chat("gpu/endless", stop="word word word")
     check(status == 200 and other.cancelled.wait(10), "a stopped reply ends on the other server too", reply)
     check(reply["usage"]["prompt_tokens"] > 0 and reply["usage"]["completion_tokens"] > 0, "estimated usage", reply)
@@ -1003,6 +1005,7 @@ def check_roles(server):
         ("GET", "/api/v1/usage", None, "user viewer operator admin"),
         ("POST", "/v1/chat/completions", chat, "user operator admin"),
         ("POST", "/v1/messages", {**chat, "max_tokens": 5}, "user operator admin"),
+        ("POST", "/v1/responses", {"model": "none", "input": "x"}, "user operator admin"),
         ("GET", "/api/v1/metrics", None, "viewer operator admin"),
         ("GET", "/api/v1/audit", None, "viewer operator admin"),
         ("GET", "/api/v1/servers", None, "viewer operator admin"),
@@ -1385,6 +1388,82 @@ def check_tools(server):
     }.items():
         status, reply, _ = call("POST", "/v1/chat/completions", {**ask, **wrong}, ADMIN)
         check(status == 400 and reply["error"]["message"], name, reply)
+
+
+def events_of(text):
+    """The events of a streamed answer of /v1/responses, whose names and numbers have to be right."""
+    events = [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
+    names = [line[7:] for line in text.splitlines() if line.startswith("event: ")]
+    check([e["type"] for e in events] == names and [e["sequence_number"] for e in events] == list(range(len(events))),
+          "events in order", text)
+    return events
+
+
+def check_responses(server, other, key):
+    """/v1/responses with a model on another server."""
+    def ask(model="gpu/org/chat", caller=ADMIN, **extra):
+        return server.call("POST", "/v1/responses", {"model": model, "input": "Say hello", **extra}, caller)
+
+    def text(reply):
+        return "".join(p["text"] for item in reply["output"] if item["type"] == "message" for p in item["content"])
+
+    status, reply, _ = ask(instructions="Be brief", metadata={"a": "b"}, temperature=0.5)
+    check(status == 200 and text(reply) == "Hello ü" and reply["status"] == "completed" and
+          reply["usage"]["total_tokens"] == 18 and reply["metadata"] == {"a": "b"} and reply["store"] is False,
+          "an answer of /v1/responses", reply)
+    sent = other.requests[-1][0]
+    check([m["role"] for m in sent["messages"]] == ["system", "user"] and sent["temperature"] == 0.5, "request", sent)
+    status, reply, _ = ask("gpu/think")
+    check([item["type"] for item in reply["output"]] == ["reasoning", "message"] and
+          reply["output"][0]["content"][0]["text"] == "Let me see." and text(reply) == "Hello ü", "reasoning apart", reply)
+    for model in ("gpu/org/chat", "gpu/think"):
+        events = events_of(ask(model, stream=True)[1])
+        check(events[0]["type"] == "response.created" and events[-1]["type"] == "response.completed" and
+              text(events[-1]["response"]) == "Hello ü" ==
+              "".join(e["delta"] for e in events if e["type"] == "response.output_text.delta"), "streamed", events)
+    reply = ask(max_output_tokens=3)[1]
+    check(reply["status"] == "incomplete" and reply["incomplete_details"] == {"reason": "max_output_tokens"},
+          "cut off", reply)
+    check(text(ask(stop="lo")[1]) == "Hel", "stop")
+    check(ask(stream=None, tools=None, tool_choice=None, max_output_tokens=None, text=None)[0] == 200, "null settings")
+    events = events_of(ask("gpu/bad", stream=True)[1])
+    check(events[-1]["type"] == "response.failed" and events[-1]["response"]["error"]["message"], "failed", events)
+    check(ask("gpu/bad")[0] >= 400 and ask("gpu/busy")[0] == 503, "errors")
+    for body in ({"previous_response_id": "resp_1"}, {"background": True}, {"input": []}, {"tools": [{}]},
+                 {"max_output_tokens": 0}, {"tool_choice": "required"}):
+        check(ask(**body)[0] == 400, "refused", body)
+    before = server.call("GET", "/api/v1/usage", key=key)[1]["rows"]
+    check(ask(caller=key)[0] == 200 and ask("gpu/think", key)[0] == 403, "models of the key")
+    after = server.call("GET", "/api/v1/usage", key=key)[1]["rows"]
+    check(sum(r["output_tokens"] for r in after) == sum(r["output_tokens"] for r in before) + 7, "counted", after)
+    check(server.call("POST", "/v1/responses", {"input": "x"}, "wrong")[0] == 401, "wrong key")
+
+
+def check_local_responses(server):
+    """/v1/responses with a local model, which has to keep to schemas and call tools."""
+    ask = {"model": "small", "max_output_tokens": 300, "input": "Once upon a time"}
+
+    def call(**extra):
+        return server.call("POST", "/v1/responses", {**ask, **extra}, ADMIN)[:2]
+
+    schema = {"type": "object", "properties": {"size": {"enum": ["small", "large"]}}, "required": ["size"],
+              "additionalProperties": False}
+    status, reply = call(text={"format": {"type": "json_schema", "name": "n", "schema": schema, "strict": True}})
+    check(status == 200 and json.loads(reply["output"][0]["content"][0]["text"])["size"] in ("small", "large"),
+          "an answer that fits the schema", reply)
+    tools = [{"type": "web_search"}, {"type": "function", "name": "paint", "parameters": schema}]
+    status, reply = call(tools=tools, tool_choice="required", parallel_tool_calls=False)
+    call_item = reply["output"][0]
+    check(status == 200 and call_item["type"] == "function_call" and call_item["name"] == "paint" and
+          list(json.loads(call_item["arguments"])) == ["size"] and len(reply["tools"]) == 1, "a tool call", reply)
+    talk = [{"role": "user", "content": "Paint"}, call_item,
+            {"type": "function_call_output", "call_id": call_item["call_id"], "output": "done"}]
+    check(call(input=talk, tools=tools)[0] == 200, "the result of a tool")
+    events = events_of(call(tools=tools, tool_choice={"type": "function", "name": "paint"}, parallel_tool_calls=False,
+                            stream=True)[1])
+    check([e["type"].partition(".")[2] for e in events] ==
+          ["created", "in_progress", "output_item.added", "function_call_arguments.delta",
+           "function_call_arguments.done", "output_item.done", "completed"], "streamed call", events)
 
 
 def check_formats(server):
@@ -2234,6 +2313,7 @@ def main():
                 server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(local)}, ADMIN)
                 check_tools(server)
                 check_formats(server)
+                check_local_responses(server)
                 check_embeddings(server, workspace / "models")
                 collection = check_documents(server, workspace / "models")
                 check_stop(server)
