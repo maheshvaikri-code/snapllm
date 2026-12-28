@@ -20,6 +20,7 @@
 #include "interfaces/i_memory_allocator.h"
 #include "kv_cache.h"
 #include "chat_session.h"
+#include "document_keys.h"
 #include "workspace_paths.h"
 
 #include <string>
@@ -320,10 +321,12 @@ public:
      * @brief Construct context manager
      * @param model_manager Pointer to model manager (for inference)
      * @param paths Workspace paths
+     * @param keys Encrypts the saved contexts
      */
     ContextManager(
         ModelManager* model_manager,
-        const WorkspacePaths& paths
+        const WorkspacePaths& paths,
+        DocumentKeys& keys
     );
 
     /**
@@ -332,6 +335,7 @@ public:
     ContextManager(
         ModelManager* model_manager,
         const WorkspacePaths& paths,
+        DocumentKeys& keys,
         std::shared_ptr<IMemoryAllocator> allocator
     );
 
@@ -582,6 +586,11 @@ public:
     size_t count() const;
 
     /**
+     * @brief Contexts on the disk that could not be opened at the start
+     */
+    size_t unreadable() const { return unreadable_; }
+
+    /**
      * @brief Get statistics
      */
     struct Stats {
@@ -633,6 +642,7 @@ private:
         ContextMetadata metadata;
         std::string tier;
         bool dirty = false;  // Needs sync to disk
+        bool readable = false;  // Its files are from a version that did not encrypt them
 
         ContextEntry() = default;
         ContextEntry(ContextEntry&&) = default;
@@ -642,7 +652,10 @@ private:
     // Core components
     ModelManager* model_manager_;
     WorkspacePaths paths_;
+    DocumentKeys& keys_;
     std::shared_ptr<IMemoryAllocator> allocator_;
+    std::atomic<bool> stopping_{false};
+    size_t unreadable_ = 0;  // Only set in the constructor
 
     // Joined before any manager-owned state is destroyed.
     context_detail::BackgroundTaskGroup background_tasks_;
@@ -678,6 +691,9 @@ private:
     void enforce_memory_limit_locked(const std::string& keep_id);
     bool load_from_disk(const std::string& context_id, ContextEntry& entry);
     void restore_persisted_contexts();
+    // Contexts of earlier versions, in the background because they can be large.
+    void encrypt_earlier_files(const std::vector<std::string>& context_ids);
+    bool encrypt_earlier_file(const std::string& context_id);
     // Requires exclusive mutex_ ownership.
     void update_access_locked(const std::string& context_id);
     void record_cache_miss();

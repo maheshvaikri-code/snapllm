@@ -4,6 +4,7 @@
  */
 
 #include "snapllm/vpid_bridge.h"
+#include "snapllm/log_line.h"
 #include "snapllm/cpu_threads.h"
 #include "snapllm/gpu_offload.h"
 #include <iostream>
@@ -115,14 +116,14 @@ VPIDBridge::VPIDBridge(const std::string& workspace_root)
       validator_(ValidationConfig()),  // Initialize with validation disabled by default
       workspace_metadata_(std::make_unique<WorkspaceMetadata>(workspace_root.empty() ? get_default_workspace() : workspace_root))
 {
-    std::cout << "VPIDBridge: Initialized with 3-tier caching (HOT/WARM/COLD)" << std::endl;
-    std::cout << "VPIDBridge: Workspace root: " << workspace_root_ << std::endl;
-    std::cout << "VPIDBridge: HOT cache size: 2GB (shared across all models)" << std::endl;
-    std::cout << "VPIDBridge: Per-model workspaces: <model_name>/<quant_type>/workspace.bin" << std::endl;
+    LogLine() << "VPIDBridge: Initialized with 3-tier caching (HOT/WARM/COLD)" << std::endl;
+    LogLine() << "VPIDBridge: Workspace root: " << workspace_root_ << std::endl;
+    LogLine() << "VPIDBridge: HOT cache size: 2GB (shared across all models)" << std::endl;
+    LogLine() << "VPIDBridge: Per-model workspaces: <model_name>/<quant_type>/workspace.bin" << std::endl;
 
     // Initialize workspace metadata
     if (!workspace_metadata_->initialize()) {
-        std::cerr << "Warning: Failed to initialize workspace metadata" << std::endl;
+        LogLine(std::cerr) << "Warning: Failed to initialize workspace metadata" << std::endl;
     }
 }
 
@@ -134,10 +135,10 @@ VPIDBridge::~VPIDBridge() {
     std::lock_guard<std::mutex> lock(models_mutex_);
 
     if (!loaded_models_.empty()) {
-        std::cout << "Cleaning up " << loaded_models_.size() << " loaded models..." << std::endl;
+        LogLine() << "Cleaning up " << loaded_models_.size() << " loaded models..." << std::endl;
 
         for (auto& pair : loaded_models_) {
-            std::cout << "  Freeing model: " << pair.first << std::endl;
+            LogLine() << "  Freeing model: " << pair.first << std::endl;
             llama_model_free(pair.second);
         }
 
@@ -171,7 +172,7 @@ std::string VPIDBridge::evict_lru_model() {
     }
 
     if (lru_model.empty()) {
-        std::cerr << "[GPU Memory] Warning: Could not find LRU model to evict" << std::endl;
+        LogLine(std::cerr) << "[GPU Memory] Warning: Could not find LRU model to evict" << std::endl;
         return "";
     }
 
@@ -186,7 +187,7 @@ std::string VPIDBridge::evict_lru_model() {
     }
 
     // Evict the LRU model
-    std::cout << "[GPU Memory] Evicting model '" << lru_model << "' from GPU (LRU, frees " << freed_mb << " MB)" << std::endl;
+    LogLine() << "[GPU Memory] Evicting model '" << lru_model << "' from GPU (LRU, frees " << freed_mb << " MB)" << std::endl;
 
     auto it = loaded_models_.find(lru_model);
     if (it != loaded_models_.end()) {
@@ -196,7 +197,7 @@ std::string VPIDBridge::evict_lru_model() {
         loaded_models_.erase(it);
         model_access_times_.erase(lru_model);
         hot_cache_->evict_model(lru_model);
-        std::cout << "[GPU Memory] Model '" << lru_model << "' evicted. Estimated VRAM: "
+        LogLine() << "[GPU Memory] Model '" << lru_model << "' evicted. Estimated VRAM: "
                   << total_vram_used_ << "/" << configured_vram_budget_mb_ << " MB" << std::endl;
     }
 
@@ -211,7 +212,7 @@ bool VPIDBridge::ensure_vram_space(size_t needed_mb) {
 
     const size_t available_mb =
         model_lifecycle::subtract_saturating(configured_vram_budget_mb_, total_vram_used_);
-    std::cout << "[GPU Memory] Need " << needed_mb << " MB, have " << available_mb
+    LogLine() << "[GPU Memory] Need " << needed_mb << " MB, have " << available_mb
               << " MB of configured capacity free, evicting..." << std::endl;
 
     // Evict models until we have enough space
@@ -235,7 +236,7 @@ bool VPIDBridge::load_and_dequantize_model(
     const GPUConfig& gpu_config)
 {
     if (reload_failure_for_test_.load(std::memory_order_relaxed)) {
-        std::cerr << "[GPU Recovery] Injected reload failure (test hook)" << std::endl;
+        LogLine(std::cerr) << "[GPU Recovery] Injected reload failure (test hook)" << std::endl;
         return false;
     }
     std::unique_lock<std::shared_mutex> lifecycle_lock(lifecycle_mutex_);
@@ -246,15 +247,15 @@ bool VPIDBridge::load_and_dequantize_model(
         configured_vram_budget_mb_ = gpu_config.vram_budget_mb;
     }
 
-    std::cout << "Loading model: " << model_name << std::endl;
-    std::cout << "  From: " << gguf_path << std::endl;
+    LogLine() << "Loading model: " << model_name << std::endl;
+    LogLine() << "  From: " << gguf_path << std::endl;
 
     // Extract model name and quantization type from GGUF path
     std::string extracted_model_name = WorkspaceMetadata::extract_model_name(gguf_path);
     std::string quant_type = WorkspaceMetadata::extract_quant_type(gguf_path);
     const auto gguf_hash = calculate_file_sha256(gguf_path);
     if (!gguf_hash) {
-        std::cerr << "Failed to calculate model SHA-256" << std::endl;
+        LogLine(std::cerr) << "Failed to calculate model SHA-256" << std::endl;
         return false;
     }
 
@@ -262,7 +263,7 @@ bool VPIDBridge::load_and_dequantize_model(
     // Cache is keyed by user-provided model_name, workspace path uses extracted names
     auto cache = get_or_create_cache(model_name, extracted_model_name, quant_type);
     if (!cache) {
-        std::cerr << "Failed to create workspace for model" << std::endl;
+        LogLine(std::cerr) << "Failed to create workspace for model" << std::endl;
         return false;
     }
 
@@ -272,16 +273,16 @@ bool VPIDBridge::load_and_dequantize_model(
         {
             std::lock_guard<std::mutex> lock(models_mutex_);
             if (loaded_models_.find(model_name) != loaded_models_.end()) {
-                std::cout << "Model '" << model_name << "' already loaded in GPU" << std::endl;
+                LogLine() << "Model '" << model_name << "' already loaded in GPU" << std::endl;
                 return true;
             }
         }
         // Model metadata exists but was evicted from GPU - continue to reload
-        std::cout << "  Model '" << model_name << "' was evicted from GPU, reloading..." << std::endl;
+        LogLine() << "  Model '" << model_name << "' was evicted from GPU, reloading..." << std::endl;
     }
 
-    std::cout << "  Detected model name: " << extracted_model_name << std::endl;
-    std::cout << "  Detected quant type: " << quant_type << std::endl;
+    LogLine() << "  Detected model name: " << extracted_model_name << std::endl;
+    LogLine() << "  Detected quant type: " << quant_type << std::endl;
 
     // Initialize llama.cpp backend (only once)
     {
@@ -289,7 +290,7 @@ bool VPIDBridge::load_and_dequantize_model(
         if (!backend_initialized_) {
             llama_backend_init();
             backend_initialized_ = true;
-            std::cout << "  [Backend] llama.cpp backend initialized" << std::endl;
+            LogLine() << "  [Backend] llama.cpp backend initialized" << std::endl;
         }
     }
 
@@ -299,7 +300,7 @@ bool VPIDBridge::load_and_dequantize_model(
     if (gpu_config.n_gpu_layers != 0) {
         const auto checked_size = model_lifecycle::checked_model_size_mb(gguf_path);
         if (!checked_size) {
-            std::cerr << "  [GPU Memory] Failed to determine model file size" << std::endl;
+            LogLine(std::cerr) << "  [GPU Memory] Failed to determine model file size" << std::endl;
             return false;
         }
         model_size_for_vram = *checked_size;
@@ -307,7 +308,7 @@ bool VPIDBridge::load_and_dequantize_model(
     
     {
         std::lock_guard<std::mutex> lock(models_mutex_);
-        std::cout << "  [GPU Memory Check] model=" << model_name
+        LogLine() << "  [GPU Memory Check] model=" << model_name
                   << ", size=" << model_size_for_vram << " MB"
                   << ", estimated_used=" << total_vram_used_ << " MB"
                   << ", configured_budget=" << configured_vram_budget_mb_ << " MB" << std::endl;
@@ -315,7 +316,7 @@ bool VPIDBridge::load_and_dequantize_model(
         // Only evict if this is a new model AND we don't have space
         if (loaded_models_.find(model_name) == loaded_models_.end()) {
             if (!ensure_vram_space(model_size_for_vram)) {
-                std::cerr << "  [GPU Memory] Model exceeds configured VRAM budget" << std::endl;
+                LogLine(std::cerr) << "  [GPU Memory] Model exceeds configured VRAM budget" << std::endl;
                 return false;
             }
         }
@@ -331,7 +332,7 @@ bool VPIDBridge::load_and_dequantize_model(
     const auto gguf_file_bytes =
         std::filesystem::file_size(gguf_path, size_error);
     if (size_error) {
-        std::cerr << "  [GPU Layers] Failed to determine model file size" << std::endl;
+        LogLine(std::cerr) << "  [GPU Layers] Failed to determine model file size" << std::endl;
         return false;
     }
     size_t model_size_mb = gguf_file_bytes / (1024 * 1024);
@@ -346,14 +347,14 @@ bool VPIDBridge::load_and_dequantize_model(
     if (gpu_config.n_gpu_layers >= 0) {
         // Manual override - user specified exact layers
         n_gpu_layers = gpu_config.n_gpu_layers;
-        std::cout << "  [GPU] Manual config: " << n_gpu_layers << " layers on GPU" << std::endl;
+        LogLine() << "  [GPU] Manual config: " << n_gpu_layers << " layers on GPU" << std::endl;
         if (n_gpu_layers == 0) {
-            std::cout << "  [GPU] CPU-only mode requested" << std::endl;
+            LogLine() << "  [GPU] CPU-only mode requested" << std::endl;
         }
     } else if (apple_gpu.total_mb > 0) {
         n_gpu_layers = layers_that_fit(
             model_size_mb, apple_gpu.free_mb, gguf_layer_count(gguf_path));
-        std::cout << "  [GPU] Apple GPU: model " << model_size_mb << " MB, "
+        LogLine() << "  [GPU] Apple GPU: model " << model_size_mb << " MB, "
                   << apple_gpu.free_mb << " of " << apple_gpu.total_mb << " MB free, "
                   << (n_gpu_layers == kAllGpuLayers
                           ? std::string("all") : std::to_string(n_gpu_layers))
@@ -361,7 +362,7 @@ bool VPIDBridge::load_and_dequantize_model(
     } else if (model_size_mb < VRAM_MB * 0.8) {
         // Auto: Model fits comfortably in VRAM - use all layers
         n_gpu_layers = 999;
-        std::cout << "  [GPU] Full offload: Model fits in VRAM (" << model_size_mb << " MB < " << (VRAM_MB * 0.8) << " MB)" << std::endl;
+        LogLine() << "  [GPU] Full offload: Model fits in VRAM (" << model_size_mb << " MB < " << (VRAM_MB * 0.8) << " MB)" << std::endl;
     } else {
         // Auto: Model is larger than VRAM - calculate optimal ratio like LMStudio
         float offload_ratio = static_cast<float>(VRAM_MB * 0.85) / model_size_mb;
@@ -371,30 +372,30 @@ bool VPIDBridge::load_and_dequantize_model(
         n_gpu_layers = static_cast<int>(32 * offload_ratio);
         n_gpu_layers = std::max(8, n_gpu_layers);  // At least 8 layers on GPU
         
-        std::cout << "  [GPU] Partial offload: Model (" << model_size_mb << " MB) > VRAM (" << VRAM_MB << " MB)" << std::endl;
-        std::cout << "  [GPU] Offload ratio: " << (offload_ratio * 100) << "%" << std::endl;
-        std::cout << "  [GPU] Target GPU layers: " << n_gpu_layers << std::endl;
+        LogLine() << "  [GPU] Partial offload: Model (" << model_size_mb << " MB) > VRAM (" << VRAM_MB << " MB)" << std::endl;
+        LogLine() << "  [GPU] Offload ratio: " << (offload_ratio * 100) << "%" << std::endl;
+        LogLine() << "  [GPU] Target GPU layers: " << n_gpu_layers << std::endl;
     }
     
     model_params.n_gpu_layers = n_gpu_layers;
 
     llama_model* model = llama_model_load_from_file(gguf_path.c_str(), model_params);
     if (!model) {
-        std::cerr << "Failed to load model with llama.cpp" << std::endl;
+        LogLine(std::cerr) << "Failed to load model with llama.cpp" << std::endl;
         return false;
     }
 
-    std::cout << "  ✅ Model loaded successfully!" << std::endl;
+    LogLine() << "  ✅ Model loaded successfully!" << std::endl;
 
     // Register model in DequantCache so inference can find it
     size_t num_tensors = model->tensors_by_name.size();
     uint64_t total_size = llama_model_size(model);
 
-    std::cout << "  Registering model in cache (tensors: " << num_tensors << ", size: "
+    LogLine() << "  Registering model in cache (tensors: " << num_tensors << ", size: "
               << (total_size / (1024*1024)) << " MB)" << std::endl;
 
     if (!cache->register_model(model_name, gguf_path, num_tensors, total_size)) {
-        std::cerr << "  Warning: Failed to register model in cache" << std::endl;
+        LogLine(std::cerr) << "  Warning: Failed to register model in cache" << std::endl;
     }
 
     // Store model pointer for inference
@@ -406,7 +407,7 @@ bool VPIDBridge::load_and_dequantize_model(
         // Free old model if exists
         auto it = loaded_models_.find(model_name);
         if (it != loaded_models_.end()) {
-            std::cout << "  Freeing old model instance..." << std::endl;
+            LogLine() << "  Freeing old model instance..." << std::endl;
             llama_model_free(it->second);
             auto old_vram_it = model_vram_usage_.find(model_name);
             if (old_vram_it != model_vram_usage_.end()) {
@@ -425,12 +426,12 @@ bool VPIDBridge::load_and_dequantize_model(
         // Track VRAM usage for this model
         model_vram_usage_[model_name] = model_size_for_vram;
         total_vram_used_ += model_size_for_vram;
-        std::cout << "  [VRAM Tracking] Model '" << model_name << "' estimated usage "
+        LogLine() << "  [VRAM Tracking] Model '" << model_name << "' estimated usage "
                   << model_size_for_vram << " MB. Estimated total: " << total_vram_used_
                   << " MB" << std::endl;
     }
 
-    std::cout << "  Model ready for inference!" << std::endl;
+    LogLine() << "  Model ready for inference!" << std::endl;
 
     return true;
 }
@@ -468,7 +469,7 @@ std::vector<float> VPIDBridge::dequantize_tensor(
             std::memcpy(result.data(), tensor_data, num_elements * sizeof(float));
             return result;
         default:
-            std::cerr << "Unsupported tensor type: " << tensor_type << std::endl;
+            LogLine(std::cerr) << "Unsupported tensor type: " << tensor_type << std::endl;
             return result;
     }
 
@@ -587,8 +588,8 @@ llama_context* VPIDBridge::create_inference_context(
     // Check if model is loaded
     auto it = loaded_models_.find(model_name);
     if (it == loaded_models_.end()) {
-        std::cerr << "Model not loaded: " << model_name << std::endl;
-        std::cerr << "  Call load_and_dequantize_model() first" << std::endl;
+        LogLine(std::cerr) << "Model not loaded: " << model_name << std::endl;
+        LogLine(std::cerr) << "  Call load_and_dequantize_model() first" << std::endl;
         return nullptr;
     }
 
@@ -616,7 +617,7 @@ llama_context* VPIDBridge::create_inference_context(
     llama_context* ctx = init_context_with_precision(
         model, ctx_params, precision.value_or(cache_precision()));
     if (!ctx) {
-        std::cerr << "  Failed to create inference context!" << std::endl;
+        LogLine(std::cerr) << "  Failed to create inference context!" << std::endl;
         return nullptr;
     }
 
@@ -702,15 +703,15 @@ std::string VPIDBridge::generate_text(
     // Acquire inference slot (blocks if max concurrent reached)
     InferenceSlotGuard inference_slot(*this);
 
-    std::cout << "\n=== Phase 4: Token Generation with vPID Tensors ===" << std::endl;
-    std::cout << "Model: " << model_name << std::endl;
-    std::cout << "Prompt bytes: " << prompt.size() << std::endl;
-    std::cout << "Max tokens: " << max_tokens << std::endl;
+    LogLine() << "\n=== Phase 4: Token Generation with vPID Tensors ===" << std::endl;
+    LogLine() << "Model: " << model_name << std::endl;
+    LogLine() << "Prompt bytes: " << prompt.size() << std::endl;
+    LogLine() << "Max tokens: " << max_tokens << std::endl;
 
     // Create inference context
     llama_context* ctx = create_inference_context(model_name, 4096, 512);
     if (!ctx) {
-        std::cerr << "Failed to create inference context for generation" << std::endl;
+        LogLine(std::cerr) << "Failed to create inference context for generation" << std::endl;
         return "";
     }
 
@@ -754,11 +755,11 @@ std::string VPIDBridge::generate_text(
 
         if (result > 0 && result < (int32_t)buf.size()) {
             formatted_prompt = std::string(buf.data(), result);
-            std::cout << "[Chat Template] Applied model template with system prompt" << std::endl;
+            LogLine() << "[Chat Template] Applied model template with system prompt" << std::endl;
         }
     }
 
-    std::cout << "\n[Generation] Tokenizing prompt..." << std::endl;
+    LogLine() << "\n[Generation] Tokenizing prompt..." << std::endl;
 
     // Find number of tokens (call with NULL to get count)
     const int n_tokens = -llama_tokenize(
@@ -776,7 +777,7 @@ std::string VPIDBridge::generate_text(
     // Tokenize the prompt
     std::vector<llama_token> tokens(n_tokens);
     if (llama_tokenize(vocab, formatted_prompt.c_str(), formatted_prompt.size(), tokens.data(), tokens.size(), true, true) < 0) {
-        std::cerr << "Tokenization failed!" << std::endl;
+        LogLine(std::cerr) << "Tokenization failed!" << std::endl;
         llama_free(ctx);
         return "";
     }
@@ -826,10 +827,10 @@ std::string VPIDBridge::generate_text(
     if (decode_result != 0) {
 
 
-        std::cerr << "❌ [ERROR] llama_decode() failed with code: " << decode_result << std::endl;
+        LogLine(std::cerr) << "❌ [ERROR] llama_decode() failed with code: " << decode_result << std::endl;
 
 
-        std::cerr << "  Tokens to decode: " << tokens.size() << std::endl;
+        LogLine(std::cerr) << "  Tokens to decode: " << tokens.size() << std::endl;
 
 
         std::cerr.flush();
@@ -884,7 +885,7 @@ std::string VPIDBridge::generate_text(
         const float* logits = llama_get_logits_ith(ctx, -1);
 
         if (false && n_gen < 5 && logits) { // Disabled for performance
-            std::cout << "\n[DIAGNOSTIC] Token " << n_gen << " - Logit analysis:" << std::endl;
+            LogLine() << "\n[DIAGNOSTIC] Token " << n_gen << " - Logit analysis:" << std::endl;
 
             // Find top 5 tokens by logit value
             std::vector<std::pair<float, llama_token>> logit_pairs;
@@ -894,12 +895,12 @@ std::string VPIDBridge::generate_text(
             std::sort(logit_pairs.begin(), logit_pairs.end(),
                      [](const auto& a, const auto& b) { return a.first > b.first; });
 
-            std::cout << "  Top 5 tokens by logit:" << std::endl;
+            LogLine() << "  Top 5 tokens by logit:" << std::endl;
             for (int i = 0; i < 5; i++) {
                 char token_buf[128];
                 int n = llama_token_to_piece(vocab, logit_pairs[i].second, token_buf, sizeof(token_buf), 0, true);
                 std::string token_str(token_buf, n > 0 ? n : 0);
-                std::cout << "    " << (i+1) << ". Token " << logit_pairs[i].second
+                LogLine() << "    " << (i+1) << ". Token " << logit_pairs[i].second
                          << " (\"" << token_str << "\"): logit=" << logit_pairs[i].first << std::endl;
             }
 
@@ -916,7 +917,7 @@ std::string VPIDBridge::generate_text(
                     sum_logits += logits[i];
                 }
             }
-            std::cout << "  Logit stats: range=[" << min_logit << ", " << max_logit << "]"
+            LogLine() << "  Logit stats: range=[" << min_logit << ", " << max_logit << "]"
                      << ", NaNs=" << num_nan << ", Infs=" << num_inf << std::endl;
         }
 
@@ -928,13 +929,13 @@ std::string VPIDBridge::generate_text(
             char token_buf[128];
             int n = llama_token_to_piece(vocab, new_token, token_buf, sizeof(token_buf), 0, true);
             std::string token_str(token_buf, n > 0 ? n : 0);
-            std::cout << "\n[DEBUG] Sampled token " << n_gen << ": " << new_token
+            LogLine() << "\n[DEBUG] Sampled token " << n_gen << ": " << new_token
                      << " (\"" << token_str << "\")" << std::endl;
         }
 
         // Check for EOS
         if (llama_vocab_is_eog(vocab, new_token)) {
-            std::cout << "\n[Generation] EOS token reached after " << n_gen << " tokens" << std::endl;
+            LogLine() << "\n[Generation] EOS token reached after " << n_gen << " tokens" << std::endl;
             break;
         }
 
@@ -952,12 +953,12 @@ std::string VPIDBridge::generate_text(
 
         // Evaluate
         if (llama_decode(ctx, gen_batch) != 0) {
-            std::cerr << "\nFailed to evaluate token " << n_gen << std::endl;
+            LogLine(std::cerr) << "\nFailed to evaluate token " << n_gen << std::endl;
             break;
         }
     }
 
-    std::cout << "\n\n[Generation] Complete! Generated " << n_gen << " tokens" << std::endl;
+    LogLine() << "\n\n[Generation] Complete! Generated " << n_gen << " tokens" << std::endl;
 
     // Set actual tokens output
     if (actual_tokens) {
@@ -1190,7 +1191,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
 
         llama_context* ctx = init_context_with_precision(model, ctx_params, cache_precision());
         if (!ctx) {
-            std::cerr << "[Batch] Failed to create multi-sequence context" << std::endl;
+            LogLine(std::cerr) << "[Batch] Failed to create multi-sequence context" << std::endl;
             for (int i = 0; i < chunk_size; i++) {
                 if (seqs[i].finished) continue;
                 all_results[offset + i].success = false;
@@ -1200,8 +1201,8 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             continue;
         }
 
-        std::cout << "\n=== Parallel Batch Generation ===" << std::endl;
-        std::cout << "Sequences: " << n_active << ", Context: " << n_ctx
+        LogLine() << "\n=== Parallel Batch Generation ===" << std::endl;
+        LogLine() << "Sequences: " << n_active << ", Context: " << n_ctx
                   << ", Total prompt tokens: " << total_prompt_tokens << std::endl;
 
         // ---- Phase 4: Create per-sequence samplers ----
@@ -1231,7 +1232,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
         llama_batch batch = llama_batch_init(512, 0, 1);
         llama_memory_t mem = llama_get_memory(ctx);
         if (!mem) {
-            std::cerr << "[Batch] Failed to get memory handle from context" << std::endl;
+            LogLine(std::cerr) << "[Batch] Failed to get memory handle from context" << std::endl;
             llama_batch_free(batch);
             llama_free(ctx);
             for (int i = 0; i < chunk_size; i++) {
@@ -1373,7 +1374,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
 
             int ret = llama_decode(ctx, batch);
             if (ret != 0) {
-                std::cerr << "[Batch] Generation decode failed (ret=" << ret << ")" << std::endl;
+                LogLine(std::cerr) << "[Batch] Generation decode failed (ret=" << ret << ")" << std::endl;
                 break;
             }
 
@@ -1414,7 +1415,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             }
         }
 
-        std::cout << "[Batch] Chunk complete: " << n_active << " sequences, "
+        LogLine() << "[Batch] Chunk complete: " << n_active << " sequences, "
                   << chunk_time_ms << "ms total" << std::endl;
 
         // Cleanup
@@ -1422,7 +1423,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
         llama_free(ctx);
 
       } catch (const std::exception& e) {
-        std::cerr << "[Batch] Exception in chunk processing: " << e.what() << std::endl;
+        LogLine(std::cerr) << "[Batch] Exception in chunk processing: " << e.what() << std::endl;
         for (int i = 0; i < chunk_size; i++) {
             if (all_results[offset + i].success && all_results[offset + i].generated_text.empty()) {
                 all_results[offset + i].success = false;
@@ -1430,7 +1431,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             }
         }
       } catch (...) {
-        std::cerr << "[Batch] Unknown exception in chunk processing" << std::endl;
+        LogLine(std::cerr) << "[Batch] Unknown exception in chunk processing" << std::endl;
         for (int i = 0; i < chunk_size; i++) {
             if (all_results[offset + i].success && all_results[offset + i].generated_text.empty()) {
                 all_results[offset + i].success = false;
@@ -1442,7 +1443,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
 
     auto total_end = std::chrono::high_resolution_clock::now();
     double total_ms = std::chrono::duration<double, std::milli>(total_end - total_start).count();
-    std::cout << "[Batch] All " << n_items << " prompts complete in " << total_ms << "ms" << std::endl;
+    LogLine() << "[Batch] All " << n_items << " prompts complete in " << total_ms << "ms" << std::endl;
 
     return all_results;
 }
@@ -1463,7 +1464,7 @@ size_t VPIDBridge::generate_text_streaming(
     // Create inference context
     llama_context* ctx = create_inference_context(model_name, 4096, 512);
     if (!ctx) {
-        std::cerr << "Failed to create inference context for streaming" << std::endl;
+        LogLine(std::cerr) << "Failed to create inference context for streaming" << std::endl;
         callback("", -1, true);  // Signal error
         return 0;
     }
@@ -1608,9 +1609,9 @@ size_t VPIDBridge::generate_text_streaming(
 void VPIDBridge::enable_validation(bool enabled) {
     validator_.enable(enabled);
     if (enabled) {
-        std::cout << "[VALIDATION] Enabled - tensor validation will run at all stages" << std::endl;
+        LogLine() << "[VALIDATION] Enabled - tensor validation will run at all stages" << std::endl;
     } else {
-        std::cout << "[VALIDATION] Disabled - skipping tensor validation" << std::endl;
+        LogLine() << "[VALIDATION] Disabled - skipping tensor validation" << std::endl;
     }
 }
 
@@ -1634,13 +1635,13 @@ void VPIDBridge::release_inference_slot(const std::string& group) {
 
 void VPIDBridge::set_validation_config(const ValidationConfig& config) {
     validator_.set_config(config);
-    std::cout << "[VALIDATION] Configuration updated:" << std::endl;
-    std::cout << "  Enable: " << (config.enable_validation ? "yes" : "no") << std::endl;
-    std::cout << "  Dequantization: " << (config.validate_dequantization ? "yes" : "no") << std::endl;
-    std::cout << "  vPID Write: " << (config.validate_vpid_write ? "yes" : "no") << std::endl;
-    std::cout << "  vPID Read: " << (config.validate_vpid_read ? "yes" : "no") << std::endl;
-    std::cout << "  Tensor Wiring: " << (config.validate_tensor_wiring ? "yes" : "no") << std::endl;
-    std::cout << "  Verbose: " << (config.verbose_output ? "yes" : "no") << std::endl;
+    LogLine() << "[VALIDATION] Configuration updated:" << std::endl;
+    LogLine() << "  Enable: " << (config.enable_validation ? "yes" : "no") << std::endl;
+    LogLine() << "  Dequantization: " << (config.validate_dequantization ? "yes" : "no") << std::endl;
+    LogLine() << "  vPID Write: " << (config.validate_vpid_write ? "yes" : "no") << std::endl;
+    LogLine() << "  vPID Read: " << (config.validate_vpid_read ? "yes" : "no") << std::endl;
+    LogLine() << "  Tensor Wiring: " << (config.validate_tensor_wiring ? "yes" : "no") << std::endl;
+    LogLine() << "  Verbose: " << (config.verbose_output ? "yes" : "no") << std::endl;
 }
 
 const ValidationConfig& VPIDBridge::get_validation_config() const {
@@ -1674,7 +1675,7 @@ std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
     const std::filesystem::path workspace_path_fs =
         std::filesystem::path(workspace_root_) / workspace_model_name / quant_type / "workspace.bin";
     const std::string workspace_path = workspace_path_fs.string();
-    std::cout << "  [Per-Model Workspace] Creating: " << workspace_path << std::endl;
+    LogLine() << "  [Per-Model Workspace] Creating: " << workspace_path << std::endl;
 
     // Create workspace directory
     std::filesystem::path dir_path = std::filesystem::path(workspace_path).parent_path();
@@ -1696,7 +1697,7 @@ std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
             // reader can follow it into released space.
             std::filesystem::remove(
                 dir_path / "vdpe_cache" / "workspace_manifest.bin", workspace_error);
-            std::cout << "  [Workspace] Releasing unused FP32 reservation of "
+            LogLine() << "  [Workspace] Releasing unused FP32 reservation of "
                       << (existing_size / (1024 * 1024)) << " MB" << std::endl;
         }
     }
@@ -1710,15 +1711,15 @@ std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
     auto vpid = std::make_shared<VPIDWorkspace>(workspace_path, workspace_size, use_direct_io, cache_budget_bytes);
 
     if (use_direct_io) {
-        std::cout << "  [Memory Mode] Direct I/O mode ENABLED - On-demand loading with "
+        LogLine() << "  [Memory Mode] Direct I/O mode ENABLED - On-demand loading with "
                   << (cache_budget_bytes / (1024*1024*1024)) << "GB cache" << std::endl;
     } else {
-        std::cout << "  [Memory Mode] Memory-mapped mode ENABLED - Full workspace mapped to RAM" << std::endl;
+        LogLine() << "  [Memory Mode] Memory-mapped mode ENABLED - Full workspace mapped to RAM" << std::endl;
     }
 
     // CRITICAL: Initialize the workspace (creates file and sets up memory mapping)
     if (!vpid->initialize()) {
-        std::cerr << "  [ERROR] Failed to initialize VPIDWorkspace for " << workspace_model_name << std::endl;
+        LogLine(std::cerr) << "  [ERROR] Failed to initialize VPIDWorkspace for " << workspace_model_name << std::endl;
         return nullptr;
     }
 
@@ -1728,7 +1729,7 @@ std::shared_ptr<DequantCache> VPIDBridge::get_or_create_cache(
     // Store in map (keyed by cache_key, workspace organized by workspace_model_name)
     model_caches_[cache_key] = cache;
 
-    std::cout << "  [Per-Model Workspace] ✓ Created cache for " << workspace_model_name << " (" << quant_type << ")" << std::endl;
+    LogLine() << "  [Per-Model Workspace] ✓ Created cache for " << workspace_model_name << " (" << quant_type << ")" << std::endl;
 
     return cache;
 }
@@ -1783,7 +1784,7 @@ size_t VPIDBridge::get_gpu_memory_total() const {
 
 bool VPIDBridge::rebalance_gpu_memory() {
     if (rebalance_failure_for_test_.load(std::memory_order_relaxed)) {
-        std::cerr << "[GPU Recovery] Injected rebalance failure (test hook)" << std::endl;
+        LogLine(std::cerr) << "[GPU Recovery] Injected rebalance failure (test hook)" << std::endl;
         return false;
     }
     std::lock_guard<std::mutex> lock(models_mutex_);

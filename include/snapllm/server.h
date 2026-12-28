@@ -174,6 +174,8 @@ public:
      * Can be called from another thread or signal handler.
      */
     void stop();
+    /// Writes what was counted but not saved yet.
+    void save_usage();
 
     /**
      * @brief Check if server is currently running
@@ -208,14 +210,15 @@ private:
     std::atomic<bool> restart_requested_{false};
     std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
-    std::unique_ptr<ContextManager> context_manager_;
     std::unique_ptr<ApiKeyStore> api_keys_;
     std::unique_ptr<UsageStore> usage_;
     std::unique_ptr<ModelRouteStore> routes_;
-    std::unique_ptr<encryption::SecretBox> secrets_;  // Used by remote_ and sign_on_
+    std::unique_ptr<encryption::SecretBox> secrets_;  // Used by the next ones
     std::unique_ptr<RemoteServers> remote_;
     std::unique_ptr<sign_on::SignOn> sign_on_;
+    std::unique_ptr<DocumentKeys> document_keys_;     // Used by the next two
     std::unique_ptr<DocumentStore> documents_;
+    std::unique_ptr<ContextManager> context_manager_;
     std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other

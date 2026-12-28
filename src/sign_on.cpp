@@ -1,6 +1,7 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/sign_on.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
@@ -142,7 +143,7 @@ SignOn::SignOn(std::filesystem::path path, encryption::SecretBox& secrets)
     }
     if (damaged) {
         problem_ = saved_file::problem(path_, kVersion);
-        std::cerr << "[SnapLLM Server] " << path_.string()
+        LogLine(std::cerr) << "[SnapLLM Server] " << path_.string()
                   << " could not be read. Single sign-on is off. " << problem_ << std::endl;
     }
 }
@@ -389,7 +390,7 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
         if (reply.status == 200 && json::accept(reply.body)) {
             userinfo = reply.body;
         } else {
-            std::cerr << "[Sign-on] The provider gave no details about the person: " << reason_of(reply) << std::endl;
+            LogLine(std::cerr) << "[Sign-on] The provider gave no details about the person: " << reason_of(reply) << std::endl;
         }
     }
     const auto identity = read_identity(text_of(received, "id_token"), userinfo, current,

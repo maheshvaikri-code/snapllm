@@ -1,5 +1,6 @@
 #include "snapllm/access_control.h"
 #include "snapllm/backup.h"
+#include "snapllm/document_keys.h"
 #include "snapllm/encryption.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
@@ -194,9 +195,10 @@ void check_servers_file(const fs::path& folder) {
 void check_backup(const fs::path& from, const fs::path& to) {
     const std::string passphrase = "correct horse battery";
     const fs::path config = from / "config.json";
-    const std::vector<std::string> all = {"keys", "routes", "servers", "settings", "sign_on", "usage"};
+    const std::vector<std::string> all = {"document_keys", "keys", "routes", "servers", "settings", "sign_on", "usage"};
     std::string error, secret;
     encryption::SecretBox secrets(from), target_secrets(to);
+    const auto document = DocumentKeys(from / "document_keys.json", secrets).seal("a contract", "x", error);
     write(config, R"({"schema_version":1,"server":{"host":"0.0.0.0","port":1234,"timeout_seconds":99},)"
                   R"("workspace":{"root":"/old"},"runtime":{"parallel_chats":7}})");
     {
@@ -221,7 +223,10 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");
     const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
     check(!text.empty(), "create " + error);
-    check(text.find("Ann") == std::string::npos && text.find("server-secret") == std::string::npos, "encrypted");
+    // Only texts with characters that base64 does not have: others can be in it by chance.
+    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "schema_version"}) {
+        check(text.find(content) == std::string::npos, std::string("encrypted ") + content);
+    }
     check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
     check(!backup::open("{}", passphrase, error) && !backup::open("", passphrase, error), "other file");
     for (const char* field : {"memory_kib", "passes", "salt"}) {
@@ -239,7 +244,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(opened && error.empty() && opened->created_at > 0, "open");
     if (!opened) return;
     check(opened->count("keys") == 1u && opened->count("routes") == 1u && opened->count("usage") == 1u &&
-          opened->count("servers") == 1u && opened->count("sign_on") == 1u && !opened->count("settings"), "counts");
+          opened->count("servers") == 1u && opened->count("sign_on") == 1u && opened->count("document_keys") == 1u && !opened->count("settings"), "counts");
 
     // Another computer with settings of its own
     const fs::path target = to / "config.json";
@@ -251,6 +256,8 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(backup::apply_restore(target).result == backup::Applied::Result::Nothing, "nothing to do");
     check(backup::prepare_restore(*opened, all, target, target_secrets, error), "prepare " + error);
     check(read(target) == before && !fs::exists(to / "keys.json"), "nothing is replaced yet");
+    // Its first document is added after the restore was prepared
+    const auto newer_document = DocumentKeys(to / "document_keys.json", target_secrets).seal("a letter", "x", error);
     check(read(to / "restore-pending" / "servers.json").find("server-secret") == std::string::npos, "no plain keys");
 
     // As if the computer had been switched off after the first file
@@ -268,6 +275,9 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(ApiKeyStore(to / "keys.json").find(secret).has_value(), "keys work");
     check(ModelRouteStore(to / "routes.json").match("fast").has_value(), "routes work");
     check(UsageStore(to / "usage.json").last_used("key_1") > 0, "usage is there");
+    DocumentKeys document_keys(to / "document_keys.json", target_secrets);
+    check(document && document_keys.open(*document, "x") == "a contract", "documents of the backup can be read");
+    check(newer_document && document_keys.open(*newer_document, "x") == "a letter", "and those that were here");
     check(read(from / "encryption_key") != read(to / "encryption_key"), "each computer has its own key");
     check(servers_file::read(read(to / "servers.json"), target_secrets).servers.at(0).api_key == "server-secret",
           "keys of servers work");

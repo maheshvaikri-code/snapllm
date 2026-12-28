@@ -6,7 +6,7 @@ const model = (id: string, type = 'llm') => ({ id, name: id, type, active: type 
 const PASSAGE = { number: 1, document_id: 'doc_1', document: 'contract.pdf', page: 2, text: 'The contract ends in May.', similarity: 0.8 };
 
 /** A server that remembers its collections */
-async function connect(page: Page, { models = [model('tiny'), model('nomic', 'embedding')], role = 'admin', scan = [] as object[] } = {}) {
+async function connect(page: Page, { models = [model('tiny'), model('nomic', 'embedding')], role = 'admin', scan = [] as object[], unreadable = 0 } = {}) {
   const collections: Array<Record<string, unknown> & { id: string; documents: Array<Record<string, unknown>> }> = [];
   const added: Array<{ name: string; text: string }> = [];
   const chats: Array<Record<string, unknown>> = [];
@@ -37,7 +37,7 @@ async function connect(page: Page, { models = [model('tiny'), model('nomic', 'em
       collections.push({ id: `col_${collections.length}`, name: body.name, embedding_model: body.embedding_model, shared: body.shared, created_at: 1, owner_name: '', can_change: true, documents: [] });
       return reply({ collection: shown(collections[collections.length - 1]) }, 201);
     }
-    if (!id) return reply({ collections: collections.map(shown).map((one) => ({ ...one, documents: undefined })) });
+    if (!id) return reply({ collections: collections.map(shown).map((one) => ({ ...one, documents: undefined })), ...(unreadable && { unreadable }) });
     const one = collections.find((other) => other.id === id);
     if (!one) return reply({ error: { message: 'Collection not found' } }, 404);
     if (part === 'documents' && body) {
@@ -171,4 +171,13 @@ test('somebody who may not load models is told whom to ask', async ({ page }) =>
   await page.goto('/documents');
   await expect(page.getByText('Ask an admin or operator')).toBeVisible();
   await expect(page.getByRole('link', { name: /^Download/ })).toHaveCount(0);
+});
+
+test('collections without their key are not hidden', async ({ page }) => {
+  await connect(page, { unreadable: 2 });
+  await page.goto('/documents');
+  await expect(page.getByText('2 collections cannot be opened')).toBeVisible();
+  await accessible(page);
+  await page.getByRole('link', { name: 'Settings page' }).click();
+  await expect(page).toHaveURL(/\/settings$/);
 });

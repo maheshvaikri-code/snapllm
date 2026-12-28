@@ -20,6 +20,7 @@
 #endif
 
 #include "snapllm/server.h"
+#include "snapllm/log_line.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/reply_parser.h"
 #include "snapllm/server_security.h"
@@ -787,10 +788,11 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     remote_->set_cloud_allowed(config_.cloud_providers);
     sign_on_ = std::make_unique<sign_on::SignOn>(access_dir / "sign_on.json", *secrets_);
 
-    documents_ = std::make_unique<DocumentStore>(fs::path(config_.workspace_root) / "documents");
+    document_keys_ = std::make_unique<DocumentKeys>(access_dir / "document_keys.json", *secrets_);
+    documents_ = std::make_unique<DocumentStore>(fs::path(config_.workspace_root) / "documents", *document_keys_);
 
     // Initialize context manager (vPID L2)
-    context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
+    context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_, *document_keys_);
 
     // Configure inference concurrency limits.  Keep the conservative serial
     // default for GPU safety, but allow an explicit deployment opt-in so a
@@ -1142,7 +1144,7 @@ void SnapLLMServer::run_with_fallback(
             lost.cost = std::exchange(stats.cost, 0.0);
             usage_->record(options.owner, model, lost);
         }
-        std::cerr << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
+        LogLine(std::cerr) << "[Routes] '" << model << "' could not answer: " << stats.error << std::endl;
         if (first_error.empty()) {
             first_error = stats.error;
             first_status = stats.error_status;
@@ -1309,12 +1311,11 @@ bool SnapLLMServer::start() {
 }
 
 void SnapLLMServer::stop() {
-    if (running_) {
-        std::cout << "\n[SnapLLM Server] Shutting down...\n";
-        svr_->stop();
-        running_ = false;
-    }
+    if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
+    svr_->stop();                      // Does nothing if it is not listening
 }
+
+void SnapLLMServer::save_usage() { usage_->flush(); }
 
 bool SnapLLMServer::is_running() const {
     return running_;
@@ -1361,7 +1362,7 @@ void SnapLLMServer::setup_middleware() {
         try {
             std::rethrow_exception(ep);
         } catch (const std::exception& e) {
-            std::cerr << "[SnapLLM Server] " << res.get_header_value("X-Request-Id")
+            LogLine(std::cerr) << "[SnapLLM Server] " << res.get_header_value("X-Request-Id")
                       << ": unhandled exception: " << e.what() << std::endl;
             send_error(res, "Internal server error", "server_error", 500);
         } catch (...) {
@@ -1759,7 +1760,7 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
 }
 
 void SnapLLMServer::setup_routes() {
-    std::cout << "[Server] Registering routes..." << std::endl;
+    LogLine() << "[Server] Registering routes..." << std::endl;
 
     // =========================================================================
     // WORKAROUND: Use catch-all POST handler due to httplib routing bug
@@ -1786,7 +1787,7 @@ void SnapLLMServer::setup_routes() {
         res.set_header("Access-Control-Max-Age", "600");
     });
 
-    std::cout << "[Server] Registered catch-all POST handler" << std::endl;
+    LogLine() << "[Server] Registered catch-all POST handler" << std::endl;
 
     // =========================================================================
     // ALL GET ROUTES
@@ -2106,7 +2107,7 @@ void SnapLLMServer::setup_routes() {
     });
 #endif
 
-    std::cout << "[Server] Registered all GET routes" << std::endl;
+    LogLine() << "[Server] Registered all GET routes" << std::endl;
 
     // =========================================================================
     // DELETE ROUTES
@@ -2120,7 +2121,7 @@ void SnapLLMServer::setup_routes() {
             return;
         }
         std::string name = *decoded_name;
-        std::cout << "[Server] DELETE model request (" << name.size()
+        LogLine() << "[Server] DELETE model request (" << name.size()
                   << " identifier bytes)" << std::endl;
 
         bool unloaded = false;
@@ -2130,18 +2131,15 @@ void SnapLLMServer::setup_routes() {
         // Check if this is a diffusion model first
         auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
         auto loaded_diffusion = diffusion_bridge->get_loaded_models();
-        std::cout << "[Server] Loaded diffusion models: ";
-        for (const auto& m : loaded_diffusion) std::cout << "'" << m << "' ";
-        std::cout << std::endl;
 
         if (diffusion_bridge->is_model_loaded(name)) {
-            std::cout << "[Server] Found in diffusion bridge, unloading..." << std::endl;
+            LogLine() << "[Server] Found in diffusion bridge, unloading..." << std::endl;
             diffusion_bridge->unload_model(name);
             unloaded = true;
             model_type = "diffusion";
-            std::cout << "[Server] Unloaded diffusion model: " << name << std::endl;
+            LogLine() << "[Server] Unloaded diffusion model: " << name << std::endl;
         } else {
-            std::cout << "[Server] Not found in diffusion bridge" << std::endl;
+            LogLine() << "[Server] Not found in diffusion bridge" << std::endl;
         }
 #endif
 
@@ -2150,19 +2148,19 @@ void SnapLLMServer::setup_routes() {
             get_multimodal_bridge()->unload();
             unloaded = true;
             model_type = "vision";
-            std::cout << "[Server] Unloaded vision model: " << name << std::endl;
+            LogLine() << "[Server] Unloaded vision model: " << name << std::endl;
         }
 #endif
 
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded) {
-            std::cout << "[Server] Checking LLM manager for: " << name << std::endl;
+            LogLine() << "[Server] Checking LLM manager for: " << name << std::endl;
             if (manager_->is_loaded(name)) {
                 manager_->unload_model(name);
                 unloaded = true;
-                std::cout << "[Server] Unloaded LLM model: " << name << std::endl;
+                LogLine() << "[Server] Unloaded LLM model: " << name << std::endl;
             } else {
-                std::cout << "[Server] Not found in LLM manager either" << std::endl;
+                LogLine() << "[Server] Not found in LLM manager either" << std::endl;
             }
         }
 
@@ -2229,7 +2227,7 @@ void SnapLLMServer::setup_routes() {
         send_error(res, "Not found: " + req.path, "not_found", 404);
     });
 
-    std::cout << "[Server] Route registration complete" << std::endl;
+    LogLine() << "[Server] Route registration complete" << std::endl;
 }
 
 // ============================================================================
@@ -3476,7 +3474,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
 
             send_json(res, dump_response(response));
 
-            std::cout << "[Server] Anthropic Messages API: Generated " << stats.generated_tokens
+            LogLine() << "[Server] Anthropic Messages API: Generated " << stats.generated_tokens
                       << " tokens in " << stats.generation_ms / 1000.0 << "s" << std::endl;
         }
 
@@ -3491,7 +3489,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         res.status = 400;
         res.set_content(dump_response(error), MIMETYPE_JSON);
     } catch (const std::exception& e) {
-        std::cerr << "[SnapLLM Server] messages request failed: "
+        LogLine(std::cerr) << "[SnapLLM Server] messages request failed: "
                   << e.what() << std::endl;
         json error = {
             {"type", "error"},
@@ -4033,23 +4031,23 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         }
 #endif
 
-        std::cout << "[Server] Loading model '" << name << "' from " << path << std::endl;
-        std::cout << "[Server] Model type string: '" << model_type_str << "'" << std::endl;
-        std::cout << "[Server] Detected type: " << model_type_to_string(detected_type) << std::endl;
+        LogLine() << "[Server] Loading model '" << name << "' from " << path << std::endl;
+        LogLine() << "[Server] Model type string: '" << model_type_str << "'" << std::endl;
+        LogLine() << "[Server] Detected type: " << model_type_to_string(detected_type) << std::endl;
         if (detected_type == ModelType::VIDEO_DIFFUSION) {
             send_error(res, "Video models are not supported in this build", "not_supported", 501);
             return;
         }
         if (is_multifile) {
-            std::cout << "[Server] Multi-file model detected:" << std::endl;
-            std::cout << "[Server]   VAE: " << vae_path << std::endl;
-            std::cout << "[Server]   T5XXL: " << t5xxl_path << std::endl;
-            if (!clip_l_path.empty()) std::cout << "[Server]   CLIP-L: " << clip_l_path << std::endl;
-            if (!clip_g_path.empty()) std::cout << "[Server]   CLIP-G: " << clip_g_path << std::endl;
-            if (!clip_vision_path.empty()) std::cout << "[Server]   CLIP-Vision: " << clip_vision_path << std::endl;
+            LogLine() << "[Server] Multi-file model detected:" << std::endl;
+            LogLine() << "[Server]   VAE: " << vae_path << std::endl;
+            LogLine() << "[Server]   T5XXL: " << t5xxl_path << std::endl;
+            if (!clip_l_path.empty()) LogLine() << "[Server]   CLIP-L: " << clip_l_path << std::endl;
+            if (!clip_g_path.empty()) LogLine() << "[Server]   CLIP-G: " << clip_g_path << std::endl;
+            if (!clip_vision_path.empty()) LogLine() << "[Server]   CLIP-Vision: " << clip_vision_path << std::endl;
         }
         if (!mmproj_path.empty()) {
-            std::cout << "[Server] Vision projector: " << mmproj_path << std::endl;
+            LogLine() << "[Server] Vision projector: " << mmproj_path << std::endl;
         }
         std::cout.flush();
 
@@ -4058,10 +4056,10 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         bool loaded_as_text = false;
 
 #ifdef SNAPLLM_HAS_DIFFUSION
-        std::cout << "[Server] DIFFUSION SUPPORT ENABLED" << std::endl;
+        LogLine() << "[Server] DIFFUSION SUPPORT ENABLED" << std::endl;
         // Route diffusion models to shared DiffusionBridge
         if (detected_type == ModelType::IMAGE_DIFFUSION || detected_type == ModelType::VIDEO_DIFFUSION) {
-            std::cout << "[Server] Routing to DiffusionBridge..." << std::endl;
+            LogLine() << "[Server] Routing to DiffusionBridge..." << std::endl;
             manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
             auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
 
@@ -4085,19 +4083,19 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             }
 
             if (success) {
-                std::cout << "[Server] Diffusion model loaded via DiffusionBridge" << std::endl;
+                LogLine() << "[Server] Diffusion model loaded via DiffusionBridge" << std::endl;
             } else {
-                std::cout << "[Server] DiffusionBridge failed to load model" << std::endl;
+                LogLine() << "[Server] DiffusionBridge failed to load model" << std::endl;
             }
         } else
 #else
-        std::cout << "[Server] DIFFUSION SUPPORT DISABLED - compiling without SNAPLLM_HAS_DIFFUSION" << std::endl;
+        LogLine() << "[Server] DIFFUSION SUPPORT DISABLED - compiling without SNAPLLM_HAS_DIFFUSION" << std::endl;
 #endif
         {
 #ifdef SNAPLLM_HAS_MULTIMODAL
             // Check if this is a vision/multimodal model with projector
             if (!mmproj_path.empty() && detected_type == ModelType::MULTIMODAL_VL) {
-                std::cout << "[Server] Routing to MultimodalBridge (vision model)..." << std::endl;
+                LogLine() << "[Server] Routing to MultimodalBridge (vision model)..." << std::endl;
                 auto* multimodal_bridge = get_multimodal_bridge();
 
                 // Configure multimodal model
@@ -4130,15 +4128,15 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 success = multimodal_bridge->load_model(mm_config);
 
                 if (success) {
-                    std::cout << "[Server] Vision model loaded via MultimodalBridge" << std::endl;
-                    std::cout << "[Server] Vision support: " << (multimodal_bridge->supports_vision() ? "yes" : "no") << std::endl;
+                    LogLine() << "[Server] Vision model loaded via MultimodalBridge" << std::endl;
+                    LogLine() << "[Server] Vision support: " << (multimodal_bridge->supports_vision() ? "yes" : "no") << std::endl;
                 } else {
-                    std::cout << "[Server] MultimodalBridge failed to load vision model" << std::endl;
+                    LogLine() << "[Server] MultimodalBridge failed to load vision model" << std::endl;
                 }
             } else
 #endif
             {
-                std::cout << "[Server] Routing to ModelManager (llama.cpp)..." << std::endl;
+                LogLine() << "[Server] Routing to ModelManager (llama.cpp)..." << std::endl;
                 // Regular LLM models go through ModelManager
                 success = manager_->load_model(
                     name, path, false, DomainType::General,
@@ -4166,7 +4164,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                         500);
                     return;
                 }
-                if (active) std::cout << "[Server] Auto-switched to model: " << name << std::endl;
+                if (active) LogLine() << "[Server] Auto-switched to model: " << name << std::endl;
             }
 
             json response = {
@@ -4183,7 +4181,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 {"active", active}
             };
             send_json(res, dump_response(response), 201);
-            std::cout << "[Server] Model '" << name << "' loaded in " << load_time_ms << "ms" << std::endl;
+            LogLine() << "[Server] Model '" << name << "' loaded in " << load_time_ms << "ms" << std::endl;
         } else {
             if (detected_type == ModelType::MULTIMODAL_VL && !mmproj_path.empty()) {
 #ifdef SNAPLLM_HAS_MULTIMODAL
@@ -4252,7 +4250,7 @@ void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Re
                 {"switch_time_ms", switch_time_ms}
             };
             send_json(res, dump_response(response));
-            std::cout << "[Server] Switched to '" << name << "' in " << switch_time_ms << "ms" << std::endl;
+            LogLine() << "[Server] Switched to '" << name << "' in " << switch_time_ms << "ms" << std::endl;
         } else {
             send_error(res, "Model not found: " + name, "not_found", 404);
         }
@@ -4291,7 +4289,7 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
             diffusion_bridge->unload_model(name);
             unloaded = true;
             model_type = "diffusion";
-            std::cout << "[Server] Unloaded diffusion model: " << name << std::endl;
+            LogLine() << "[Server] Unloaded diffusion model: " << name << std::endl;
         }
 #endif
 
@@ -4300,7 +4298,7 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
             get_multimodal_bridge()->unload();
             unloaded = true;
             model_type = "vision";
-            std::cout << "[Server] Unloaded vision model: " << name << std::endl;
+            LogLine() << "[Server] Unloaded vision model: " << name << std::endl;
         }
 #endif
 
@@ -4308,7 +4306,7 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
         if (!unloaded && manager_->is_loaded(name)) {
             manager_->unload_model(name);
             unloaded = true;
-            std::cout << "[Server] Unloaded LLM model: " << name << std::endl;
+            LogLine() << "[Server] Unloaded LLM model: " << name << std::endl;
         }
 
         if (unloaded) {
@@ -4364,7 +4362,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
         }
         path = canonical->string();
 
-        std::cout << "[Server] Scanning folder: " << path << std::endl;
+        LogLine() << "[Server] Scanning folder: " << path << std::endl;
 
         // Check if path exists
         if (!fs::exists(path)) {
@@ -4446,7 +4444,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
         };
 
         send_json(res, dump_response(response));
-        std::cout << "[Server] Found " << models.size() << " models in " << path << std::endl;
+        LogLine() << "[Server] Found " << models.size() << " models in " << path << std::endl;
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -5175,7 +5173,7 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
                 send_error(res, "Failed to save generated image", "save_failed", 500);
                 return;
             }
-            std::cout << "[Server] Image saved to: " << image_path << std::endl;
+            LogLine() << "[Server] Image saved to: " << image_path << std::endl;
         }
 
         // Build full URL for frontend (needs base URL)
@@ -5443,7 +5441,7 @@ void SnapLLMServer::send_internal_error(
     httplib::Response& res,
     const char* operation,
     const std::exception& error) {
-    std::cerr << "[SnapLLM Server] " << res.get_header_value("X-Request-Id") << ": " << operation << " failed: "
+    LogLine(std::cerr) << "[SnapLLM Server] " << res.get_header_value("X-Request-Id") << ": " << operation << " failed: "
               << error.what() << std::endl;
     send_error(res, "Internal server error", "server_error", 500);
 }
@@ -5573,7 +5571,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
 
         spec.config.compress_on_store = body.value("compress", false);
 
-        std::cout << "[Server] Ingesting context for model '" << model_id << "'"
+        LogLine() << "[Server] Ingesting context for model '" << model_id << "'"
                   << " (" << content.size() << " chars)" << std::endl;
 
         auto start_time = std::chrono::high_resolution_clock::now();
@@ -5626,7 +5624,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
         };
 
         send_json(res, dump_response(response), outcome.reused ? 200 : 201);
-        std::cout << "[Server] Context '" << handle.id << "' ingested in " << ingest_time_ms << "ms" << std::endl;
+        LogLine() << "[Server] Context '" << handle.id << "' ingested in " << ingest_time_ms << "ms" << std::endl;
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
@@ -5679,6 +5677,7 @@ void SnapLLMServer::handle_context_list(const httplib::Request& req, httplib::Re
             {"count", contexts_array.size()},
             {"total_memory_mb", context_manager_->memory_usage() / (1024.0 * 1024.0)}
         };
+        if (context_manager_->unreadable() > 0) response["unreadable"] = context_manager_->unreadable();
 
         send_json(res, dump_response(response));
 
@@ -5805,7 +5804,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
             config.context_size = config_.chat_context_size;
         }
 
-        std::cout << "[Server] Query with context '" << context_id
+        LogLine() << "[Server] Query with context '" << context_id
                   << "' (" << query.size() << " bytes)" << std::endl;
 
         const auto error_status = [](ContextQueryResult::Status status) {
@@ -5915,7 +5914,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
         record(result, total_time_ms);
         send_json(res, dump_response(to_json(result, total_time_ms)));
 
-        std::cout << "[Server] Query completed in " << total_time_ms << "ms"
+        LogLine() << "[Server] Query completed in " << total_time_ms << "ms"
                   << (result.cache_hit ? " (cache hit)" : "") << std::endl;
 
     } catch (const json::exception&) {
@@ -5947,7 +5946,7 @@ void SnapLLMServer::handle_context_delete(const httplib::Request& req, httplib::
                 {"remaining_contexts", context_manager_->count()}
             };
             send_json(res, dump_response(response));
-            std::cout << "[Server] Context '" << context_id << "' deleted" << std::endl;
+            LogLine() << "[Server] Context '" << context_id << "' deleted" << std::endl;
         } else {
             send_error(res, "Failed to delete context: " + context_id, "delete_failed", 500);
         }
@@ -5985,7 +5984,7 @@ void SnapLLMServer::handle_context_promote(const httplib::Request& req, httplib:
                 {"memory_mb", status.memory_bytes / (1024.0 * 1024.0)}
             };
             send_json(res, dump_response(response));
-            std::cout << "[Server] Context '" << context_id << "' promoted to " << target_tier << " tier" << std::endl;
+            LogLine() << "[Server] Context '" << context_id << "' promoted to " << target_tier << " tier" << std::endl;
         } else {
             const auto current = context_manager_->get_status(handle).tier;
             const bool possible = (target_tier == "hot" && current != "hot") ||
@@ -6031,7 +6030,7 @@ void SnapLLMServer::handle_context_demote(const httplib::Request& req, httplib::
                 {"is_loaded", context_manager_->is_loaded(handle)}
             };
             send_json(res, dump_response(response));
-            std::cout << "[Server] Context '" << context_id << "' demoted to " << target_tier << " tier" << std::endl;
+            LogLine() << "[Server] Context '" << context_id << "' demoted to " << target_tier << " tier" << std::endl;
         } else {
             const auto current = context_manager_->get_status(handle).tier;
             const bool possible = (target_tier == "cold" && current != "cold") ||

@@ -123,7 +123,7 @@ until an admin allows them.
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
-| **Encryption** (new) | Keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Encryption** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
 | **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
@@ -387,6 +387,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   was needed for every message before.
 - **Ranking** (27 December): sorting 10 passages of our guides took 0.25 s with
   bge-reranker-v2-m3 (Q8_0) and 0.33 s with Qwen3-Reranker 0.6B (Q8_0).
+- **Saved contexts** (28 December, middle of 5 runs): a document with 6,600 tokens and Qwen3 0.6B (Q8_0)
+  takes 384 MB. Loading it from the disk takes 0.21 s, including decryption, instead of about 2 s for
+  reading it again. Version 1.18.1 without encryption needed 0.20 s.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -940,7 +943,7 @@ Request:
 }
 ```
 
-The context is saved on disk and survives a restart. How long the document can be
+The context is saved encrypted on disk and survives a restart. How long the document can be
 depends on Conversation Size in Settings.
 
 Response:
@@ -1022,7 +1025,7 @@ SnapLLM_Workspace/
 |-- index.json                 # Known models
 |-- <model>/<precision>/
 |   `-- workspace.bin          # Managed by SnapLLM
-`-- contexts/                  # Saved documents
+`-- contexts/                  # Saved documents, encrypted
     |-- metadata/
     `-- hot/  warm/  cold/
 ```
@@ -1209,7 +1212,7 @@ Options:
 | `SNAPLLM_CONFIG_PATH` | Server config file path | Platform default |
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
-| `SNAPLLM_ENCRYPTION_KEY_FILE` | File with the key that encrypts the keys of other servers | `encryption_key` in the config folder |
+| `SNAPLLM_ENCRYPTION_KEY_FILE` | File with the key that encrypts the keys of other servers, documents and contexts | `encryption_key` in the config folder |
 | `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots for images, contexts and different models; bounded by HTTP workers and defaults to 1 for GPU safety. Chats with one model share a slot | `1` |
 
 ### Changing Settings from the UI

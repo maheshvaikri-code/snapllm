@@ -285,7 +285,9 @@ export default function Documents() {
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
   const { data: models } = useModels();
-  const { data: collections, error, isLoading } = useQuery({ queryKey: ['collections'], queryFn: listCollections, retry: false });
+  const { data, error, isLoading } = useQuery({ queryKey: ['collections'], queryFn: listCollections, retry: false });
+  const collections = data?.collections;
+  const unreadable = data?.unreadable ?? 0;
   const embedding = (models?.models ?? []).filter((model) => model.status === 'loaded' && isEmbeddingModel(model)).map(({ id }) => id);
   const open = params.get('collection');
   const show = (id: string | null) => setParams(id ? { collection: id } : {});
@@ -308,6 +310,13 @@ export default function Documents() {
       {open ? <Collection key={open} id={open} onClose={() => show(null)} /> : (
         <>
           {error && <Alert variant="error">{handleApiError(error)}</Alert>}
+          {unreadable > 0 && (
+            <Alert variant="warning" title={`${count(unreadable, 'collection')} cannot be opened`}>
+              The key for these documents is missing, or their files are damaged. If you have a backup from the computer
+              they come from, restore the part "Key for documents" on the <Link to="/settings" className="underline">Settings page</Link>.
+              Nothing was deleted.
+            </Alert>
+          )}
           {isLoading && <div className="flex justify-center py-16"><Spinner /></div>}
           {collections?.length === 0 && embedding.length > 0 && (
             <Card>

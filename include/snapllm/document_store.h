@@ -3,11 +3,12 @@
  * @brief Collections of documents that can be searched, in private files
  *
  * Each collection is a folder with collection.json and one file for each document, which
- * holds its text and vectors. Documents are read into memory when they are searched.
+ * holds its text and vectors. All of them are encrypted. Documents are read into memory when they are searched.
  */
 
 #pragma once
 
+#include "snapllm/document_keys.h"
 #include "snapllm/document_search.h"
 
 #include <cstddef>
@@ -56,7 +57,7 @@ public:
     static constexpr size_t kMaxPassagesOfOwner = 200'000;
     static constexpr size_t kMaxMemory = 512 * 1024 * 1024; ///< Collections that were not used lately are dropped
 
-    explicit DocumentStore(std::filesystem::path folder, size_t max_memory = kMaxMemory);
+    DocumentStore(std::filesystem::path folder, DocumentKeys& keys, size_t max_memory = kMaxMemory);
 
     std::vector<DocumentCollection> list() const;
     std::optional<DocumentCollection> find(const std::string& id) const;
@@ -81,6 +82,8 @@ public:
     /// All documents of a collection, ready for a search.
     std::optional<std::vector<std::shared_ptr<const Document>>> open(const std::string& id, std::string& error);
 
+    /// Collections that are on disk but cannot be read, for example without their key.
+    size_t unreadable() const { return unreadable_; }
     /// Bytes of the documents in memory.
     size_t memory() const;
 
@@ -92,13 +95,19 @@ private:
     };
     std::filesystem::path file_of(const std::string& id, const std::string& document) const;
     bool save(const DocumentCollection& collection, std::string& error) const;
+    bool save_document(const std::string& id, const Document& document, std::string& error) const;
+    std::optional<Document> read_document(const std::string& id, const std::string& document) const;
+    /// Development versions saved collections readable.
+    void encrypt_earlier_files(const DocumentCollection& collection) const;
     /// Keeps a document in memory. Needs mutex_.
     void keep(const std::string& id, const std::shared_ptr<const Document>& document, size_t bytes);
     void forget(const std::string& id, const std::string& document);
     void free_memory(const std::string& in_use);
 
     const std::filesystem::path folder_;
+    DocumentKeys& keys_;
     const size_t max_memory_;
+    size_t unreadable_ = 0;
     mutable std::mutex mutex_;
     std::mutex reading_mutex_;     ///< Taken before mutex_: files are read by one request at a time
     std::map<std::string, DocumentCollection> collections_;

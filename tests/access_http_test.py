@@ -68,7 +68,7 @@ class Server:
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
         env.update(settings or {})
-        self.binary, self.env = binary, env
+        self.binary, self.env, self.workspace = binary, env, pathlib.Path(workspace)
         self.log = open(home / "server.log", "ab")
         self.process = subprocess.Popen(
             [binary, "--server", "--host", host, "--port", str(self.port), "--workspace-root", str(workspace)],
@@ -829,6 +829,8 @@ def check_documents_again(server, mine, load, workspace):
     if os.name != "nt":
         files = [p for p in (workspace / "documents").rglob("*") if p.is_file()]
         check(len(files) == 3 and all(p.stat().st_mode & 0o077 == 0 for p in files), "private files of documents", files)
+        content = b"".join(p.read_bytes() for p in files)
+        check(b"thing number" not in content and b"created_at" not in content, "documents are encrypted")
     call("POST", "/api/v1/models/load", load, ADMIN)
     status, reply, _ = call("POST", mine + "/search", {"question": "thing number 888"})
     check(status == 200 and any("888" in p["text"] for p in reply["passages"]), "search after a restart", reply)
@@ -1636,6 +1638,80 @@ def check_hybrid_model(server, models):
     check(ask(first)[1] > 0, "bookmarks work without guessing")
 
 
+def check_orderly_stop(binary, home, workspace, model):
+    """Stopping lets a reply end, saves its usage, and does not wait forever."""
+    if os.name == "nt":
+        return                         # Windows ends other programs without asking them
+    home.mkdir()
+    server = Server(binary, home, workspace, ADMIN)
+    server.call("POST", "/api/v1/models/load", {"model_id": "small", "file_path": str(model)}, ADMIN)
+
+    def stream(server, tokens):
+        connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=60)
+        connection.request("POST", "/v1/chat/completions", json.dumps({
+            "model": "small", "messages": [{"role": "user", "content": "Tell a story."}], "stream": True,
+            "max_tokens": tokens, "temperature": 0}), {"Content-Type": "application/json", "Authorization": "Bearer " + ADMIN})
+        reply = connection.getresponse()
+        return connection, reply, reply.read(20)
+
+    connection, reply, start = stream(server, 100)
+    server.process.terminate()
+    text = (start + reply.read()).decode()
+    check("data: [DONE]" in text and "error" not in text, "a reply that is being written ends normally", text[-200:])
+    connection.close()
+    check(server.process.wait(10) == 0, "exit code of an orderly stop", server.process.returncode)
+    server.log.close()
+
+    server = Server(binary, home, workspace, ADMIN)
+    rows = server.call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"]
+    check(sum(row["requests"] for row in rows) == 1 and rows[0]["output_tokens"] > 0, "usage from just before the stop", rows)
+    server.stop()
+    check(server.process.returncode == 0, "exit code without requests", server.process.returncode)
+
+    # A server that never answers must not keep SnapLLM from stopping
+    asked, finished = threading.Event(), threading.Event()
+
+    class Silent(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            text = json.dumps({"object": "list", "data": [{"id": "any", "object": "model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+
+        def do_POST(self):
+            asked.set()
+            finished.wait(30)
+
+        def log_message(self, *_):
+            pass
+
+    silent = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+    silent.daemon_threads = True
+    threading.Thread(target=silent.serve_forever, daemon=True).start()
+    server = Server(binary, home, workspace, ADMIN)
+    server.call("POST", "/api/v1/servers", {"name": "silent", "url": f"http://127.0.0.1:{silent.server_port}"}, ADMIN)
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=60)
+    connection.request("POST", "/v1/chat/completions", json.dumps({
+        "model": "silent/any", "messages": [{"role": "user", "content": "Hello"}]}),
+        {"Content-Type": "application/json", "Authorization": "Bearer " + ADMIN})
+    check(asked.wait(10), "the silent server was asked")
+    started = time.time()
+    server.process.terminate()
+    try:
+        server.process.wait(20)
+    except subprocess.TimeoutExpired:
+        server.process.kill()
+    check(server.process.returncode == 0 and 5 < time.time() - started < 10, "stops in time for Docker",
+          (server.process.returncode, time.time() - started))
+    connection.close()
+    finished.set()
+    silent.shutdown()
+    silent.server_close()
+    server.log.close()
+
+
 def check_accounting(server, model):
     call = server.call
     status, reply, _ = call("POST", "/api/v1/models/load",
@@ -2037,6 +2113,10 @@ def check_contexts(server):
     check([c["context_id"] for c in call("GET", "/api/v1/contexts?tier=hot")[1]["contexts"]] == [made["context_id"]],
           "list of contexts")
     check(call("GET", path)[1]["context"]["name"] == "Dog", "details of a context")
+    files = [p for p in server.workspace.rglob(made["context_id"] + ".*") if p.is_file()]
+    check(len(files) == 2 and not any(b"content_hash" in p.read_bytes() or b"SKVC" in p.read_bytes()[:300] for p in files),
+          "contexts are encrypted", files)
+    check(os.name == "nt" or all(p.stat().st_mode & 0o077 == 0 for p in files), "private files of contexts", files)
     ask = {"query": "a", "max_tokens": 5}
     status, answer = call("POST", path + "/query", ask)
     check(status == 200 and answer["usage"]["generated_tokens"] > 0, "ask about a context", answer)
@@ -2121,6 +2201,8 @@ def main():
             check_hybrid_model(server, hybrid_home / "workspace" / "models")
         finally:
             server.stop()
+        if model:
+            check_orderly_stop(binary, home / "stopping", workspace, local)
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
         check_first_start(binary, home)

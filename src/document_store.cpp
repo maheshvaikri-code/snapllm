@@ -1,4 +1,5 @@
 #include "snapllm/document_store.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -19,7 +20,8 @@ namespace {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
-constexpr int kFileVersion = 1;
+constexpr int kFileVersion = 1;        ///< Of the content
+constexpr int kSealedVersion = 2;      ///< Of collection.json, whose content is encrypted
 constexpr const char* kIndexFile = "collection.json";
 constexpr const char* kDocumentEnding = ".document";
 constexpr const char* kCollectionStart = "col_";
@@ -78,6 +80,12 @@ std::string read_file(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
+// A file only opens in its own place, so that nobody can exchange them
+std::string context_of(const std::string& collection) { return "collection " + collection; }
+std::string context_of(const std::string& collection, const std::string& document) {
+    return "document " + collection + " " + document;
+}
+
 }  // namespace
 
 uint64_t DocumentCollection::passages() const {
@@ -133,8 +141,8 @@ std::optional<Document> document_from_file(const std::string& content) {
     }
 }
 
-DocumentStore::DocumentStore(fs::path folder, size_t max_memory)
-    : folder_(std::move(folder)), max_memory_(max_memory) {
+DocumentStore::DocumentStore(fs::path folder, DocumentKeys& keys, size_t max_memory)
+    : folder_(std::move(folder)), keys_(keys), max_memory_(max_memory) {
     std::error_code error;
     for (const auto& entry : fs::directory_iterator(folder_, error)) {
         const std::string id = entry.path().filename().string();
@@ -148,13 +156,23 @@ DocumentStore::DocumentStore(fs::path folder, size_t max_memory)
         }
         std::set<std::string> known{kIndexFile};
         try {
-            auto collection = from_json(json::parse(read_file(index)));
+            json content = json::parse(read_file(index));
+            const bool sealed = content.is_object() && content.value("version", json()) == json(kSealedVersion);
+            if (sealed) {
+                const auto data = encryption::from_base64(content.at("sealed").get_ref<const std::string&>());
+                const auto plain = data ? keys_.open(*data, context_of(id)) : std::nullopt;
+                if (!plain) throw std::runtime_error("its key is missing, or it was changed");
+                content = json::parse(*plain);
+            }
+            auto collection = from_json(content);
             if (collection.id != id) throw std::runtime_error("wrong id");
+            if (!sealed) encrypt_earlier_files(collection);
             for (const auto& document : collection.documents) known.insert(document.id + kDocumentEnding);
             collections_.emplace(id, std::move(collection));
         } catch (const std::exception& e) {
-            std::cerr << "[Documents] " << index << " could not be read: " << e.what() << ". "
-                      << saved_file::problem(index, kFileVersion) << std::endl;
+            ++unreadable_;
+            LogLine(std::cerr) << "[Documents] " << index << " could not be read: " << e.what() << ". "
+                      << saved_file::problem(index, kSealedVersion) << std::endl;
             continue;
         }
         // Left over if SnapLLM was stopped while it saved or deleted a document
@@ -173,9 +191,37 @@ fs::path DocumentStore::file_of(const std::string& id, const std::string& docume
 }
 
 bool DocumentStore::save(const DocumentCollection& collection, std::string& error) const {
-    if (security::write_private_file(folder_ / collection.id / kIndexFile, dump(to_json(collection)) + "\n")) return true;
+    const auto sealed = keys_.seal(dump(to_json(collection)), context_of(collection.id), error);
+    if (!sealed) return false;
+    const json content = {{"version", kSealedVersion}, {"sealed", encryption::to_base64(*sealed)}};
+    if (security::write_private_file(folder_ / collection.id / kIndexFile, content.dump() + "\n")) return true;
     error = "The documents could not be saved. Is the disk full?";
     return false;
+}
+
+bool DocumentStore::save_document(const std::string& id, const Document& document, std::string& error) const {
+    const auto sealed = keys_.seal(document_to_file(document), context_of(id, document.id), error);
+    if (!sealed) return false;
+    if (security::write_private_file(file_of(id, document.id), *sealed)) return true;
+    error = "The document could not be saved. Is the disk full?";
+    return false;
+}
+
+std::optional<Document> DocumentStore::read_document(const std::string& id, const std::string& document) const {
+    const auto plain = keys_.open(read_file(file_of(id, document)), context_of(id, document));
+    return plain ? document_from_file(*plain) : std::nullopt;
+}
+
+void DocumentStore::encrypt_earlier_files(const DocumentCollection& collection) const {
+    std::string error;
+    for (const auto& info : collection.documents) {
+        // After an interruption, some are encrypted already
+        const auto document = document_from_file(read_file(file_of(collection.id, info.id)));
+        if (document && document->id == info.id && !save_document(collection.id, *document, error)) {
+            throw std::runtime_error(error);
+        }
+    }
+    if (!save(collection, error)) throw std::runtime_error(error);
 }
 
 std::vector<DocumentCollection> DocumentStore::list() const {
@@ -245,7 +291,7 @@ bool DocumentStore::remove(const std::string& id, std::string& error) {
     collections_.erase(id);
     loaded_.erase(id);
     fs::remove_all(folder_ / id, failed);
-    if (failed) std::cerr << "[Documents] Some files of a deleted collection are left until the next start\n";
+    if (failed) LogLine(std::cerr) << "[Documents] Some files of a deleted collection are left until the next start\n";
     return true;
 }
 
@@ -270,7 +316,8 @@ std::optional<DocumentInfo> DocumentStore::add(const std::string& id, Document d
     if (!find(id)) return std::nullopt;
     const fs::path file = file_of(id, info.id);
     std::error_code ignored;
-    const bool written = security::write_private_file(file, document_to_file(document));
+    std::string not_written;
+    const bool written = save_document(id, document, not_written);
     const auto kept = std::make_shared<const Document>(std::move(document));
     const size_t bytes = kept->memory();
 
@@ -286,7 +333,7 @@ std::optional<DocumentInfo> DocumentStore::add(const std::string& id, Document d
             return std::nullopt;
         };
         if (found == collections_.end()) return refuse({});
-        if (!written) return refuse("The document could not be saved. Is the disk full?");
+        if (!written) return refuse(not_written);
         DocumentCollection changed = found->second;
         const std::string wrong_model = mismatch(changed, model_hash, dimensions);
         if (!wrong_model.empty()) return refuse(wrong_model);
@@ -374,7 +421,7 @@ std::optional<std::vector<std::shared_ptr<const Document>>> DocumentStore::open(
     std::lock_guard<std::mutex> reading(reading_mutex_);
     if (!collect()) return std::nullopt;  // Another request may have read them
     for (const auto& info : missing) {
-        auto document = document_from_file(read_file(file_of(id, info.id)));
+        auto document = read_document(id, info.id);
         std::shared_ptr<const Document> ready;
         if (document && document->id == info.id) ready = std::make_shared<const Document>(std::move(*document));
         const size_t bytes = ready ? ready->memory() : 0;

@@ -32,6 +32,8 @@ set(SNAPLLM_SOURCES
     chat_engine.cpp             # Several chats with one model at the same time
     document_search.cpp         # Passages of documents that fit a question
     document_store.cpp          # Collections of documents on disk
+    document_keys.cpp           # Encrypts them, and contexts
+    context_file.cpp            # Saved contexts, encrypted
     draft.cpp                   # Guesses how a reply goes on
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
@@ -327,10 +329,12 @@ if(BUILD_TESTING)
     target_include_directories(snapllm_ranking_request_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_document_search_test
         ${CMAKE_SOURCE_DIR}/tests/document_search_test.cpp
+        document_keys.cpp
         document_search.cpp
         document_store.cpp
+        server_limits.cpp
     )
-    target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security)
+    target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security snapllm_encryption)
     if(MSVC)
         target_compile_options(snapllm_document_search_test PRIVATE /utf-8)  # For signs of other languages
     endif()
@@ -360,6 +364,7 @@ if(BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/tests/backup_test.cpp
         access_control.cpp
         backup.cpp
+        document_keys.cpp
         load_balancing.cpp
         model_routes.cpp
         remote_address.cpp
@@ -499,6 +504,9 @@ if(BUILD_TESTING)
         add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
         set_tests_properties(access_http PROPERTIES TIMEOUT 180)
+        # Both compute with a model on all cores. At the same time, their threads block each other
+        # and each takes several times as long.
+        set_tests_properties(access_http context_model PROPERTIES RESOURCE_LOCK inference)
     endif()
 
     add_executable(snapllm_prefetch_engine_test
