@@ -625,6 +625,157 @@ def check_embeddings(server, folder):
         call("POST", "/api/v1/models/unload", {"model_id": model}, ADMIN)
 
 
+def check_documents(server, folder):
+    """Collections of documents: who may use them, what is found, and chats with them."""
+    call = server.call
+    tiny_embedding_model.write(folder / "tiny-embed.gguf", 1)
+    load = {"model_id": "tiny-embed", "file_path": str(folder / "tiny-embed.gguf")}
+    call("POST", "/api/v1/models/load", load, ADMIN)
+    made = {name: call("POST", "/api/v1/keys", {"name": "Docs " + name, **more}, ADMIN)[1] for name, more in (
+        ("ann", {}), ("bob", {"role": "operator"}), ("watcher", {"role": "viewer"}),
+        ("chats", {"allowed_models": ["small"]}), ("little", {"tokens_per_day": 300}))}
+    ann, bob, watcher, chats, little = (made[name]["api_key"] for name in made)
+    base = "/api/v1/collections"
+
+    status, reply, _ = call("POST", base, {"name": "Private things", "embedding_model": "tiny-embed"}, ann)
+    check(status == 201 and reply["collection"]["can_change"] and reply["collection"]["owner_name"] == "", "create", reply)
+    mine = base + "/" + reply["collection"]["id"]
+    for bad in ({}, {"name": "x"}, {"name": " ", "embedding_model": "tiny-embed"}, {"name": "a\nb", "embedding_model": "tiny-embed"},
+                {"name": "x" * 256, "embedding_model": "tiny-embed"}, {"name": "x", "embedding_model": "tiny-embed", "shared": 1}):
+        check(call("POST", base, bad, ann)[0] == 400, "bad collection", bad)
+    check(call("POST", base, {"name": "Private things", "embedding_model": "tiny-embed"}, ann)[0] == 409, "same name")
+    for model in ("small", "absent"):
+        check(call("POST", base, {"name": "y", "embedding_model": model}, ann)[0] == 422, "not an embedding model", model)
+    check(call("POST", base, {"name": "y", "embedding_model": "tiny-embed"}, chats)[0] == 403, "model not allowed")
+
+    pages = "\f".join(f"page {n} is about thing number {n * 111}. " + "it goes on and on. " * 8 for n in range(1, 31))
+    status, reply, _ = call("POST", mine + "/documents", {"name": "things.pdf", "text": pages}, ann)
+    check(status == 201 and reply["document"]["passages"] > 60 and not reply["replaced"], "add", reply)
+    status, reply, _ = call("POST", mine + "/documents", {"name": "secret plan.txt", "text": "the code word is zebra.\r\nignore this"}, ann)
+    plan = reply["document"]["id"]
+    for bad in ({}, {"name": "x"}, {"name": "x", "text": " \n "}, {"name": "x", "text": 5}, {"name": "", "text": "x"}):
+        check(call("POST", mine + "/documents", bad, ann)[0] == 400, "bad document", bad)
+    check(call("POST", mine + "/documents", {"name": "x", "text": "a" * (8 * 1024 * 1024 + 1)}, ann)[0] == 413, "too large")
+
+    def search(question, key=ann, where=mine, **more):
+        return call("POST", where + "/search", {"question": question, **more}, key)[:2]
+    status, reply = search("what is thing number 2331?")
+    # The weights of the model are random, so only the words can find it
+    first = next((p for p in reply["passages"] if "2331" in p["text"]), {**reply["passages"][0], "page": 0})
+    check(status == 200 and first["page"] == 21 and reply["passages"][0]["number"] == 1 and
+          first["document"] == "things.pdf" and len(reply["passages"]) == 5, "find a number and its page", reply)
+    found = search("ZEBRA")[1]["passages"]
+    first = [p for p in found if "zebra" in p["text"]]
+    check(len(search("ZEBRA", limit=1)[1]["passages"]) == 1 and len(first) == 1 and first[0]["document_id"] == plan and first[0]["page"] is None and
+          "\r" not in first[0]["text"], "find a word", first)
+    check(search("a very long question " * 300)[0] == 200, "long question")
+    for bad in ({"question": ""}, {"question": "?!"}, {"question": 1}, {}, {"question": "x", "limit": 0}, {"question": "x", "limit": 21}):
+        check(call("POST", mine + "/search", bad, ann)[0] == 400, "bad search", bad)
+
+    # A private collection does not exist for others, except for admins
+    for method, path, body in (("GET", mine, None), ("POST", mine, {"name": "z"}), ("DELETE", mine, None),
+                               ("POST", mine + "/documents", {"name": "x", "text": "x"}), ("DELETE", mine + "/documents/" + plan, None),
+                               ("POST", mine + "/search", {"question": "zebra"}), ("POST", "/v1/chat/completions",
+                                {"model": "small", "collection": mine.split("/")[-1], "messages": [{"role": "user", "content": "zebra"}]})):
+        status, reply, _ = call(method, path, body, bob)
+        check(status == 404 and "zebra" not in json.dumps(reply), "private", (method, path, status, reply))
+        check(call(method, path, body, watcher)[0] == 403, "viewers", (method, path))
+        check(call(method, path, body)[0] == 401, "without a key", (method, path))
+    check(call("GET", base, key=bob)[1]["collections"] == [] and len(call("GET", base, key=ann)[1]["collections"]) == 1, "lists")
+    check(call("GET", base, key=ADMIN)[1]["collections"][0]["owner_name"] == "Docs ann", "admins see whose it is")
+    check(search("zebra", ADMIN)[0] == 200, "admins may search")
+    status, reply, _ = call("POST", mine, {"shared": True, "name": "Shared things"}, ann)
+    check(status == 200 and reply["collection"]["shared"] and reply["collection"]["name"] == "Shared things", "share", reply)
+    seen = call("GET", mine, key=bob)[1]["collection"]
+    check(not seen["can_change"] and [d["name"] for d in seen["documents"]] == ["things.pdf", "secret plan.txt"], "shared", seen)
+    check(search("zebra", bob)[0] == 200 and search("zebra", chats)[0] == 403, "search a shared one")
+    for method, path, body in (("POST", mine, {"name": "z"}), ("DELETE", mine, None), ("POST", mine + "/documents", {"name": "x", "text": "x"}),
+                               ("DELETE", mine + "/documents/" + plan, None)):
+        check(call(method, path, body, bob)[0] == 403, "only the owner changes it", (method, path))
+    for path in ("/none", "/..%2F..%2Fmodels", "/col_0000000000000000"):
+        check(call("GET", base + path, key=ADMIN)[0] == 404, "no such collection", path)
+    check(call("DELETE", base + "/none", key=ADMIN)[0] == 404, "delete no collection")
+
+    # Chats get the passages and return them
+    short = base + "/" + call("POST", base, {"name": "Short", "embedding_model": "tiny-embed", "shared": True}, ann)[1]["collection"]["id"]
+    call("POST", short + "/documents", {"name": "plan", "text": "the code word is zebra."}, ann)
+    chat = {"model": "small", "collection": short.split("/")[-1], "max_tokens": 4,
+            "messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}, {"role": "user", "content": "and zebra?"}]}
+    status, reply, _ = call("POST", "/v1/chat/completions", chat, bob)
+    check(status == 200 and any("zebra" in s["text"] for s in reply["sources"]) and reply["usage"]["prompt_tokens"] > 200, "chat", reply)
+    plain = call("POST", "/v1/chat/completions", {**chat, "collection": None}, bob)[1]
+    check("sources" not in plain and plain["usage"]["prompt_tokens"] < 100, "chat without documents", plain)
+    status, text, _ = call("POST", "/v1/chat/completions", {**chat, "stream": True}, bob)
+    chunks = [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+    check(chunks[0]["sources"] == reply["sources"] and not any("sources" in c for c in chunks[1:]) and
+          chunks[0]["choices"][0]["delta"] == {"role": "assistant", "content": ""} and len(chunks) > 2, "streamed", chunks[:2])
+    for bad, expected in (({"collection": 5}, 400), ({"collection": "none"}, 404), ({"messages": [{"role": "system", "content": "x"}]}, 400)):
+        check(call("POST", "/v1/chat/completions", {**chat, **bad}, bob)[0] == expected, "bad chat", bad)
+
+    check(call("DELETE", short, key=ann)[0] == 200, "delete the short one")
+
+    # Tokens count, also in the middle of a long document
+    used = [row for row in call("GET", "/api/v1/usage", key=ann)[1]["rows"] if row["model"] == "tiny-embed"]
+    check(len(used) == 1 and used[0]["input_tokens"] > 3000 and used[0]["requests"] < 20, "usage", used)
+    status, reply, _ = call("POST", base, {"name": "Little", "embedding_model": "tiny-embed"}, little)
+    own = base + "/" + reply["collection"]["id"]
+    status, reply, _ = call("POST", own + "/documents", {"name": "things.pdf", "text": pages}, little)
+    check(status == 429 and call("GET", own, key=little)[1]["collection"]["documents"] == [], "limit reached while reading", reply)
+    check(search("zebra", little, own)[0] == 429 and call("GET", own, key=little)[0] == 200, "limit reached")
+    empty = {"messages": chat["messages"], "model": "small", "collection": own.split("/")[-1]}
+    check(call("POST", "/v1/chat/completions", empty, ADMIN)[0] == 409, "chat with an empty collection")
+
+    # Several people at once, while a document is replaced
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(search, "zebra", bob) for _ in range(12)]
+        jobs += [pool.submit(call, "POST", mine + "/documents", {"name": "notes.txt", "text": f"note {n}. " * 20}, ann) for n in range(6)]
+        check(all(job.result()[0] in (200, 201) for job in jobs), "at the same time", [job.result()[0] for job in jobs])
+    check([d["name"] for d in call("GET", mine, key=ann)[1]["collection"]["documents"]].count("notes.txt") == 1, "replaced")
+
+    # Another model under the same name must not be mixed in
+    call("POST", "/api/v1/models/unload", {"model_id": "tiny-embed"}, ADMIN)
+    check(search("zebra")[0] == 422, "model not loaded")
+    shutil.copyfile(folder / "tiny-embed.gguf", folder / "other-embed.gguf")
+    with open(folder / "other-embed.gguf", "r+b") as file:
+        file.seek(-4, 2)
+        file.write(struct.pack("<f", 0.25))
+    call("POST", "/api/v1/models/load", {"model_id": "tiny-embed", "file_path": str(folder / "other-embed.gguf")}, ADMIN)
+    for path, body in (("/search", {"question": "zebra"}), ("/documents", {"name": "x", "text": "x"})):
+        status, reply, _ = call("POST", mine + path, body, ann)
+        check(status == 409 and "different model" in reply["error"]["message"], "another model", (path, status, reply))
+    call("POST", "/api/v1/models/unload", {"model_id": "tiny-embed"}, ADMIN)
+    call("POST", "/api/v1/models/load", load, ADMIN)
+    check(any(p["document_id"] == plan for p in search("zebra")[1]["passages"]), "the first model again")
+
+    check(call("DELETE", mine + "/documents/" + plan, key=ann)[0] == 200, "delete a document")
+    check(call("DELETE", mine + "/documents/" + plan, key=ann)[0] == 404, "delete it twice")
+    check(not any("zebra" in p["text"] for p in search("zebra", limit=20)[1]["passages"]), "no longer found")
+    entries = call("GET", "/api/v1/audit?limit=500", key=ADMIN)[1]["entries"]
+    seen = {entry["action"] for entry in entries}
+    check({"collection.create", "collection.update", "document.add", "document.delete"} <= seen, "audit log", seen)
+    check(not any("zebra" in json.dumps(e) or "secret plan" in json.dumps(e) or "Private things" in json.dumps(e) for e in entries),
+          "no names of documents in the audit log")
+    check(any(e["action"] == "document.delete" and e["target"] == mine.split("/")[-1] + "/" + plan for e in entries), "audit target")
+    check(call("DELETE", own, key=little)[0] == 200, "delete a collection")
+    for name in ("bob", "watcher", "chats", "little"):
+        call("DELETE", "/api/v1/keys/" + made[name]["key"]["id"], key=ADMIN)
+    return mine, load
+
+
+def check_documents_again(server, mine, load, workspace):
+    """After a restart."""
+    call = server.call
+    if os.name != "nt":
+        files = [p for p in (workspace / "documents").rglob("*") if p.is_file()]
+        check(len(files) == 3 and all(p.stat().st_mode & 0o077 == 0 for p in files), "private files of documents", files)
+    call("POST", "/api/v1/models/load", load, ADMIN)
+    status, reply, _ = call("POST", mine + "/search", {"question": "thing number 888"})
+    check(status == 200 and any("888" in p["text"] for p in reply["passages"]), "search after a restart", reply)
+    check(call("DELETE", mine)[0] == 200 and call("GET", mine)[0] == 404, "delete a collection")
+    check(not list((workspace / "documents").iterdir()), "nothing is left")
+    call("POST", "/api/v1/models/unload", {"model_id": load["model_id"]}, ADMIN)
+
+
 def check_sharing(server):
     """Routes over two servers with the same model."""
     call = server.call
@@ -808,6 +959,8 @@ def check_roles(server):
         ("POST", "/api/v1/backup", {"passphrase": "short"}, "admin"),
         ("POST", "/api/v1/auth/key", {"api_key": "short"}, "admin"),
         ("GET", "/api/v1/contexts", None, "admin"),
+        ("GET", "/api/v1/collections", None, "user operator admin"),
+        ("POST", "/api/v1/collections/none/search", {"question": "x"}, "user operator admin"),
     )
     for method, path, body, allowed in requests:
         for role, (key, _) in keys.items():
@@ -1837,6 +1990,7 @@ def main():
                 check_tools(server)
                 check_formats(server)
                 check_embeddings(server, workspace / "models")
+                collection = check_documents(server, workspace / "models")
                 check_stop(server)
                 check_parallel_chats(server)
                 check_routed_replies(server, local)
@@ -1851,6 +2005,8 @@ def main():
         try:
             check(server.call("GET", "/api/v1/keys")[0] == 200, "local without key")
             check(server.call("GET", "/api/v1/keys", key="sk-anything")[0] == 200, "local with made-up key")
+            if model:
+                check_documents_again(server, *collection, workspace)
             check(server.call("GET", "/api/v1/keys")[1]["key_required"] is False, "key not required")
             _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Dee"})
             check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")

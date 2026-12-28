@@ -5,6 +5,7 @@
 
 import React, { useState, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Database,
@@ -224,7 +225,8 @@ export default function Contexts() {
         <div className="min-w-64 flex-1">
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Contexts</h1>
           <p className="text-surface-500">
-            Documents the model has read once, ready for any number of questions. SnapLLM calls this vPID L2.
+            One text that a chat model has read completely, ready for any number of questions. SnapLLM calls this vPID L2.
+            To search many files, use <Link to="/documents" className="text-brand-600 dark:text-brand-400 underline">Documents</Link>.
           </p>
         </div>
 

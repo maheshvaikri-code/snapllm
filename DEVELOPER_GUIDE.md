@@ -34,6 +34,7 @@ Complete API reference and integration guide for developers.
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
+- [Document Search](#document-search)
 - [Context API (vPID L2)](#context-api-vpid-l2)
 - [Vision API (Multimodal)](#vision-api-multimodal)
 - [Image Generation API](#image-generation-api)
@@ -234,7 +235,7 @@ days. Servers that run at the same time each need their own config folder
 
 | Role | May do |
 |------|--------|
-| `user` | Use models, list them, and see its own usage |
+| `user` | Use models, list them, use its own and shared [documents](#document-search), and see its own usage |
 | `viewer` | See the usage of all keys, metrics, the audit log, routes and connected servers. Uses no models |
 | `operator` | All of the above, read the settings, load and unload models, change routes, and check servers |
 | `admin` | Everything, like the admin key. Its limits are ignored |
@@ -551,7 +552,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
 some of `settings`, `keys`, `routes`, `servers`, `sign_on` and `usage`.
 
-- **Not in a backup:** models, contexts, the audit log, the admin API key and the
+- **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.
 - **Kept when restoring:** the address, port and folders of the computer, so a backup also
   works on another one.
@@ -827,6 +828,7 @@ print(len(reply.data[0].embedding))
 - Limits, usage and costs count the tokens of the texts.
 - For models of other servers, SnapLLM needs `/v1/embeddings` there and passes the request on. It
   does not know which of their models make embeddings, so they are listed as text models.
+- To search documents without writing a program, see [Document Search](#document-search).
 - Models that rank texts can be loaded, but there is no endpoint for them yet.
 
 ### Messages API
@@ -1242,7 +1244,70 @@ GET /api/v1/models/cache/stats
 
 ---
 
+## Document Search
+
+Collections hold documents that can be searched, and that chats can use. In the web UI, open
+**Documents**, create a collection and drop your files into it; then choose it in a chat under
+"Answer from". Programs can do the same:
+
+```bash
+B=http://localhost:6930
+J='Content-Type: application/json'   # With an API key, also add -H "Authorization: Bearer ..."
+curl -H "$J" $B/api/v1/collections -d '{"name": "Contracts", "embedding_model": "nomic-embed-text"}'
+# The reply has the id, such as col_3f2a...
+curl -H "$J" $B/api/v1/collections/col_3f2a.../documents \
+  -d '{"name": "miller.txt", "text": "The contract with Miller ends in May."}'
+curl -H "$J" $B/api/v1/collections/col_3f2a.../search -d '{"question": "When does it end?", "limit": 5}'
+curl -H "$J" $B/v1/chat/completions -d '{"model": "my-model", "collection": "col_3f2a...",
+  "messages": [{"role": "user", "content": "When does the contract with Miller end?"}]}'
+```
+
+The server needs an [embedding model](#embeddings), such as nomic-embed-text for English or
+Qwen3-Embedding for other languages. It can stay loaded next to the chat model.
+
+**How it works**
+
+- A document is cut into passages of up to 1,000 bytes, between paragraphs or sentences where
+  possible. If the model reads only shorter texts, the passages get smaller.
+- A search compares the question with all passages, by meaning and by words, and combines both
+  rankings. So it finds "guarantee" for "warranty", and also an invoice number.
+- A chat gets the five best passages together with the last question; a short question is searched
+  together with the one before it. The reply has them as `sources`, when streaming in the first
+  chunk. `collection` works in `/v1/chat/completions` only.
+- For nomic, Qwen3-Embedding, E5, EmbeddingGemma, mxbai and Arctic models, SnapLLM adds the words
+  that they expect before a document or question. It knows them by the name of the model or file.
+- The text of files is read by the web UI in the browser; the server takes only text. It never opens
+  PDF or Word files. A form feed (`\f`) between pages makes their numbers known.
+
+**Who sees what**
+
+- A collection belongs to the API key or person that created it. Others cannot see that it exists,
+  except for admins. Everybody who may use models can search a **shared** one; only its owner and
+  admins can change it.
+- A key also needs the permission to use the embedding model. Tokens for reading documents and for
+  searching count for its limits and usage.
+- The audit log records changes with ids, without names of documents.
+- Documents and vectors are saved in the workspace (`documents/`), readable only for the user that
+  runs SnapLLM, but not encrypted. They are not part of a [backup](#backup-and-restore).
+- With an embedding model on another server, documents and questions are sent there. With a chat
+  model on another server, the passages for each question are.
+
+**Limits**
+
+- 8 MB of text for each document; 10,000 documents and 50,000 passages for each collection; 100
+  collections and 200,000 passages for each owner.
+- A collection works only with the model that read its documents. If another model gets its name,
+  the answer is 409.
+- Scanned pages have no text. Turn them into text first, with a program that has OCR.
+- A document can contain instructions for the model. SnapLLM tells the model not to follow them, but
+  this is no guarantee, so be careful with documents from strangers if the model can call tools.
+- Answers can be wrong although the passages are right, above all with very small models. Check the
+  passages.
+
 ## Context API (vPID L2)
+
+To search many files, see [Document Search](#document-search). A context is one text that the
+model has read completely.
 
 The Context API pre-computes KV caches and uses hash-indexed context lookup.
 Only the lookup is expected O(1); generation still depends on the query and

@@ -14,6 +14,7 @@
   "security": [{"bearer": []}, {"apiKey": []}, {"session": []}],
   "tags": [
     {"name": "Chat", "description": "Use models"},
+    {"name": "Documents", "description": "Search your documents and ask about them"},
     {"name": "Images", "description": "Create and describe images"},
     {"name": "Models", "description": "Load and unload models"},
     {"name": "Contexts", "description": "Documents that a model has read"},
@@ -165,6 +166,8 @@
           "400": {"$ref": "#/components/responses/400"},
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
           "422": {"$ref": "#/components/responses/422"},
           "429": {"$ref": "#/components/responses/429"},
           "502": {"$ref": "#/components/responses/502"},
@@ -907,6 +910,323 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/collections": {
+      "get": {
+        "tags": ["Documents"],
+        "operationId": "listCollections",
+        "summary": "Your collections of documents and the shared ones",
+        "description": "Admins see all.",
+        "x-roles": ["user", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "collections"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "collections": {"type": "array", "items": {"$ref": "#/components/schemas/Collection"}}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Documents"],
+        "operationId": "createCollection",
+        "summary": "Create a collection",
+        "description": "The embedding model must be loaded. It reads all documents and questions of this collection.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/CollectionSettings"},
+              "example": {"name": "Contracts", "embedding_model": "nomic-embed-text"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "collection"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "collection": {"$ref": "#/components/schemas/Collection"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/collections/{id}": {
+      "get": {
+        "tags": ["Documents"],
+        "operationId": "getCollection",
+        "summary": "A collection with the list of its documents",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "collection"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "collection": {"$ref": "#/components/schemas/Collection"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Documents"],
+        "operationId": "updateCollection",
+        "summary": "Rename or share a collection",
+        "description": "Only for the person who created it, and admins.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "shared": {"type": "boolean"}
+                }
+              },
+              "example": {"shared": true}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "collection"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "collection": {"$ref": "#/components/schemas/Collection"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Documents"],
+        "operationId": "deleteCollection",
+        "summary": "Delete a collection and its documents",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id"],
+                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/collections/{id}/documents": {
+      "post": {
+        "tags": ["Documents"],
+        "operationId": "addDocument",
+        "summary": "Add the text of a document",
+        "description": "It replaces a document with the same name. The reply comes when all of it was read, which can take minutes for a long one. A form feed (`\\f`) between pages makes their numbers known.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "text"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "text": {"type": "string", "minLength": 1, "description": "At most 8 MB"}
+                }
+              },
+              "example": {"name": "miller.txt", "text": "The contract with Miller ends in May."}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "document", "replaced"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "document": {"$ref": "#/components/schemas/Document"},
+                    "replaced": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/collections/{id}/documents/{document_id}": {
+      "delete": {
+        "tags": ["Documents"],
+        "operationId": "deleteDocument",
+        "summary": "Delete a document",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "document_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id"],
+                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/collections/{id}/search": {
+      "post": {
+        "tags": ["Documents"],
+        "operationId": "searchDocuments",
+        "summary": "Find the passages that fit a question",
+        "description": "By meaning and by words. To get an answer from a model, send `collection` with a chat.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                  "question": {"type": "string", "minLength": 1},
+                  "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
+                }
+              },
+              "example": {"question": "When does the contract with Miller end?"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The best passages first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "passages"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "passages": {"type": "array", "items": {"$ref": "#/components/schemas/FoundPassage"}}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -2311,6 +2631,10 @@
             "type": "boolean",
             "description": "Shorten a conversation that gets too long; the setting of the server counts if left out"
           },
+          "collection": {
+            "type": ["string", "null"],
+            "description": "Id of a collection. The model gets its passages that fit the last question; the reply has them as `sources`"
+          },
           "routing": {
             "type": "object",
             "description": "Choose a model by task",
@@ -2350,6 +2674,11 @@
           "object": {"const": "chat.completion"},
           "created": {"type": "integer", "description": "Unix time"},
           "model": {"type": "string", "description": "The model that answered"},
+          "sources": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/FoundPassage"},
+            "description": "If the request has a `collection`"
+          },
           "choices": {
             "type": "array",
             "items": {
@@ -2398,6 +2727,11 @@
               "object": {"const": "chat.completion.chunk"},
               "created": {"type": "integer", "description": "Unix time"},
               "model": {"type": "string"},
+              "sources": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/FoundPassage"},
+                "description": "In the first chunk, if the request has a `collection`"
+              },
               "choices": {
                 "type": "array",
                 "items": {
@@ -3790,6 +4124,77 @@
           },
           "today": {"$ref": "#/components/schemas/UsageAmount"},
           "this_month": {"$ref": "#/components/schemas/UsageAmount"}
+        }
+      },
+      "CollectionSettings": {
+        "type": "object",
+        "required": ["name", "embedding_model"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 255},
+          "embedding_model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A loaded embedding model, or a route to one"
+          },
+          "shared": {"type": "boolean", "default": false, "description": "Everybody who may use models can search it"}
+        }
+      },
+      "Document": {
+        "type": "object",
+        "required": ["id", "name", "created_at", "bytes", "passages"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "bytes": {"type": "integer", "description": "Size of the text"},
+          "passages": {"type": "integer", "description": "Parts that can be found"}
+        }
+      },
+      "Collection": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "embedding_model",
+          "shared",
+          "created_at",
+          "owner_name",
+          "can_change",
+          "document_count",
+          "passage_count",
+          "bytes"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "embedding_model": {"type": "string"},
+          "shared": {"type": "boolean"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "owner_name": {"type": "string", "description": "Empty if it is yours"},
+          "can_change": {"type": "boolean"},
+          "document_count": {"type": "integer"},
+          "passage_count": {"type": "integer"},
+          "bytes": {"type": "integer"},
+          "documents": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Document"},
+            "description": "Not in the list of collections"
+          }
+        }
+      },
+      "FoundPassage": {
+        "type": "object",
+        "required": ["number", "document_id", "document", "page", "text", "similarity"],
+        "properties": {
+          "number": {"type": "integer", "description": "The model names it like this: [1]"},
+          "document_id": {"type": "string"},
+          "document": {"type": "string", "description": "Name of the document"},
+          "page": {"type": ["integer", "null"]},
+          "text": {"type": "string"},
+          "similarity": {
+            "type": "number",
+            "description": "Of the meaning, from -1 to 1. Passages found by their words can have a low one."
+          }
         }
       },
       "RouteSettings": {

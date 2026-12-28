@@ -23,6 +23,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Zap,
+  FileSearch,
   BarChart3,
   KeyRound,
   Coins,
@@ -48,6 +49,7 @@ const navigationGroups = [
     label: 'Use',
     items: [
       { path: '/chat', icon: MessageSquare, label: 'Chat' },
+      { path: '/documents', icon: FileSearch, label: 'Documents' },
       { path: '/images', icon: Image, label: 'Images' },
       { path: '/vision', icon: Eye, label: 'Vision' },
       { path: '/contexts', icon: Layers, label: 'Contexts' },

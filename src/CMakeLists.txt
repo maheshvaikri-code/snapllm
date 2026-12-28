@@ -30,6 +30,8 @@ set(SNAPLLM_SOURCES
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
     chat_engine.cpp             # Several chats with one model at the same time
+    document_search.cpp         # Passages of documents that fit a question
+    document_store.cpp          # Collections of documents on disk
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
     inference_gate.cpp          # How much runs on the GPU at the same time
@@ -45,6 +47,7 @@ set(SNAPLLM_SOURCES
     sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
     server_access.cpp           # Named API key and usage endpoints
+    server_documents.cpp        # Endpoints for collections of documents
     server_sign_on.cpp          # Single sign-on endpoints
     ${CMAKE_BINARY_DIR}/generated/openapi.cpp
 )
@@ -313,6 +316,15 @@ if(BUILD_TESTING)
         embedding_request.cpp
     )
     target_include_directories(snapllm_embedding_request_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    add_executable(snapllm_document_search_test
+        ${CMAKE_SOURCE_DIR}/tests/document_search_test.cpp
+        document_search.cpp
+        document_store.cpp
+    )
+    target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security)
+    if(MSVC)
+        target_compile_options(snapllm_document_search_test PRIVATE /utf-8)  # For signs of other languages
+    endif()
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
@@ -326,7 +338,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audit_log embedding_request inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
+    foreach(test answer_format audit_log document_search embedding_request inference_gate load_balancing metrics model_routes remote_address reply_parser tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

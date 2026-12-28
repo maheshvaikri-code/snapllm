@@ -21,6 +21,7 @@ import QuickSwitch from './pages/QuickSwitch';
 import RoutesPage from './pages/Routes';
 import Servers from './pages/Servers';
 import Contexts from './pages/Contexts';
+import Documents from './pages/Documents';
 import Playground from './pages/Playground';
 import BatchProcessing from './pages/BatchProcessing';
 import Metrics from './pages/Metrics';
@@ -67,6 +68,7 @@ function App() {
               <Route path="/servers" element={<Servers />} />
 
               {/* Advanced */}
+              <Route path="/documents" element={<Documents />} />
               <Route path="/contexts" element={<Contexts />} />
               {/* Developer */}
               <Route path="/playground" element={<Playground />} />

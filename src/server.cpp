@@ -7,6 +7,7 @@
  */
 
 #include "http_library.h"  // First: it sets up the Windows socket headers
+#include "found_passages.h"
 #include "openapi.h"
 
 #ifdef _WIN32
@@ -783,6 +784,8 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     remote_->set_cloud_allowed(config_.cloud_providers);
     sign_on_ = std::make_unique<sign_on::SignOn>(access_dir / "sign_on.json", *secrets_);
 
+    documents_ = std::make_unique<DocumentStore>(fs::path(config_.workspace_root) / "documents");
+
     // Initialize context manager (vPID L2)
     context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
 
@@ -1212,6 +1215,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /v1/models                   - List models (OpenAI)\n";
     std::cout << "    POST /v1/chat/completions         - Chat completion (OpenAI)\n";
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
+    std::cout << "    GET/POST /api/v1/collections      - Documents that can be searched\n";
     std::cout << "    POST /v1/messages                 - Messages API (Anthropic/Claude Code)\n";
     std::cout << "    GET  /api/v1/models               - List models (extended)\n";
     std::cout << "    POST /api/v1/models/load          - Load model\n";
@@ -1483,6 +1487,20 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_route_save(req, res);
         return true;
     }
+    if (path == "/api/v1/collections") {
+        handle_collection_create(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/collections/", 0) == 0) {
+        const std::string rest = path.substr(std::string("/api/v1/collections/").size());
+        const size_t slash = rest.find('/');
+        const std::string id = rest.substr(0, slash);
+        if (slash == std::string::npos) handle_collection_update(req, res, id);
+        else if (rest.substr(slash) == "/documents") handle_document_add(req, res, id);
+        else if (rest.substr(slash) == "/search") handle_document_search(req, res, id);
+        else return false;
+        return true;
+    }
     if (path == "/api/v1/servers") {
         handle_server_save(req, res);
         return true;
@@ -1631,6 +1649,9 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/keys/", "key.delete"},
     {"POST", "/api/v1/routes", "route.save"},
     {"DELETE", "/api/v1/routes/", "route.delete"},
+    {"POST", "/api/v1/collections", "collection.create"},
+    {"POST", "/api/v1/collections/", "collection.update"},
+    {"DELETE", "/api/v1/collections/", "collection.delete"},
     {"POST", "/api/v1/servers", "server.save"},
     {"DELETE", "/api/v1/servers/", "server.delete"},
     {"POST", "/api/v1/backup", "backup.create"},
@@ -1689,7 +1710,20 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
         const bool has_target = path.back() == '/';
         if (req.method != known.method ||
             (has_target ? req.path.rfind(path, 0) != 0 : req.path != path)) continue;
-        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, known.action);
+        std::string action = known.action;
+        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, action);
+        if (action.rfind("collection.", 0) == 0) {
+            // Only ids: others can read the log, and names may be private
+            const auto part = target.find('/');
+            if (action == "collection.create") {
+                const json reply = json::parse(res.body, nullptr, false);
+                target = res.status == 201 && reply.is_object() ? reply["collection"].value("id", "") : "";
+            } else if (part != std::string::npos) {
+                if (target.substr(part) == "/search") return;  // Changes nothing
+                action = req.method == "POST" ? "document.add" : "document.delete";
+                target.erase(part, req.method == "POST" ? std::string::npos : std::string("/documents").size());
+            }
+        }
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
@@ -1700,7 +1734,7 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target += " " + person->label() + (person->blocked ? " (blocked)" : " (not blocked)");
             }
         }
-        audit_log_->add({{}, known.action, target, current_key_id, req.remote_addr,
+        audit_log_->add({{}, action, target, current_key_id, req.remote_addr,
                          res.get_header_value("X-Request-Id"), res.status});
         return;
     }
@@ -1940,6 +1974,14 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_routes_list(req, res);
     });
+    svr_->Get("/api/v1/collections", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_collections_list(req, res);
+    });
+    svr_->Get(R"(/api/v1/collections/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_collection_get(req, res, req.matches[1]);
+    });
     svr_->Get("/api/v1/servers", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_servers_list(req, res);
@@ -2124,6 +2166,14 @@ void SnapLLMServer::setup_routes() {
         handle_context_delete(req, res, context_id);
     });
 
+    svr_->Delete(R"(/api/v1/collections/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_collection_delete(req, res, req.matches[1]);
+    });
+    svr_->Delete(R"(/api/v1/collections/([^/]+)/documents/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_document_delete(req, res, req.matches[1], req.matches[2]);
+    });
     // Route names may contain slashes, like the model names they stand for
     svr_->Delete(R"(/api/v1/routes/(.+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -2517,6 +2567,18 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             return;
         }
 
+        json sources;                    // Passages of documents that the model gets
+        if (body.contains("collection") && !body["collection"].is_null()) {
+            if (!body["collection"].is_string()) {
+                send_error(res, "'collection' must be the id of a collection");
+                return;
+            }
+            const auto found = add_passages_to_chat(req, caller, body["collection"].get<std::string>(), req.body,
+                                                    chat_messages, res);
+            if (!found) return;
+            sources = found_passages_json(*found);
+        }
+
         std::string completion_id = generate_completion_id();
         int64_t created = get_timestamp();
 
@@ -2569,14 +2631,14 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             res.set_chunked_content_provider(
                 MIMETYPE_SSE,
                 [this, caller, chat_messages, options, completion_id, created, usable_models, usage_json,
-                 has_tools, one_call, new_tool_call, stops](
+                 has_tools, one_call, new_tool_call, stops, sources](
                     size_t /*offset*/, httplib::DataSink& sink) {
                     ChatStats stats;
                     std::string current_model = usable_models.models.front();
                     bool started = false;
                     const auto send_chunk = [&](json delta, json finish_reason, bool last) {
-                        if (!started) delta["role"] = "assistant";
-                        started = true;
+                        const bool first = !std::exchange(started, true);
+                        if (first) delta["role"] = "assistant";
                         json chunk = {
                             {"id", completion_id},
                             {"object", "chat.completion.chunk"},
@@ -2592,9 +2654,12 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                             {"x_mcb_cache_hit", stats.reused_tokens > 0}
                         };
                         if (last) chunk["usage"] = usage_json(stats);
+                        if (first && !sources.is_null()) chunk["sources"] = sources;
                         const std::string data = "data: " + dump_response(chunk) + "\n\n";
                         sink.write(data.data(), data.size());
                     };
+                    // They can be shown while the model still reads
+                    if (!sources.is_null()) send_chunk({{"content", ""}}, nullptr, false);
 
                     int calls = 0;
                     const auto send_parts = [&](const std::vector<ReplyPart>& parts) {
@@ -2742,6 +2807,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 {"speedup", cache_hit ? "conversation already loaded" : "uncached"},
                 {"x_mcb", {{"cache_hit", cache_hit}, {"context_id", ""}}}
             };
+            if (!sources.is_null()) response["sources"] = std::move(sources);
 
             send_json(res, dump_response(response));
         }
@@ -2757,11 +2823,52 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
 // Embeddings Endpoint (OpenAI-compatible)
 // ============================================================================
 
+ModelChoice SnapLLMServer::pick_embedding_models(const std::string& name, const Caller& caller,
+                                                 const httplib::Request& req, httplib::Response& res) {
+    RouteRequest route_request;
+    route_request.requested_model = name;
+    route_request.modality = "embedding";
+    ModelChoice choice = pick_text_models(route_request, caller, res, false, may_use_cloud(caller, req));
+    // Also if only one of them can be used now: the next request could get another
+    if (!choice.models.empty() && choice.models != std::vector<std::string>{name}) {
+        const auto route = routes_->match(name);
+        if (route && !is_one_model(route->models)) {
+            send_error(res, "The route '" + name + "' has different models. Their embeddings cannot be "
+                            "compared, so it can only be used for them with one model, on one or more servers",
+                       "route_rejected", 422);
+            return {};
+        }
+    }
+    return choice;
+}
+
+void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& caller, const ModelChoice& choice,
+                                const std::vector<std::string>& texts, size_t dimensions,
+                                std::vector<std::vector<float>>& vectors, ChatStats& stats, std::string& model) {
+    ChatOptions options;
+    options.owner = caller.key_id;
+    options.allow_cloud = may_use_cloud(caller, req);
+    options.cost_per_month = caller.limits.cost_per_month;
+    options.via = req.get_header_value(RemoteServers::kViaHeader);
+    Attempt attempt;
+    attempt.texts = texts.size();
+    for (const auto& text : texts) attempt.bytes += text.size();
+    attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
+        if (remote) {
+            remote_->embed(name, texts, dimensions, options, vectors, stats);
+        } else {
+            manager_->embed(name, texts, dimensions, [&req] { return !req.is_connection_closed(); }, vectors, stats);
+        }
+    };
+    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+                      attempt, options, stats, model);
+}
+
 void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     total_requests_++;
-    const std::string via = req.get_header_value(RemoteServers::kViaHeader);
-    if (is_circle(via, instance_id_)) {
+    if (is_circle(req.get_header_value(RemoteServers::kViaHeader), instance_id_)) {
         send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
         return;
     }
@@ -2772,45 +2879,12 @@ void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Resp
             send_error(res, error);
             return;
         }
-        RouteRequest route_request;
-        route_request.requested_model = request.model;
-        route_request.modality = "embedding";
-        const bool cloud = may_use_cloud(caller, req);
-        const ModelChoice choice = pick_text_models(route_request, caller, res, false, cloud);
+        const ModelChoice choice = pick_embedding_models(request.model, caller, req, res);
         if (choice.models.empty()) return;
-        // Also if only one of them can be used now: the next request could get another
-        if (choice.models != std::vector<std::string>{request.model}) {
-            const auto route = routes_->match(request.model);
-            if (route && !is_one_model(route->models)) {
-                send_error(res, "The route '" + request.model + "' has different models. Their embeddings cannot be "
-                                "compared, so it can only be used for them with one model, on one or more servers",
-                           "route_rejected", 422);
-                return;
-            }
-        }
-
-        ChatOptions options;
-        options.owner = caller.key_id;
-        options.allow_cloud = cloud;
-        options.cost_per_month = caller.limits.cost_per_month;
-        options.via = via;
         ChatStats stats;
         std::string model;
         std::vector<std::vector<float>> vectors;
-        Attempt attempt;
-        attempt.texts = request.texts.size();
-        for (const auto& text : request.texts) attempt.bytes += text.size();
-        attempt.run = [&](const std::string& name, bool remote, const std::function<void()>&) {
-            if (remote) {
-                remote_->embed(name, request.texts, request.dimensions, options, vectors, stats);
-            } else {
-                manager_->embed(name, request.texts, request.dimensions,
-                                [&req] { return !req.is_connection_closed(); }, vectors, stats);
-            }
-        };
-        const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-        run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
-                          attempt, options, stats, model);
+        embed_texts(req, caller, choice, request.texts, request.dimensions, vectors, stats, model);
         if (!stats.error.empty()) {
             if (stats.error_status == 499) record_chat_metrics(caller, model, stats);  // It was partly computed
             send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",

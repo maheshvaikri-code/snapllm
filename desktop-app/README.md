@@ -62,7 +62,7 @@ UI is served from a custom origin, start SnapLLM with a matching repeatable
 Routes currently wired in `src/App.tsx` are:
 
 - Dashboard
-- Chat, Images, Vision, Contexts, and Batch Processing
+- Chat, Documents, Images, Vision, Contexts, and Batch Processing
 - Models, A/B Compare, Quick Switch, Routes, and Servers
 - API Keys, Single Sign-On, Usage, Metrics, and Audit Log
 - API Playground and API Docs

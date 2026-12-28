@@ -81,6 +81,9 @@ const licenses = () => {
     add([library.name, library.version, `(${library.license})`].filter(Boolean).join(' '), libraryLicense(library));
   }
   for (const entry of packages) add(`${entry.name} ${entry.version} (${entry.license})`, packageLicense(entry));
+  // Its tables for East Asian text are by Adobe, with an own license
+  const tables = path.join(ui, 'node_modules', 'pdfjs-dist', 'cmaps', 'LICENSE');
+  add('Adobe CMap resources, in pdfjs-dist (BSD-3-Clause)', read(tables).replace(/^%%Copyright: ?-*/gm, '').trim());
   const line = '='.repeat(80);
   return [
     'SnapLLM contains the following software of others. SnapLLM itself has the license in\nthe file LICENSE. This file is made by scripts/third_party.mjs.',

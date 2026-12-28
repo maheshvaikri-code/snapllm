@@ -104,9 +104,9 @@ export default function FirstModel() {
                 <li key={url} className="p-4 rounded-xl border border-surface-200 dark:border-surface-700 flex flex-col gap-2">
                   <p className="font-medium text-surface-900 dark:text-white">{name}{i === 0 && ' (suggested)'}</p>
                   <p className="text-sm text-surface-500 flex-1">{text}</p>
-                  <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Download ${name}`}
+                  <a href={url} target="_blank" rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 text-sm font-medium text-brand-600 dark:text-brand-400 underline">
-                    <Download className="w-4 h-4" aria-hidden /> Download {formatSize(size)}
+                    <Download className="w-4 h-4" aria-hidden /> <span>Download <span className="sr-only">{name}, </span>{formatSize(size)}</span>
                   </a>
                 </li>
               ))}

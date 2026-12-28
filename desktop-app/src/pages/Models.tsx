@@ -19,13 +19,13 @@ import { Badge, Button, Card, EmptyState, SearchInput, Spinner } from '../compon
 
 // Models that are not for people to talk to
 const PURPOSE: Record<string, string> = {
-  embedding: 'For programs that search documents by meaning. It cannot chat.',
+  embedding: 'Finds passages in documents by meaning. It cannot chat.',
   ranking: 'SnapLLM cannot use models of this kind yet.',
 };
 
 const USE: Record<string, { path: string; label: string }> = {
   llm: { path: '/chat', label: 'Chat' },
-  embedding: { path: '/docs/api', label: 'How to use it' },
+  embedding: { path: '/documents', label: 'Add documents' },
   diffusion: { path: '/images', label: 'Create images' },
   vision: { path: '/vision', label: 'Ask about images' },
 };

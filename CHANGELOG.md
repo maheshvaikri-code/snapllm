@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add document search. The new page Documents takes PDF, Word, web and text files, and a chat
+  can answer from them and shows the passages it got, with page numbers. Passages are found by
+  meaning and by words. Collections are private or shared, stay on the computer, and can be
+  used by programs through `/api/v1/collections` and `collection` in `/v1/chat/completions`.
+- Fix the chat on narrow screens: the list of chats no longer covers it when a window gets narrow,
+  and the buttons below an answer stay visible. The copy button has a name for screen readers.
 - Add `/v1/embeddings` in the format of OpenAI, for local embedding models, connected servers and
   cloud providers. Many texts are computed in one step, and long requests let others in between.
 - Recognize embedding and ranking models by their file. They are no longer used for chats, and

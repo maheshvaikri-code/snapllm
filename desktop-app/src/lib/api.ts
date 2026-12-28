@@ -368,6 +368,8 @@ export interface StreamRequest {
   stop?: string[];
   enable_thinking?: boolean;
   thinking_budget_tokens?: number;
+  /** Id of a collection of documents that the answer should use */
+  collection?: string;
 }
 
 export interface StreamToken {
@@ -607,7 +609,8 @@ export class StreamingClient {
     request: StreamRequest,
     onToken: (token: StreamToken) => void,
     onError: (error: Error) => void,
-    onComplete: () => void
+    onComplete: () => void,
+    onSources?: (sources: FoundPassage[]) => void,
   ): void {
     this.onTokenCallback = onToken;
     this.onErrorCallback = onError;
@@ -651,6 +654,7 @@ export class StreamingClient {
         ...(request.thinking_budget_tokens !== undefined
           ? { thinking: { type: request.enable_thinking ? 'enabled' : 'disabled', budget_tokens: request.thinking_budget_tokens } }
           : {}),
+        ...(request.collection ? { collection: request.collection } : {}),
         stream: true,
         use_context_cache: request.use_context_cache ?? true,  // Enable by default
       }),
@@ -711,6 +715,8 @@ export class StreamingClient {
                   this.onErrorCallback?.(new Error(parsed.error.message || 'Generation failed'));
                   return;
                 }
+
+                if (parsed.sources) onSources?.(parsed.sources);
 
                 // OpenAI format: choices[0].delta.content
                 const content = parsed.choices?.[0]?.delta?.content;
@@ -892,6 +898,7 @@ export const sendChatMessage = async (params: {
   stream?: boolean;
   use_context_cache?: boolean; // vPID L2: Enable context KV cache
   chat_template_kwargs?: { enable_thinking?: boolean };
+  collection?: string;
 }): Promise<any> => {
   const { data } = await api.post(
     '/v1/chat/completions',
@@ -1539,6 +1546,74 @@ export const saveRoute = async (settings: ModelRouteSettings, previousName?: str
 export const deleteRoute = async (name: string): Promise<void> => {
   await api.delete(`/routes/${encodeURIComponent(name)}`);
 };
+
+// ============================================================================
+// Documents
+// ============================================================================
+
+export interface StoredDocument {
+  id: string;
+  name: string;
+  created_at: number;
+  bytes: number;
+  passages: number;
+}
+
+export interface DocumentCollection {
+  id: string;
+  name: string;
+  embedding_model: string;
+  /** Everybody who may use models can search it */
+  shared: boolean;
+  created_at: number;
+  /** Empty if it is yours */
+  owner_name: string;
+  can_change: boolean;
+  document_count: number;
+  passage_count: number;
+  bytes: number;
+  /** Only when one collection is requested */
+  documents?: StoredDocument[];
+}
+
+/** A part of a document that fits a question */
+export interface FoundPassage {
+  number: number;
+  document_id: string;
+  document: string;
+  page: number | null;
+  text: string;
+  similarity: number;
+}
+
+const collectionPath = (id: string) => `/collections/${encodeURIComponent(id)}`;
+
+export const listCollections = async (): Promise<DocumentCollection[]> => (await api.get('/collections')).data.collections;
+
+export const getCollection = async (id: string): Promise<DocumentCollection> => (await api.get(collectionPath(id))).data.collection;
+
+export const createCollection = async (
+  settings: { name: string; embedding_model: string; shared: boolean },
+): Promise<DocumentCollection> => (await api.post('/collections', settings)).data.collection;
+
+export const updateCollection = async (id: string, changes: { name?: string; shared?: boolean }): Promise<void> => {
+  await api.post(collectionPath(id), changes);
+};
+
+export const deleteCollection = async (id: string): Promise<void> => {
+  await api.delete(collectionPath(id));
+};
+
+/** Replaces a document with the same name. A long one can take minutes. */
+export const addDocument = async (id: string, name: string, text: string): Promise<StoredDocument> =>
+  (await api.post(`${collectionPath(id)}/documents`, { name, text }, { timeout: 0 })).data.document;
+
+export const deleteDocument = async (id: string, document: string): Promise<void> => {
+  await api.delete(`${collectionPath(id)}/documents/${encodeURIComponent(document)}`);
+};
+
+export const searchDocuments = async (id: string, question: string): Promise<FoundPassage[]> =>
+  (await api.post(`${collectionPath(id)}/search`, { question })).data.passages;
 
 // ============================================================================
 // Other Servers

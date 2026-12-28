@@ -128,6 +128,12 @@ constexpr const char* kRoleNames[] = {"rejected", "user", "viewer", "operator", 
 
 bool starts_with(std::string_view text, std::string_view start) { return text.substr(0, start.size()) == start; }
 
+bool ends_with(std::string_view text, std::string_view end) {
+    return text.size() >= end.size() && text.substr(text.size() - end.size()) == end;
+}
+
+constexpr std::string_view kCollections = "/api/v1/collections/";
+
 template <size_t N>
 bool is_one_of(std::string_view path, const std::string_view (&paths)[N]) {
     return std::find(std::begin(paths), std::end(paths), path) != std::end(paths);
@@ -148,7 +154,10 @@ bool is_model_endpoint(std::string_view method, std::string_view path) {
     static constexpr std::string_view kPaths[] = {
         "/v1/chat/completions", "/v1/embeddings", "/v1/messages", "/api/v1/generate", "/api/v1/generate/batch",
         "/api/v1/vision/generate", "/api/v1/diffusion/generate"};
-    return method == "POST" && is_one_of(path, kPaths);
+    if (method != "POST") return false;
+    // Adding a document and searching use an embedding model
+    if (starts_with(path, kCollections)) return ends_with(path, "/documents") || ends_with(path, "/search");
+    return is_one_of(path, kPaths);
 }
 
 bool role_allows(Role role, std::string_view method, std::string_view path) {
@@ -163,6 +172,10 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (role == Role::Admin) return true;
     if (role == Role::Rejected) return false;
     const bool uses_models = role != Role::Viewer;
+    // The server also checks whose collection it is
+    if (uses_models && (path == "/api/v1/collections" || starts_with(path, kCollections))) {
+        return method == "GET" || method == "HEAD" || method == "POST" || method == "DELETE";
+    }
     if (method == "GET" || method == "HEAD") {
         return is_one_of(path, kEveryone) || (uses_models && starts_with(path, "/api/v1/images/")) ||
                (role != Role::User && is_one_of(path, kViewers)) ||
