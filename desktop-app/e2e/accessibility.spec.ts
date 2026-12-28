@@ -70,6 +70,7 @@ test('dialogs are accessible, keep the keyboard inside and return it', async ({ 
   for (const [path, name] of dialogs) {
     await page.goto(path);
     const button = page.getByRole('button', { name }).first();
+    await expect(button).toBeEnabled();  // Some wait for their list, and cannot have the focus until then
     await button.focus();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog');
