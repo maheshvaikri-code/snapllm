@@ -402,7 +402,10 @@ ChatEngine::Conversation& ChatEngine::place(const Job& job, size_t& reused) {
         target = &conversations_.back();
         target->sequence = sequence;
         target->owner = job.options.owner;
-        // Both use the same memory for what they have in common
+        // Both use the same memory for what they have in common. Models with one state for the
+        // whole text cannot share a part of it, and llama.cpp ends the program for some of them.
+        const bool divisible = !llama_model_is_recurrent(model()) && !llama_model_is_hybrid(model());
+        if (!divisible) keep = 0;
         if (keep > 0) {
             llama_memory_seq_cp(memory, source->sequence, sequence, 0, static_cast<llama_pos>(keep));
         }
