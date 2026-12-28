@@ -532,7 +532,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-single sign-on, usage, and the key for documents. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -556,10 +556,10 @@ some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage` and `documen
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.
-- **Documents:** the backup has only their key, because documents can be large. Also copy the
-  folder `documents` of the workspace, with any program; its files are encrypted. On another
-  computer, put the folder in its workspace, restore the backup, and restart. Restoring adds the
-  key, so documents that are there already can still be read.
+- **Documents and contexts:** the backup has only their key, because they can be large. Also copy
+  the folders `documents` and `contexts` of the workspace, with any program; their files are
+  encrypted. On another computer, put the folders in its workspace, restore the backup, and
+  restart. Restoring adds the key, so documents that are there already can still be read.
 - **Kept when restoring:** the address, port and folders of the computer, so a backup also
   works on another one.
 - **Deleted keys:** named API keys that were deleted after the backup work again if you
@@ -1438,6 +1438,16 @@ same text again for the same model returns the existing context.
 
 `saved` is `false` if the context could not be written to disk. It then works
 only until the server stops.
+
+Saved contexts are encrypted, with their names, with the same key as
+[documents](#backup-and-restore). A file that was changed or belongs to another context is not
+opened. `GET /api/v1/contexts` returns `unreadable` if some could not be opened at the start.
+
+**Upgrading:** SnapLLM 1.18.1 and earlier saved contexts readable. They are encrypted in the
+background after the first start and can be used meanwhile. This needs free disk space for the
+largest one. Earlier versions do not find encrypted contexts, so ingest the documents again after
+going back to one. Encrypting replaces the readable files, but does not erase what a disk or an
+old copy still has of them.
 
 ### Query Context
 

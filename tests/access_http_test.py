@@ -68,7 +68,7 @@ class Server:
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
         env.update(settings or {})
-        self.binary, self.env = binary, env
+        self.binary, self.env, self.workspace = binary, env, pathlib.Path(workspace)
         self.log = open(home / "server.log", "ab")
         self.process = subprocess.Popen(
             [binary, "--server", "--host", host, "--port", str(self.port), "--workspace-root", str(workspace)],
@@ -2113,6 +2113,10 @@ def check_contexts(server):
     check([c["context_id"] for c in call("GET", "/api/v1/contexts?tier=hot")[1]["contexts"]] == [made["context_id"]],
           "list of contexts")
     check(call("GET", path)[1]["context"]["name"] == "Dog", "details of a context")
+    files = [p for p in server.workspace.rglob(made["context_id"] + ".*") if p.is_file()]
+    check(len(files) == 2 and not any(b"content_hash" in p.read_bytes() or b"SKVC" in p.read_bytes()[:300] for p in files),
+          "contexts are encrypted", files)
+    check(os.name == "nt" or all(p.stat().st_mode & 0o077 == 0 for p in files), "private files of contexts", files)
     ask = {"query": "a", "max_tokens": 5}
     status, answer = call("POST", path + "/query", ask)
     check(status == 200 and answer["usage"]["generated_tokens"] > 0, "ask about a context", answer)

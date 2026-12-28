@@ -22,6 +22,7 @@ constexpr size_t kIdLength = 16;
 /// Sealed files start with this, the id of the key and a new line.
 constexpr std::string_view kSealedStart = "snapllm-sealed:1:";
 constexpr size_t kHeaderLength = kSealedStart.size() + kIdLength + 1;
+static_assert(kHeaderLength + 24 + 16 == DocumentKeys::kAddedBytes);
 
 bool is_id(std::string_view text) {
     return text.size() == kIdLength && text.find_first_not_of("0123456789abcdef") == std::string_view::npos;
@@ -88,7 +89,7 @@ bool DocumentKeys::load(std::string& error) {
         }
         // A new key would hide that documents cannot be read any more
         if (keys.empty()) {
-            error = "The key of the documents cannot be decrypted, because the encryption key of this computer "
+            error = "The key of the documents and contexts cannot be decrypted, because the encryption key of this computer "
                     "is missing or has changed. Restore it, or a backup";
             return false;
         }
@@ -111,7 +112,7 @@ std::optional<std::string> DocumentKeys::seal(std::string_view plain, std::strin
             const auto sealed = secrets_.seal(bytes_of(*made), context_of(id), error);
             if (!sealed) return std::nullopt;
             if (!security::write_private_file(file_, to_file(json::array({{{"id", id}, {"key", *sealed}}})))) {
-                error = "The key of the documents could not be saved. Is the disk full?";
+                error = "The key of the documents and contexts could not be saved. Is the disk full?";
                 return std::nullopt;
             }
             keys_.emplace_back(id, *made);

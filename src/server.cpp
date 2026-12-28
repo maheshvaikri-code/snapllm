@@ -792,7 +792,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     documents_ = std::make_unique<DocumentStore>(fs::path(config_.workspace_root) / "documents", *document_keys_);
 
     // Initialize context manager (vPID L2)
-    context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_);
+    context_manager_ = std::make_unique<ContextManager>(manager_.get(), workspace_paths_, *document_keys_);
 
     // Configure inference concurrency limits.  Keep the conservative serial
     // default for GPU safety, but allow an explicit deployment opt-in so a
@@ -5677,6 +5677,7 @@ void SnapLLMServer::handle_context_list(const httplib::Request& req, httplib::Re
             {"count", contexts_array.size()},
             {"total_memory_mb", context_manager_->memory_usage() / (1024.0 * 1024.0)}
         };
+        if (context_manager_->unreadable() > 0) response["unreadable"] = context_manager_->unreadable();
 
         send_json(res, dump_response(response));
 

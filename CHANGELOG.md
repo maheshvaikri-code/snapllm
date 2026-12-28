@@ -8,6 +8,9 @@
   used by programs through `/api/v1/collections` and `collection` in `/v1/chat/completions`.
   Documents are saved encrypted. A backup contains their key, so that a copy of their folder can
   be used on another computer.
+- Encrypt the documents that are saved on the Contexts page, with their names. They use the key
+  that is part of a backup. Contexts of earlier versions are encrypted in the background after
+  the first start; earlier versions cannot open them any more.
 - Stop in an orderly way. With `docker stop`, a stopped service or Ctrl+C, answers that are being
   written get up to 8 seconds to end, and their usage is saved. Before, both were cut off.
 - Write each log line in one piece when several requests run at the same time.

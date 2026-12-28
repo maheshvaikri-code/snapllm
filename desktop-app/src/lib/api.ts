@@ -1066,6 +1066,8 @@ export interface ContextListResponse {
   status: string;
   contexts: Context[];
   count: number;
+  /** Only there if some cannot be opened. */
+  unreadable?: number;
   total_size_mb: number;
   tier_distribution: {
     hot: number;

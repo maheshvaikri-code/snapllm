@@ -71,11 +71,12 @@ SnapLLM is local-first and listens on loopback by default.
   `sign_on.json`, are encrypted next to the config file and are never returned or logged. The encryption key is in `encryption_key` in the same
   folder, readable by the owner only, so someone who can read the whole folder can decrypt
   them. Set `SNAPLLM_ENCRYPTION_KEY_FILE` to keep it elsewhere.
-- Documents, their names and their vectors are encrypted in the workspace, and a changed or
-  exchanged file is not opened. Their key is in `document_keys.json`, encrypted with the same
+- Documents with their vectors, and saved contexts, are encrypted in the workspace, including their
+  names, and a changed or exchanged file is not opened. Contexts of version 1.18.1 and earlier are
+  encrypted after the first start. The key is in `document_keys.json`, encrypted with the same
   encryption key, so the limits above apply to it too. A backup contains it.
 - Backups are encrypted with a passphrase (Argon2id and XChaCha20-Poly1305). They contain
-  the API keys of other servers, the client secret for single sign-on and the key for documents, so choose a passphrase that cannot be guessed.
+  the API keys of other servers, the client secret for single sign-on and the key for documents and contexts, so choose a passphrase that cannot be guessed.
 - Browser access uses exact Origin allowlisting. Configure additional trusted
   origins with `--cors-origin` or `SNAPLLM_CORS_ORIGINS`; do not expose an
   untrusted origin.

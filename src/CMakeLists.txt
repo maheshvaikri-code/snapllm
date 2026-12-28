@@ -32,7 +32,8 @@ set(SNAPLLM_SOURCES
     chat_engine.cpp             # Several chats with one model at the same time
     document_search.cpp         # Passages of documents that fit a question
     document_store.cpp          # Collections of documents on disk
-    document_keys.cpp           # Encrypts them
+    document_keys.cpp           # Encrypts them, and contexts
+    context_file.cpp            # Saved contexts, encrypted
     draft.cpp                   # Guesses how a reply goes on
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns

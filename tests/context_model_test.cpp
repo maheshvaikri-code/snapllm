@@ -357,12 +357,14 @@ void run(const fs::path& root) {
     check_chat_sessions(models);
     check_parallel_chats(models);
 
+    snapllm::encryption::SecretBox secrets(root);
+    snapllm::DocumentKeys keys(root / "document_keys.json", secrets);
     std::string text;
     while (text.size() < 700) text += "Employees get 20 days of vacation. ";
     snapllm::ContextHandle first;
     std::string answer;
     {
-        ContextManager contexts(&models, paths);
+        ContextManager contexts(&models, paths, keys);
         snapllm::ContextIngestResult result;
         first = contexts.ingest_sync(document(text), &result);
         expect(first.valid && result.saved && !result.reused, "a document is ingested and saved");
@@ -435,7 +437,7 @@ void run(const fs::path& root) {
                "contexts beyond the memory limit stay on disk");
     }
     {
-        ContextManager contexts(&models, paths);  // As after a restart
+        ContextManager contexts(&models, paths, keys);  // As after a restart
         const auto metadata = contexts.get_metadata(first);
         expect(metadata && metadata->name == "Handbook" && metadata->saved, "contexts survive a restart");
         expect(ask(contexts, first).text == answer, "a restored context gives the same answer");

@@ -14,8 +14,10 @@
  */
 
 #include "snapllm/context_manager.h"
+#include "snapllm/context_file.h"
 #include "snapllm/log_line.h"
 #include "snapllm/model_manager.h"
+#include "snapllm/server_security.h"
 #include "snapllm/vpid_bridge.h"
 #include "snapllm/tiered_memory_allocator.h"
 #include "nlohmann/json.hpp"
@@ -71,7 +73,7 @@ uint32_t compute_checksum(const void* data, size_t size) {
 
 namespace {
 
-constexpr uintmax_t kMaximumContextMetadataBytes = 64 * 1024;
+constexpr uintmax_t kMaximumContextMetadataBytes = 128 * 1024;
 constexpr uintmax_t kMaximumAggregateContextMetadataBytes = 64 * 1024 * 1024;
 constexpr size_t kMaximumPersistedContexts = 10000;
 
@@ -115,14 +117,6 @@ bool replace_file_atomically(
 #endif
 }
 
-bool write_exact(std::ofstream& file, const void* data, size_t size) {
-    if (size > static_cast<size_t>((std::numeric_limits<std::streamsize>::max)())) {
-        return false;
-    }
-    file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    return static_cast<bool>(file);
-}
-
 /// The header has room for the first 63 characters of a model ID only.
 bool identifiers_match(
     const KVCacheFileHeader& header, const std::string& context_id, const std::string& model_id) {
@@ -132,13 +126,8 @@ bool identifiers_match(
            header.get_model_id() == expected.get_model_id();
 }
 
-bool read_exact(std::ifstream& file, void* data, size_t size) {
-    if (size > static_cast<size_t>((std::numeric_limits<std::streamsize>::max)())) {
-        return false;
-    }
-    file.read(static_cast<char*>(data), static_cast<std::streamsize>(size));
-    return file.gcount() == static_cast<std::streamsize>(size) && !file.bad();
-}
+/// What the metadata of a context is encrypted for.
+std::string details_of(const std::string& context_id) { return "context " + context_id + " details"; }
 
 } // namespace
 
@@ -148,10 +137,12 @@ bool read_exact(std::ifstream& file, void* data, size_t size) {
 
 ContextManager::ContextManager(
     ModelManager* model_manager,
-    const WorkspacePaths& paths
+    const WorkspacePaths& paths,
+    DocumentKeys& keys
 )
     : model_manager_(model_manager)
     , paths_(paths)
+    , keys_(keys)
     , allocator_(nullptr)
 {
     // Create default TieredMemoryAllocator
@@ -173,10 +164,12 @@ ContextManager::ContextManager(
 ContextManager::ContextManager(
     ModelManager* model_manager,
     const WorkspacePaths& paths,
+    DocumentKeys& keys,
     std::shared_ptr<IMemoryAllocator> allocator
 )
     : model_manager_(model_manager)
     , paths_(paths)
+    , keys_(keys)
     , allocator_(allocator)
 {
     LogLine() << "[SnapLLM] ContextManager initialized with custom allocator (vPID L2)" << std::endl;
@@ -190,6 +183,7 @@ ContextManager::~ContextManager() {
     LogLine() << "[SnapLLM] ContextManager shutting down" << std::endl;
 
     // No manager-owned task may observe partially destroyed state.
+    stopping_ = true;
     background_tasks_.shutdown();
 
     // Save all dirty contexts to disk
@@ -1019,12 +1013,6 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
         entry.metadata.stats.created_at.time_since_epoch()
     ).count();
 
-    kv_cache_detail::CRC32 data_checksum;
-    for (const auto& layer : entry.kv_cache->layers) {
-        data_checksum.update(layer.keys.data(), layer.keys.size());
-        data_checksum.update(layer.values.data(), layer.values.size());
-    }
-    header.data_checksum = data_checksum.value();
     header.header_checksum = kv_cache_detail::compute_header_checksum(header);
 
     size_t validated_tensor_size = 0;
@@ -1041,36 +1029,17 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     }
 
     const fs::path temporary_path = temporary_cache_path(path);
-    std::ofstream file(temporary_path, std::ios::binary | std::ios::trunc);
-    if (!file) {
-        LogLine(std::cerr) << "[SnapLLM] Failed to create temporary cache file" << std::endl;
-        return false;
-    }
-
-    bool write_succeeded = write_exact(file, &header, sizeof(header));
-    for (const auto& layer : entry.kv_cache->layers) {
-        write_succeeded = write_succeeded &&
-                          write_exact(file, layer.keys.data(), layer.keys.size()) &&
-                          write_exact(file, layer.values.data(), layer.values.size());
-        if (!write_succeeded) {
-            break;
+    {
+        context_file::Writer file(temporary_path, entry.handle.id, keys_);
+        bool written = file.begin(header);
+        for (const auto& layer : entry.kv_cache->layers) {
+            written = written && file.write(layer.keys.data(), layer.keys.size()) &&
+                      file.write(layer.values.data(), layer.values.size());
         }
-    }
-    file.flush();
-    write_succeeded = write_succeeded && static_cast<bool>(file);
-    file.close();
-    write_succeeded = write_succeeded && !file.fail();
-    if (!write_succeeded) {
-        LogLine(std::cerr) << "[SnapLLM] Failed while writing temporary cache file" << std::endl;
-        fs::remove(temporary_path, ec);
-        return false;
-    }
-
-    const uint64_t written_size = fs::file_size(temporary_path, ec);
-    if (ec || written_size != sizeof(header) + header.data_size) {
-        LogLine(std::cerr) << "[SnapLLM] Temporary cache file size validation failed" << std::endl;
-        fs::remove(temporary_path, ec);
-        return false;
+        if (!written || !file.finish()) {
+            LogLine(std::cerr) << "[SnapLLM] Context not saved: " << file.error() << std::endl;
+            return false;
+        }
     }
 
     if (!replace_file_atomically(temporary_path, path, ec)) {
@@ -1093,10 +1062,6 @@ bool ContextManager::save_metadata(const ContextEntry& entry) {
         return std::chrono::duration_cast<std::chrono::seconds>(time.time_since_epoch()).count();
     };
     const auto path = paths_.get_context_metadata_path(entry.handle.id);
-    const fs::path temporary = temporary_cache_path(path);
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-
     const ContextMetadata& metadata = entry.metadata;
     const nlohmann::json json = {
         {"context_id", entry.handle.id},
@@ -1113,19 +1078,16 @@ bool ContextManager::save_metadata(const ContextEntry& entry) {
         {"ttl_seconds", metadata.ttl_seconds},
         {"expires_at", metadata.ttl_seconds > 0 ? seconds(metadata.expires_at) : 0}
     };
-    {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file << json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
-        file.close();
-        if (file.fail()) {
-            LogLine(std::cerr) << "[SnapLLM] Failed to write context metadata" << std::endl;
-            fs::remove(temporary, ec);
-            return false;
-        }
+    std::string error;
+    const auto sealed = keys_.seal(json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+                                   details_of(entry.handle.id), error);
+    if (!sealed) {
+        LogLine(std::cerr) << "[SnapLLM] Context not saved: " << error << std::endl;
+        return false;
     }
-    if (!replace_file_atomically(temporary, path, ec)) {
-        LogLine(std::cerr) << "[SnapLLM] Failed to replace context metadata: " << ec.message() << std::endl;
-        fs::remove(temporary, ec);
+    const nlohmann::json content = {{"version", 2}, {"sealed", encryption::to_base64(*sealed)}};
+    if (!security::write_private_file(path, content.dump() + "\n")) {
+        LogLine(std::cerr) << "[SnapLLM] Failed to write context metadata" << std::endl;
         return false;
     }
     return true;
@@ -1141,27 +1103,16 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
 
         LogLine() << "[SnapLLM] Loading context '" << context_id << "' from " << path.string() << std::endl;
 
-        std::ifstream file(path, std::ios::binary);
-        if (!file) {
-            continue;
-        }
-
-        std::error_code ec;
-        const uint64_t file_size = fs::file_size(path, ec);
-        if (ec || file_size < sizeof(KVCacheFileHeader)) {
-            LogLine(std::cerr) << "[SnapLLM] Invalid KV cache file size" << std::endl;
-            continue;
-        }
-
+        context_file::Reader file(path, context_id, keys_);
         KVCacheFileHeader header;
-        if (!read_exact(file, &header, sizeof(header))) {
-            LogLine(std::cerr) << "[SnapLLM] Truncated KV cache file header" << std::endl;
+        if (!file.begin(header) || (!file.encrypted() && !entry.readable)) {
+            LogLine(std::cerr) << "[SnapLLM] The file of the context is damaged, or its key is missing" << std::endl;
             continue;
         }
 
         size_t tensor_size = 0;
         const auto validation_error =
-            kv_cache_detail::validate_file_header(header, file_size, tensor_size);
+            kv_cache_detail::validate_file_header(header, file.plain_size(), tensor_size);
         if (validation_error != kv_cache_detail::HeaderValidationError::None) {
             LogLine(std::cerr) << "[SnapLLM] Invalid KV cache file: "
                       << kv_cache_detail::validation_error_message(validation_error) << std::endl;
@@ -1201,19 +1152,20 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         for (auto& layer : kv_cache->layers) {
             if (layer.keys.size() != tensor_size ||
                 layer.values.size() != (header.is_raw_state() ? 0 : tensor_size) ||
-                !read_exact(file, layer.keys.data(), layer.keys.size()) ||
-                !read_exact(file, layer.values.data(), layer.values.size())) {
+                !file.read(layer.keys.data(), layer.keys.size()) ||
+                !file.read(layer.values.data(), layer.values.size())) {
                 read_succeeded = false;
                 break;
             }
+            if (file.encrypted()) continue;  // Changes were noticed when it was decrypted
             data_checksum.update(layer.keys.data(), layer.keys.size());
             data_checksum.update(layer.values.data(), layer.values.size());
         }
         if (!read_succeeded) {
-            LogLine(std::cerr) << "[SnapLLM] Truncated KV cache tensor data" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] The data of the context is damaged or incomplete" << std::endl;
             continue;
         }
-        if (data_checksum.value() != header.data_checksum) {
+        if (!file.encrypted() && data_checksum.value() != header.data_checksum) {
             LogLine(std::cerr) << "[SnapLLM] KV cache data checksum mismatch" << std::endl;
             continue;
         }
@@ -1249,6 +1201,16 @@ void ContextManager::restore_persisted_contexts() {
         return;
     }
 
+    // Left behind if SnapLLM was ended while it wrote a file
+    for (const auto& folder : {paths_.contexts_hot, paths_.contexts_warm, paths_.contexts_cold}) {
+        std::error_code problem;
+        for (fs::directory_iterator file(folder, problem), end; !problem && file != end; file.increment(problem)) {
+            std::error_code ignored;
+            if (file->path().filename().string().find(".kvc.tmp.") != std::string::npos) fs::remove(file->path(), ignored);
+        }
+    }
+
+    std::vector<std::string> earlier;
     int restored_count = 0;
     uintmax_t aggregate_metadata_bytes = 0;
 
@@ -1295,8 +1257,21 @@ void ContextManager::restore_persisted_contexts() {
         std::string model_id;
         int token_count = 0;
         ContextMetadata saved;
+        bool readable = false;
         try {
-            const auto metadata = nlohmann::json::parse(json_content);
+            auto metadata = nlohmann::json::parse(json_content);
+            if (metadata.is_object() && metadata.contains("sealed")) {
+                const auto sealed = metadata["sealed"].is_string()
+                    ? encryption::from_base64(metadata["sealed"].get_ref<const std::string&>()) : std::nullopt;
+                const auto plain = sealed ? keys_.open(*sealed, details_of(context_id)) : std::nullopt;
+                if (!plain) {
+                    ++unreadable_;
+                    continue;
+                }
+                metadata = nlohmann::json::parse(*plain);
+            } else {
+                readable = true;
+            }
             if (!metadata.is_object() ||
                 metadata.value("context_id", std::string()) != context_id) {
                 continue;
@@ -1330,18 +1305,16 @@ void ContextManager::restore_persisted_contexts() {
         for (const auto& t : {"hot", "warm", "cold"}) {
             auto kv_path = paths_.get_context_cache_path(context_id, t);
             if (fs::exists(kv_path)) {
-                std::error_code cache_error;
-                const uint64_t cache_file_size = fs::file_size(kv_path, cache_error);
-                std::ifstream cache_file(kv_path, std::ios::binary);
+                context_file::Reader cache_file(kv_path, context_id, keys_);
                 KVCacheFileHeader header;
-                if (!cache_error && cache_file &&
-                    read_exact(cache_file, &header, sizeof(header))) {
+                if (cache_file.begin(header)) {
                     size_t tensor_size = 0;
                     if (kv_cache_detail::validate_file_header(
-                            header, cache_file_size, tensor_size) ==
+                            header, cache_file.plain_size(), tensor_size) ==
                             kv_cache_detail::HeaderValidationError::None &&
                         identifiers_match(header, context_id, model_id)) {
                         has_kv_file = true;
+                        readable = readable || !cache_file.encrypted();
                         storage_size = static_cast<size_t>(header.data_size);
                         break;
                     }
@@ -1350,6 +1323,7 @@ void ContextManager::restore_persisted_contexts() {
         }
 
         if (!has_kv_file) {
+            ++unreadable_;
             continue;
         }
 
@@ -1359,6 +1333,8 @@ void ContextManager::restore_persisted_contexts() {
         ctx_entry.handle.valid = true;
         ctx_entry.tier = "cold";  // Start as cold (on disk)
         ctx_entry.dirty = false;
+        ctx_entry.readable = readable;
+        if (readable) earlier.push_back(context_id);
         ctx_entry.kv_cache = nullptr;  // Not loaded yet
 
         ctx_entry.metadata = std::move(saved);
@@ -1383,6 +1359,95 @@ void ContextManager::restore_persisted_contexts() {
     const size_t expired = remove_expired();
     LogLine() << "[SnapLLM] Restored " << restored_count - static_cast<int>(expired)
               << " saved contexts" << std::endl;
+    if (unreadable_ > 0) {
+        LogLine(std::cerr) << "[SnapLLM] " << unreadable_ << " saved contexts cannot be opened, because they are "
+                  << "damaged or their key is missing" << std::endl;
+    }
+    if (!earlier.empty()) {
+        background_tasks_.submit([this, earlier]() { encrypt_earlier_files(earlier); });
+    }
+}
+
+void ContextManager::encrypt_earlier_files(const std::vector<std::string>& context_ids) {
+    LogLine() << "[SnapLLM] Encrypting " << context_ids.size() << " saved contexts of an earlier version" << std::endl;
+    size_t failed = 0;
+    for (const auto& id : context_ids) {
+        if (stopping_) return;  // The rest follows after the next start
+        try {
+            if (!encrypt_earlier_file(id)) ++failed;
+        } catch (const std::exception&) {
+            ++failed;
+        }
+    }
+    if (stopping_) return;
+    if (failed == 0) {
+        LogLine() << "[SnapLLM] Saved contexts are encrypted now" << std::endl;
+    } else {
+        LogLine(std::cerr) << "[SnapLLM] " << failed << " saved contexts could not be encrypted and are still "
+                  << "readable. SnapLLM tries it again at the next start" << std::endl;
+    }
+}
+
+bool ContextManager::encrypt_earlier_file(const std::string& context_id) {
+    fs::path source;
+    for (const auto& tier : {"hot", "warm", "cold"}) {
+        std::error_code ignored;
+        source = paths_.get_context_cache_path(context_id, tier);
+        if (fs::exists(source, ignored)) break;
+    }
+    const fs::path destination = paths_.get_context_cache_path(context_id, "cold");
+    const fs::path temporary = temporary_cache_path(destination);
+    bool copied = false;
+    {
+        // Without the lock, so that contexts can be used meanwhile. The data of a context never changes.
+        context_file::Reader input(source, context_id, keys_);
+        KVCacheFileHeader header;
+        size_t tensor_size = 0;
+        const bool valid = input.begin(header) &&
+            kv_cache_detail::validate_file_header(header, input.plain_size(), tensor_size) ==
+                kv_cache_detail::HeaderValidationError::None;
+        if (valid && !input.encrypted()) {
+            context_file::Writer output(temporary, context_id, keys_);
+            KVCacheFileHeader changed = header;
+            changed.data_checksum = 0;
+            changed.header_checksum = kv_cache_detail::compute_header_checksum(changed);
+            bool written = output.begin(changed);
+            kv_cache_detail::CRC32 checksum;
+            std::vector<char> data(4 * 1024 * 1024);
+            for (uint64_t left = header.data_size; written && left > 0;) {
+                if (stopping_) return false;
+                const auto count = static_cast<size_t>((std::min<uint64_t>)(left, data.size()));
+                written = input.read(data.data(), count) && output.write(data.data(), count);
+                checksum.update(data.data(), count);
+                left -= count;
+            }
+            // A damaged file stays as it is, so that the damage is still noticed
+            copied = written && checksum.value() == header.data_checksum && output.finish();
+        }
+        if (!copied) {
+            std::shared_lock<std::shared_mutex> lock(mutex_);
+            if (contexts_.count(context_id) == 0) return true;  // Deleted meanwhile
+            if (!valid || !input.encrypted()) return false;
+        }
+    }
+
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    std::error_code problem;
+    const auto found = contexts_.find(context_id);
+    if (found == contexts_.end()) {
+        fs::remove(temporary, problem);
+        return true;
+    }
+    if (copied) {
+        if (!replace_file_atomically(temporary, destination, problem)) {
+            fs::remove(temporary, problem);
+            return false;
+        }
+        if (source != destination && !fs::remove(source, problem)) return false;
+    }
+    if (!save_metadata(found->second)) return false;
+    found->second.readable = false;
+    return true;
 }
 
 void ContextManager::update_access_locked(const std::string& context_id) {

@@ -46,7 +46,7 @@ import {
 import { megabytes, milliseconds } from '../lib/format';
 import { localTextModels } from '../lib/modelRouting';
 import Stat from '../components/Stat';
-import { Button, IconButton, Badge, Card, Modal, SearchInput } from '../components/ui';
+import { Alert, Button, IconButton, Badge, Card, Modal, SearchInput } from '../components/ui';
 
 // ============================================================================
 // Types
@@ -107,6 +107,8 @@ export default function Contexts() {
     queryFn: () => listContexts(),
     refetchInterval: 5000,
   });
+
+  const unreadable = contextList?.unreadable ?? 0;
 
   const { data: contextStats, refetch: refetchStats } = useQuery({
     queryKey: ['contextStats'],
@@ -241,6 +243,14 @@ export default function Contexts() {
           </Button>
         </div>
       </div>
+
+      {unreadable > 0 && (
+        <Alert variant="warning" title={`${unreadable === 1 ? '1 document' : `${unreadable} documents`} cannot be opened`}>
+          The key for these documents is missing, or their files are damaged. If you have a backup from the computer
+          they come from, restore the part "Key for documents" on the <Link to="/settings" className="underline">Settings page</Link> and
+          restart SnapLLM. Or add the documents again. Nothing was deleted.
+        </Alert>
+      )}
 
       {contextStats && contextStats.total_contexts > 0 && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

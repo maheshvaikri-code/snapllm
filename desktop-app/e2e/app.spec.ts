@@ -277,7 +277,7 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   const reply = (route: Route, body: unknown) =>
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
-  await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0 }));
+  await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0, unreadable: 1 }));
   await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
     status: 'success', stats: { total_contexts: 0 }, chat_sessions: chats,
   }));
@@ -285,6 +285,7 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   await page.goto('/contexts');
   await expect(page.getByText('Chats are not listed here; they are under Recent chats.')).toBeVisible();
   await expect(page.getByText('No conversation in memory.')).toBeVisible();
+  await expect(page.getByText('1 document cannot be opened')).toBeVisible();
 
   // The button styles used to be missing from the production CSS
   const ingest = page.getByRole('button', { name: 'Add document', exact: true });

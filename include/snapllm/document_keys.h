@@ -1,9 +1,9 @@
 /**
  * @file document_keys.h
- * @brief Encrypts saved documents, with keys that a backup can contain
+ * @brief Encrypts saved documents and contexts, with keys that a backup can contain
  *
- * Documents have keys of their own, so that a backup only needs these few bytes. The
- * folder with the documents can then be copied by any other means. There can be several
+ * They have keys of their own, so that a backup only needs these few bytes. The
+ * folders with them can then be copied by any other means. There can be several
  * keys: restoring a backup adds its keys and never replaces the ones that are in use.
  */
 
@@ -23,6 +23,9 @@ namespace snapllm {
 
 class DocumentKeys {
 public:
+    /// How much longer sealed content is: the start with the ID of the key, a nonce and a code.
+    static constexpr size_t kAddedBytes = 34 + 24 + 16;
+
     /// The file is created with the first key. `secrets` encrypts the keys in it.
     DocumentKeys(std::filesystem::path file, encryption::SecretBox& secrets);
 

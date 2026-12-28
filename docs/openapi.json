@@ -3779,7 +3779,11 @@
             }
           },
           "count": {"type": "integer"},
-          "total_memory_mb": {"type": "number"}
+          "total_memory_mb": {"type": "number"},
+          "unreadable": {
+            "type": "integer",
+            "description": "Only if there are any: contexts on the disk that could not be opened at the start, because their key is missing or they are damaged"
+          }
         }
       },
       "Context": {
