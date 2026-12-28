@@ -1,4 +1,5 @@
 #include "snapllm/document_store.h"
+#include "snapllm/server_security.h"
 
 #include <algorithm>
 #include <chrono>
@@ -118,13 +119,106 @@ void check_search() {
               embedding_prefixes("bge-m3").question.empty(), "prefixes");
 }
 
+std::string read(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+/// Files are encrypted, and only open in their own place with their own key.
+void check_encrypted_files(const fs::path& folder) {
+    std::string error;
+    bool replaced = false;
+    const fs::path here = folder / "here", away = folder / "away", files = folder / "files";
+    encryption::SecretBox secrets(here), other_secrets(away);
+    DocumentCollection made;
+    made.name = "Secret plans";
+    made.owner = "key_a";
+    std::string first, second;
+    {
+        DocumentKeys keys(here / "document_keys.json", secrets);
+        DocumentStore store(files, keys);
+        check(store.create(made, error), "create", error);
+        first = store.add(made.id, document("merger.txt", "We buy the harbour", {{1, 0}}), "h", 500, replaced, error)->id;
+        second = store.add(made.id, document("other.txt", "Nothing special", {{0, 1}}), "h", 500, replaced, error)->id;
+    }
+    const auto path = [&](const std::string& id) { return files / made.id / (id + ".document"); };
+    for (const auto& file : {path(first), path(second), files / made.id / "collection.json", here / "document_keys.json"}) {
+        const std::string text = read(file);
+        check(!text.empty() && text.find("harbour") == std::string::npos && text.find("merger") == std::string::npos &&
+                  text.find("Secret plans") == std::string::npos, "not readable", file.string());
+    }
+    const auto opens = [&](DocumentKeys& keys) {
+        DocumentStore store(files, keys);
+        const auto documents = store.open(made.id, error);
+        return store.unreadable() == 0 && documents && documents->size() == 2 && (*documents)[0]->text == "We buy the harbour";
+    };
+    DocumentKeys keys(here / "document_keys.json", secrets);
+    check(opens(keys), "read again", error);
+
+    // Exchanged or changed files
+    const std::string one = read(path(first)), two = read(path(second));
+    std::ofstream(path(first), std::ios::binary) << two;
+    check(!opens(keys), "a file in the place of another one");
+    std::string changed = one;
+    changed.back() ^= 1;
+    std::ofstream(path(first), std::ios::binary) << changed;
+    check(!opens(keys), "a changed file");
+    Document readable = document("merger.txt", "We buy the harbour", {{1, 0}});
+    readable.id = first;
+    std::ofstream(path(first), std::ios::binary) << document_to_file(readable);
+    check(!opens(keys), "a file that is not encrypted");
+    std::ofstream(path(first), std::ios::binary) << one;
+
+    // Another computer, first without the key
+    DocumentKeys none(away / "document_keys.json", other_secrets);
+    {
+        DocumentStore store(files, none);
+        check(store.list().empty() && store.unreadable() == 1 && fs::exists(path(first)), "without the key nothing is deleted");
+    }
+    const std::string backup = DocumentKeys::to_backup(read(here / "document_keys.json"), secrets);
+    const auto own = none.seal("own", "x", error);
+    check(own.has_value(), "a key of its own", error);
+    const auto brought = DocumentKeys::from_backup(backup, other_secrets, error);
+    check(brought.has_value(), "keys from a backup", error);
+    const std::string both = DocumentKeys::combine(read(away / "document_keys.json"), *brought);
+    check(DocumentKeys::combine(both, *brought) == both, "adding keys twice changes nothing");
+    security::write_private_file(away / "document_keys.json", both);
+    DocumentKeys combined(away / "document_keys.json", other_secrets);
+    check(opens(combined) && combined.open(*own, "x") == "own", "both keys work", error);
+    check(!combined.open(*own, "y") && !combined.open("own", "x") && !combined.open(own->substr(0, 40), "x"), "wrong content");
+
+    // A lost encryption key: no new key hides it
+    fs::remove(away / "encryption_key");
+    encryption::SecretBox lost(away);
+    DocumentKeys locked(away / "document_keys.json", lost);
+    error.clear();
+    check(!locked.seal("x", "x", error) && !error.empty() && read(away / "document_keys.json") == both, "a lost key is reported");
+
+    // Development versions saved everything readable
+    const fs::path earlier = folder / "earlier" / made.id;
+    fs::create_directories(earlier);
+    std::ofstream(earlier / (first + ".document"), std::ios::binary) << document_to_file(readable);
+    std::ofstream(earlier / "collection.json") << R"({"version":1,"id":")" + made.id + R"(","name":"Old","owner":"a","shared":false,)"
+        R"("created_at":1,"model":"m","model_hash":"","dimensions":2,"passage_size":500,"document_prefix":"","question_prefix":"",)"
+        R"("documents":[{"id":")" + first + R"(","name":"merger.txt","created_at":1,"bytes":18,"passages":1}]})";
+    for (int start = 0; start < 2; ++start) {
+        DocumentStore store(folder / "earlier", keys);
+        const auto documents = store.open(made.id, error);
+        check(documents && documents->size() == 1 && documents->front()->text == "We buy the harbour", "earlier files", error);
+        check(read(earlier / "collection.json").find("Old") == std::string::npos &&
+                  read(earlier / (first + ".document")).find("harbour") == std::string::npos, "are encrypted now");
+    }
+}
+
 void check_store(const fs::path& folder) {
+    encryption::SecretBox secrets(folder.string() + "-key");
+    DocumentKeys keys(fs::path(folder.string() + "-key") / "document_keys.json", secrets);
     std::string error;
     bool replaced = false;
     DocumentCollection made;
     std::string first;
     {
-        DocumentStore store(folder);
+        DocumentStore store(folder, keys);
         made.name = "Contracts";
         made.owner = "key_a";
         made.model = "bge";
@@ -162,7 +256,7 @@ void check_store(const fs::path& folder) {
     fs::create_directories(folder / "col_00000000000000aa");
     fs::create_directories(folder / "other");
     {
-        DocumentStore store(folder, 1);
+        DocumentStore store(folder, keys, 1);
         const auto collection = store.find(made.id);
         check(collection && collection->name == "Papers" && collection->shared && collection->documents.size() == 2, "after a restart");
         check(!fs::exists(folder / made.id / "doc_0123456789abcdef.document") && !fs::exists(folder / "col_00000000000000aa"), "tidied up");
@@ -206,7 +300,7 @@ void check_store(const fs::path& folder) {
         check(store.remove_document(made.id, id, error) && !store.remove_document(made.id, id, error), "delete a document");
     }
     {
-        DocumentStore store(folder);
+        DocumentStore store(folder, keys);
         const auto damaged = store.find(made.id)->documents.front();
         std::ofstream(folder / made.id / (damaged.id + ".document")) << "damaged";
         check(!store.open(made.id, error) && error.find(damaged.name) != std::string::npos, "damaged document", error);
@@ -222,7 +316,7 @@ void check_store(const fs::path& folder) {
     fs::create_directories(newer);
     std::ofstream(newer / "collection.json") << R"({"version": 99})";
     std::ofstream(newer / "doc_0123456789abcdef.document") << "future";
-    check(!DocumentStore(folder).find("col_00000000000000bb") && fs::exists(newer / "doc_0123456789abcdef.document"),
+    check(!DocumentStore(folder, keys).find("col_00000000000000bb") && fs::exists(newer / "doc_0123456789abcdef.document"),
           "files of a newer version are left alone");
 }
 
@@ -269,7 +363,8 @@ int main(int argc, char**) {
     check_words();
     check_search();
     check_file();
-    check_store(folder);
+    check_store(folder / "store");
+    check_encrypted_files(folder / "encrypted");
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     std::cout << failures << " failures\n";

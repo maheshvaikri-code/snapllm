@@ -6,6 +6,7 @@
  */
 
 #include "snapllm/model_manager.h"
+#include "snapllm/log_line.h"
 #include <iostream>
 #include <chrono>
 #include <cstdlib>
@@ -36,8 +37,8 @@ ModelManager::ModelManager(const std::string& workspace_root)
     , cache_(nullptr)
     , bridge_(std::make_shared<VPIDBridge>(workspace_root_.empty() ? get_default_workspace_path() : workspace_root_))
 {
-    std::cout << "[SnapLLM] ModelManager initialized" << std::endl;
-    std::cout << "[SnapLLM] Workspace: " << workspace_root_ << std::endl;
+    LogLine() << "[SnapLLM] ModelManager initialized" << std::endl;
+    LogLine() << "[SnapLLM] Workspace: " << workspace_root_ << std::endl;
 }
 
 ModelManager::ModelManager(std::shared_ptr<VPIDWorkspace> vpid)
@@ -51,30 +52,30 @@ ModelManager::ModelManager(std::shared_ptr<VPIDWorkspace> vpid)
 bool ModelManager::load_model(const std::string& name, const std::string& gguf_path,
                                bool cache_only, DomainType domain, const GPUConfig& gpu_config) {
     std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
-    std::cout << "\n[SnapLLM] Loading model: " << name << std::endl;
-    std::cout << "[SnapLLM] Path: " << gguf_path << std::endl;
+    LogLine() << "\n[SnapLLM] Loading model: " << name << std::endl;
+    LogLine() << "[SnapLLM] Path: " << gguf_path << std::endl;
 
     if (cache_only) {
-        std::cerr << "[SnapLLM] Cache-only model loading is not implemented" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Cache-only model loading is not implemented" << std::endl;
         return false;
     }
 
     // Domain-specific cache tuning (for future optimization)
     switch (domain) {
         case DomainType::Code:
-            std::cout << "[SnapLLM] Domain: Code (large caches)" << std::endl;
+            LogLine() << "[SnapLLM] Domain: Code (large caches)" << std::endl;
             break;
         case DomainType::Chat:
-            std::cout << "[SnapLLM] Domain: Chat (balanced)" << std::endl;
+            LogLine() << "[SnapLLM] Domain: Chat (balanced)" << std::endl;
             break;
         case DomainType::Reasoning:
-            std::cout << "[SnapLLM] Domain: Reasoning (large processing cache)" << std::endl;
+            LogLine() << "[SnapLLM] Domain: Reasoning (large processing cache)" << std::endl;
             break;
         case DomainType::Vision:
-            std::cout << "[SnapLLM] Domain: Vision (minimal caching)" << std::endl;
+            LogLine() << "[SnapLLM] Domain: Vision (minimal caching)" << std::endl;
             break;
         default:
-            std::cout << "[SnapLLM] Domain: General" << std::endl;
+            LogLine() << "[SnapLLM] Domain: General" << std::endl;
             break;
     }
 
@@ -91,7 +92,7 @@ bool ModelManager::load_model(const std::string& name, const std::string& gguf_p
         } else if (current_model_.empty()) {
             current_model_ = name;
         }
-        std::cout << "[SnapLLM] Model loaded successfully!" << std::endl;
+        LogLine() << "[SnapLLM] Model loaded successfully!" << std::endl;
     }
 
     return success;
@@ -114,7 +115,7 @@ bool ModelManager::switch_model(const std::string& name) {
     {
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         if (loaded_models_.find(name) == loaded_models_.end()) {
-            std::cerr << "[SnapLLM] Model not loaded: " << name << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Model not loaded: " << name << std::endl;
             return false;
         }
     }
@@ -122,7 +123,7 @@ bool ModelManager::switch_model(const std::string& name) {
 
     auto start = std::chrono::steady_clock::now();
     if (!ensure_model_in_gpu_locked(name)) {
-        std::cerr << "[SnapLLM] Could not make model ready: " << name << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Could not make model ready: " << name << std::endl;
         return false;
     }
     {
@@ -132,7 +133,7 @@ bool ModelManager::switch_model(const std::string& name) {
     auto end = std::chrono::steady_clock::now();
 
     auto duration_us = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-    std::cout << "[SnapLLM] Model '" << name << "' ready in "
+    LogLine() << "[SnapLLM] Model '" << name << "' ready in "
               << (duration_us.count() / 1000.0) << "ms" << std::endl;
 
     return true;
@@ -388,24 +389,24 @@ void ModelManager::print_cache_stats() const {
         current_model = current_model_;
         prompt_cache_enabled = prompt_cache_enabled_;
     }
-    std::cout << "\n=== SnapLLM Cache Statistics ===" << std::endl;
-    std::cout << "Loaded models: " << models.size() << std::endl;
-    std::cout << "Current model: " << (current_model.empty() ? "(none)" : current_model) << std::endl;
-    std::cout << "Prompt cache: " << (prompt_cache_enabled ? "enabled" : "disabled") << std::endl;
+    LogLine() << "\n=== SnapLLM Cache Statistics ===" << std::endl;
+    LogLine() << "Loaded models: " << models.size() << std::endl;
+    LogLine() << "Current model: " << (current_model.empty() ? "(none)" : current_model) << std::endl;
+    LogLine() << "Prompt cache: " << (prompt_cache_enabled ? "enabled" : "disabled") << std::endl;
 
     // Print workspace stats for each model
     for (const auto& model : models) {
         auto workspace = bridge_->get_workspace(model);
         if (workspace) {
             const VPIDStats& stats = workspace->get_stats();
-            std::cout << "\n[" << model << "]" << std::endl;
-            std::cout << "  Allocations: " << stats.total_allocations.load() << std::endl;
-            std::cout << "  Reads: " << stats.total_reads.load() << " (" << (stats.bytes_read.load() / (1024*1024)) << " MB)" << std::endl;
-            std::cout << "  Cache hits: " << stats.cache_hits.load() << std::endl;
-            std::cout << "  Cache misses: " << stats.cache_misses.load() << std::endl;
+            LogLine() << "\n[" << model << "]" << std::endl;
+            LogLine() << "  Allocations: " << stats.total_allocations.load() << std::endl;
+            LogLine() << "  Reads: " << stats.total_reads.load() << " (" << (stats.bytes_read.load() / (1024*1024)) << " MB)" << std::endl;
+            LogLine() << "  Cache hits: " << stats.cache_hits.load() << std::endl;
+            LogLine() << "  Cache misses: " << stats.cache_misses.load() << std::endl;
         }
     }
-    std::cout << "================================\n" << std::endl;
+    LogLine() << "================================\n" << std::endl;
 }
 
 void ModelManager::clear_prompt_cache() {
@@ -438,14 +439,14 @@ bool ModelManager::ensure_model_in_gpu_locked(const std::string& name) {
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         auto path_it = model_paths_.find(name);
         if (path_it == model_paths_.end()) {
-            std::cerr << "[SnapLLM] Cannot reload model '" << name << "': path not found" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Cannot reload model '" << name << "': path not found" << std::endl;
             return false;
         }
         model_path = path_it->second;
     }
 
-    std::cout << "[SnapLLM] Auto-reloading evicted model: " << name << std::endl;
-    std::cout << "[SnapLLM] Using cached vPID workspace (fast reload)" << std::endl;
+    LogLine() << "[SnapLLM] Auto-reloading evicted model: " << name << std::endl;
+    LogLine() << "[SnapLLM] Using cached vPID workspace (fast reload)" << std::endl;
 
     // Reload the model - mmap + OS page cache makes this fast after first load
     auto reload_start = std::chrono::high_resolution_clock::now();
@@ -454,9 +455,9 @@ bool ModelManager::ensure_model_in_gpu_locked(const std::string& name) {
     auto reload_ms = std::chrono::duration_cast<std::chrono::milliseconds>(reload_end - reload_start).count();
 
     if (success) {
-        std::cout << "[SnapLLM] Reloaded '" << name << "' in " << reload_ms << "ms" << std::endl;
+        LogLine() << "[SnapLLM] Reloaded '" << name << "' in " << reload_ms << "ms" << std::endl;
     } else {
-        std::cerr << "[SnapLLM] Failed to reload model: " << name << " (after " << reload_ms << "ms)" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Failed to reload model: " << name << " (after " << reload_ms << "ms)" << std::endl;
     }
 
     return success;

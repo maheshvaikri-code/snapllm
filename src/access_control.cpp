@@ -1,4 +1,5 @@
 #include "snapllm/access_control.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -217,7 +218,7 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
     } catch (const std::exception& e) {
         keys_.clear();
         problem_ = saved_file::problem(path_, kKeysWithRoles);
-        std::cerr << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
+        LogLine(std::cerr) << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
                   << e.what() << ". " << problem_ << std::endl;
     }
 }
@@ -437,14 +438,14 @@ void UsageStore::load() {
         const std::string text = read_text(path_);
         if (saved_file::is_newer(text, kFileVersion)) {
             keep_file_ = true;
-            std::cerr << "[Usage] " << saved_file::problem(path_, kFileVersion)
+            LogLine(std::cerr) << "[Usage] " << saved_file::problem(path_, kFileVersion)
                       << " Until then usage and limits are counted from zero and not saved." << std::endl;
             return;
         }
         auto aside = path_;
         aside += ".damaged-" + std::to_string(clock_());
         std::filesystem::rename(path_, aside, error);
-        std::cerr << "[Usage] " << path_ << " could not be read and was moved to " << aside
+        LogLine(std::cerr) << "[Usage] " << path_ << " could not be read and was moved to " << aside
                   << "; counting starts again: " << e.what() << std::endl;
     }
 }
@@ -614,7 +615,7 @@ bool UsageStore::flush() {
             path_, content.dump(-1, ' ', false, json::error_handler_t::replace) + "\n")) {
         return true;
     }
-    std::cerr << "[Usage] " << path_ << " could not be written; trying again later" << std::endl;
+    LogLine(std::cerr) << "[Usage] " << path_ << " could not be written; trying again later" << std::endl;
     std::lock_guard<std::mutex> lock(mutex_);
     changed_ = true;
     return false;

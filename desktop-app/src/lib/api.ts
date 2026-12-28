@@ -1590,7 +1590,9 @@ export interface FoundPassage {
 
 const collectionPath = (id: string) => `/collections/${encodeURIComponent(id)}`;
 
-export const listCollections = async (): Promise<DocumentCollection[]> => (await api.get('/collections')).data.collections;
+/** `unreadable` is only there for admins, and if there are such collections. */
+export const listCollections = async (): Promise<{ collections: DocumentCollection[]; unreadable?: number }> =>
+  (await api.get('/collections')).data;
 
 export const getCollection = async (id: string): Promise<DocumentCollection> => (await api.get(collectionPath(id))).data.collection;
 
@@ -1686,7 +1688,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys';
 
 export interface BackupContent {
   created_at: number;

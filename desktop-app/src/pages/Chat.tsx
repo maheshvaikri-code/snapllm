@@ -341,7 +341,7 @@ export default function Chat() {
   // Documents that answers should use
   const opened = (useLocation().state as { collection?: string } | null)?.collection;
   const [chosenCollection, setChosenCollection] = useState(() => opened ?? localStorage.getItem(STORAGE_KEYS.collection) ?? '');
-  const { data: collections } = useQuery({ queryKey: ['collections'], queryFn: listCollections, retry: false });
+  const collections = useQuery({ queryKey: ['collections'], queryFn: listCollections, retry: false }).data?.collections;
   const usableCollections = (collections ?? []).filter(({ document_count }) => document_count > 0);
   const collection = usableCollections.some(({ id }) => id === chosenCollection) ? chosenCollection : '';
   const chooseCollection = (id: string) => {

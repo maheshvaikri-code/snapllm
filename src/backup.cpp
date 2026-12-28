@@ -1,6 +1,7 @@
 #include "snapllm/backup.h"
 
 #include "snapllm/access_control.h"
+#include "snapllm/document_keys.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
@@ -128,6 +129,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "document_keys") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = DocumentKeys::from_backup(content, secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     write_file(file, content);
     const bool valid = part == "keys" ? !ApiKeyStore(file).damaged()
                      : part == "routes" ? !ModelRouteStore(file).damaged()
@@ -146,7 +158,7 @@ std::optional<size_t> Backup::count(const std::string& part) const {
     const auto found = parts.find(part);
     if (found == parts.end() || part == "settings") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
-    const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part.c_str();
+    const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys" : part.c_str();
     if (!content.is_object() || !content.contains(list) || !content[list].is_array()) return std::nullopt;
     if (part != "keys") return content[list].size();
     return static_cast<size_t>(std::count_if(content[list].begin(), content[list].end(), [](const json& key) {
@@ -184,6 +196,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = sign_on::write_plain(sign_on);
             }
+            if (part == "document_keys") content = DocumentKeys::to_backup(content, secrets);
             const json parsed = json::parse(content, nullptr, false);
             if (!parsed.is_object()) throw Failure(file.filename().string() + " is damaged");
             parts[part] = parsed;
@@ -205,7 +218,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json or sign_on.json is damaged";  // Only reading them throws something else
+        error = "servers.json, sign_on.json or document_keys.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }
@@ -305,7 +318,18 @@ Applied apply_restore(const fs::path& config_file) {
         }
         for (const auto& part : parts) {
             const std::string name = file_name(part, config_file);
-            if (fs::exists(pending / name)) fs::rename(pending / name, folder / name);
+            if (!fs::exists(pending / name)) continue;
+            // Documents that are here already still need their key
+            if (part == "document_keys" && fs::exists(folder / name)) {
+                std::string both;
+                try {
+                    both = DocumentKeys::combine(read_file(folder / name), read_file(pending / name));
+                } catch (const std::exception&) {
+                    // The file here is damaged, and a copy of it was made
+                }
+                if (!both.empty()) write_file(pending / name, both);
+            }
+            fs::rename(pending / name, folder / name);
         }
         fs::remove(pending / kPlanFile);
         fs::remove_all(pending, problem);

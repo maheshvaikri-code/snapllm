@@ -133,7 +133,11 @@ void SnapLLMServer::handle_collections_list(const httplib::Request& req, httplib
         if (!collection.shared && !may_change(caller, collection)) continue;
         list += (list.empty() ? "" : ",") + collection_json(collection, caller, false);
     }
-    send_json(res, R"({"status":"success","collections":[)" + list + "]}");
+    std::string unreadable;
+    if (caller.role == Role::Admin && documents_->unreadable() > 0) {
+        unreadable = R"(,"unreadable":)" + std::to_string(documents_->unreadable());
+    }
+    send_json(res, R"({"status":"success","collections":[)" + list + "]" + unreadable + "}");
 }
 
 void SnapLLMServer::handle_collection_get(const httplib::Request& req, httplib::Response& res, const std::string& id) {

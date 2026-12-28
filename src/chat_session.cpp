@@ -1,4 +1,5 @@
 #include "snapllm/chat_session.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/chat_engine.h"
 #include "snapllm/vpid_bridge.h"
@@ -538,7 +539,7 @@ void VPIDBridge::generate_chat(
             prompt = build();
         }
         if (start != original_start) {
-            std::cout << "[Chat] Conversation is full; the oldest messages are left out" << std::endl;
+            LogLine() << "[Chat] Conversation is full; the oldest messages are left out" << std::endl;
             compactions_.put(chat::fingerprint(scope, messages, start), summary);
         }
     }
@@ -551,11 +552,9 @@ void VPIDBridge::generate_chat(
     }
 
     engine.run(prompt, options, callback, stats);
-    std::ostringstream line;  // In one piece, because several chats may write at once
-    line << "[Chat] " << stats.prompt_tokens << " prompt tokens (" << stats.reused_tokens
+    LogLine() << "[Chat] " << stats.prompt_tokens << " prompt tokens (" << stats.reused_tokens
          << " already loaded) in " << stats.prefill_ms << " ms, " << stats.generated_tokens
          << " generated in " << stats.generation_ms << " ms\n";
-    std::cout << line.str() << std::flush;
     if (stats.error.empty() && options.reuse_session && !messages.empty()) {
         replies_.put(chat::history_hashes(scope, messages).back(),
                      reply_prefix(model, options.no_think) + stats.raw_reply);
@@ -619,7 +618,7 @@ bool VPIDBridge::compact_chat(
     summary_options.max_tokens = 0;
     ChatStats loaded;
     engine.run(compacted, summary_options, ignore, loaded);
-    std::cout << "[Chat] Compacted the conversation from " << prompt.size() << " to "
+    LogLine() << "[Chat] Compacted the conversation from " << prompt.size() << " to "
               << compacted.size() << " tokens" << std::endl;
     return true;
 }
@@ -786,7 +785,7 @@ DocumentError VPIDBridge::query_document(
     stats.prefill_ms = elapsed_ms(prefill_start);
 
     generate_reply(session, options, callback, stats);
-    std::cout << "[Context] " << document.token_count << " document tokens reused, "
+    LogLine() << "[Context] " << document.token_count << " document tokens reused, "
               << question.size() << " read in " << stats.prefill_ms << " ms, "
               << stats.generated_tokens << " generated in " << stats.generation_ms << " ms" << std::endl;
     if (!stats.error.empty()) return {Kind::Failed, stats.error};

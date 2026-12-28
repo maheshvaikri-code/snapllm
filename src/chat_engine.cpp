@@ -1,4 +1,5 @@
 #include "snapllm/chat_engine.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/draft.h"
 
@@ -62,7 +63,7 @@ Sampler make_grammar(const llama_vocab* vocab, const std::string& grammar) {
     try {
         return Sampler(llama_sampler_init_grammar(vocab, grammar.c_str(), "root"));
     } catch (const std::exception& error) {
-        std::cerr << "[Chat] Grammar: " << error.what() << std::endl;
+        LogLine(std::cerr) << "[Chat] Grammar: " << error.what() << std::endl;
         return nullptr;
     }
 }
@@ -323,7 +324,7 @@ void ChatEngine::work() {
             if (!running_.empty()) compute(lock);
         } catch (const std::exception& error) {
             if (!lock.owns_lock()) lock.lock();
-            std::cerr << "[Chat] " << error.what() << std::endl;
+            LogLine(std::cerr) << "[Chat] " << error.what() << std::endl;
             fail("The model stopped unexpectedly");
         }
     }

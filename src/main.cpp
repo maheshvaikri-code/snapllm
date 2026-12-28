@@ -31,6 +31,10 @@
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
+#include <atomic>
+#include <csignal>
+#include <optional>
+#include <thread>
 #include <sstream>
 #include <random>
 
@@ -250,6 +254,49 @@ static int restart_process(char* argv[]) {
     return 1;
 #endif
 }
+
+/// The signal that asked the server to stop, or 0.
+static volatile std::sig_atomic_t stop_signal = 0;
+
+extern "C" void on_stop_signal(int signal) {
+    stop_signal = signal;
+    std::signal(signal, SIG_DFL);      // The second one ends the program at once
+}
+
+/// Ends the server in an orderly way when the system or the user stops it: no new requests,
+/// time for replies that are being written, and nothing that was counted is lost.
+class StopWatch {
+public:
+    explicit StopWatch(snapllm::SnapLLMServer& server) : server_(server), thread_([this] { watch(); }) {}
+    ~StopWatch() {
+        done_ = true;
+        thread_.join();
+    }
+
+private:
+    // Docker ends a container 10 seconds after it asked it to stop
+    static constexpr std::chrono::seconds kPatience{8};
+
+    void watch() {
+        std::optional<std::chrono::steady_clock::time_point> asked;
+        while (!done_) {
+            if (stop_signal != 0) {
+                if (!asked) asked = std::chrono::steady_clock::now();
+                server_.stop();        // Again each time, in case it was not listening yet
+                if (std::chrono::steady_clock::now() - *asked > kPatience) {
+                    server_.save_usage();
+                    std::cerr << "[Server] Requests that were still running have been cut off" << std::endl;
+                    std::_Exit(0);     // All files are complete at any time
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    snapllm::SnapLLMServer& server_;
+    std::atomic<bool> done_{false};
+    std::thread thread_;
+};
 
 static bool load_config_file(const std::string& path, json& out, std::string& error) {
     if (path.empty()) return false;
@@ -1117,6 +1164,10 @@ int main(int argc, char** argv) {
             return 1;
         }
 
+        std::signal(SIGINT, on_stop_signal);
+        std::signal(SIGTERM, on_stop_signal);
+        auto stop_watch = std::make_unique<StopWatch>(*server);
+
         auto server_manager = server->get_model_manager();
         for (const auto& [name, path] : models_to_load) {
             if (!server_manager->load_model(name, path, false, DomainType::General, cli_gpu_config)) {
@@ -1130,7 +1181,8 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        if (server->restart_requested()) {
+        stop_watch.reset();
+        if (server->restart_requested() && stop_signal == 0) {
             // Release models and the PID file before the new image starts.
             server_manager.reset();
             server.reset();

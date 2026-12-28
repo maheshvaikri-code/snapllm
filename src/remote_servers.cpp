@@ -1,6 +1,7 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/remote_servers.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/embedding_request.h"
 #include "snapllm/ranking_request.h"
@@ -367,7 +368,7 @@ RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& 
             input.close();  // Windows cannot replace an open file, which `write` does below
             for (auto& server : content.servers) {
                 if (!server.unreadable_key.empty()) {
-                    std::cerr << "[Servers] The API key of '" << server.name << "' could not be decrypted"
+                    LogLine(std::cerr) << "[Servers] The API key of '" << server.name << "' could not be decrypted"
                               << std::endl;
                 }
                 Slot slot;
@@ -377,13 +378,13 @@ RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& 
             }
             std::string problem;
             if (content.plain_keys && !write(slots_, problem)) {
-                std::cerr << "[Servers] The API keys in " << path_ << " are still not encrypted: "
+                LogLine(std::cerr) << "[Servers] The API keys in " << path_ << " are still not encrypted: "
                           << problem << std::endl;
             }
         } catch (const std::exception&) {
             slots_.clear();
             problem_ = saved_file::problem(path_, servers_file::kVersion);
-            std::cerr << "[Servers] " << path_ << " could not be read, so other servers are not used. "
+            LogLine(std::cerr) << "[Servers] " << path_ << " could not be read, so other servers are not used. "
                       << problem_ << std::endl;
         }
     }
@@ -590,7 +591,7 @@ void RemoteServers::set_status(uint64_t revision, RemoteServerStatus status) {
         const bool was_online = slot.entry.status.state == RemoteServerStatus::State::Online;
         const bool online = status.state == RemoteServerStatus::State::Online;
         if (online != was_online) {
-            std::cout << "[Servers] '" << slot.entry.server.name << "' is "
+            LogLine() << "[Servers] '" << slot.entry.server.name << "' is "
                       << (online ? "online" : "offline: " + status.error) << std::endl;
         }
         slot.entry.status = std::move(status);
@@ -647,7 +648,7 @@ void RemoteServers::monitor() {
         try {
             check_all(all);
         } catch (const std::exception& e) {
-            std::cerr << "[Servers] The check failed: " << e.what() << std::endl;
+            LogLine(std::cerr) << "[Servers] The check failed: " << e.what() << std::endl;
         }
         std::unique_lock<std::mutex> lock(mutex_);
         wake_.wait_for(lock, kCheckEvery, [this] { return stopping_ || check_now_; });
@@ -685,7 +686,7 @@ void RemoteServers::chat_failed(uint64_t revision, const std::string& reason, in
         slot.overloaded = busy_seconds > 0;
         slot.paused_until = now + std::chrono::seconds(seconds);
         slot.pause_reason = reason;
-        std::cout << "[Servers] '" << slot.entry.server.name << "' is paused for " << seconds
+        LogLine() << "[Servers] '" << slot.entry.server.name << "' is paused for " << seconds
                   << " s: it " << reason << std::endl;
     }
 }

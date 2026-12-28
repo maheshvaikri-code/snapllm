@@ -532,7 +532,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-single sign-on, and usage. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, usage, and the key for documents. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -552,10 +552,14 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers`, `sign_on` and `usage`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage` and `document_keys`.
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.
+- **Documents:** the backup has only their key, because documents can be large. Also copy the
+  folder `documents` of the workspace, with any program; its files are encrypted. On another
+  computer, put the folder in its workspace, restore the backup, and restart. Restoring adds the
+  key, so documents that are there already can still be read.
 - **Kept when restoring:** the address, port and folders of the computer, so a backup also
   works on another one.
 - **Deleted keys:** named API keys that were deleted after the backup work again if you
@@ -1353,8 +1357,13 @@ Qwen3-Embedding for other languages. It can stay loaded next to the chat model.
 - A key also needs the permission to use the embedding model. Tokens for reading documents and for
   searching count for its limits and usage.
 - The audit log records changes with ids, without names of documents.
-- Documents and vectors are saved in the workspace (`documents/`), readable only for the user that
-  runs SnapLLM, but not encrypted. They are not part of a [backup](#backup-and-restore).
+- Documents, their names and vectors are saved encrypted in the workspace (`documents/`), with a key
+  in `document_keys.json` next to the config file. That key is encrypted with the encryption key of
+  the computer. This protects copies of the workspace, but not from someone who can read the files of
+  the user that runs SnapLLM. A changed or exchanged file is not opened.
+- **Without the key, nobody can read the documents.** Make a [backup](#backup-and-restore), which
+  contains it. If the key is missing, SnapLLM deletes nothing, and admins see how many collections
+  cannot be opened.
 - With an embedding model on another server, documents and questions are sent there. With a chat
   model on another server, the passages for each question are.
 

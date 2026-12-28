@@ -14,6 +14,7 @@
  */
 
 #include "snapllm/context_manager.h"
+#include "snapllm/log_line.h"
 #include "snapllm/model_manager.h"
 #include "snapllm/vpid_bridge.h"
 #include "snapllm/tiered_memory_allocator.h"
@@ -159,9 +160,9 @@ ContextManager::ContextManager(
     config.cpu_capacity_bytes = 8ULL * 1024 * 1024 * 1024;  // 8GB CPU
     allocator_ = std::make_shared<TieredMemoryAllocator>(config);
 
-    std::cout << "[SnapLLM] ContextManager initialized (vPID L2)" << std::endl;
-    std::cout << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
-    std::cout << "[SnapLLM] Tiers: hot=" << paths_.contexts_hot.string()
+    LogLine() << "[SnapLLM] ContextManager initialized (vPID L2)" << std::endl;
+    LogLine() << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
+    LogLine() << "[SnapLLM] Tiers: hot=" << paths_.contexts_hot.string()
               << ", warm=" << paths_.contexts_warm.string()
               << ", cold=" << paths_.contexts_cold.string() << std::endl;
 
@@ -178,15 +179,15 @@ ContextManager::ContextManager(
     , paths_(paths)
     , allocator_(allocator)
 {
-    std::cout << "[SnapLLM] ContextManager initialized with custom allocator (vPID L2)" << std::endl;
-    std::cout << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
+    LogLine() << "[SnapLLM] ContextManager initialized with custom allocator (vPID L2)" << std::endl;
+    LogLine() << "[SnapLLM] Context workspace: " << paths_.contexts.string() << std::endl;
 
     // Restore persisted contexts from disk
     restore_persisted_contexts();
 }
 
 ContextManager::~ContextManager() {
-    std::cout << "[SnapLLM] ContextManager shutting down" << std::endl;
+    LogLine() << "[SnapLLM] ContextManager shutting down" << std::endl;
 
     // No manager-owned task may observe partially destroyed state.
     background_tasks_.shutdown();
@@ -253,7 +254,7 @@ ContextHandle ContextManager::ingest_sync(const ContextSpec& spec, ContextIngest
     failed.valid = false;
 
     remove_expired();
-    std::cout << "[SnapLLM] Ingesting context for model '" << spec.model_id << "' ("
+    LogLine() << "[SnapLLM] Ingesting context for model '" << spec.model_id << "' ("
               << spec.content.size() << " chars)" << std::endl;
     const auto start = std::chrono::steady_clock::now();
     if (!model_manager_) {
@@ -267,7 +268,7 @@ ContextHandle ContextManager::ingest_sync(const ContextSpec& spec, ContextIngest
     if (!model_hash.empty()) {
         if (auto existing = reuse_existing(spec, content_hash, model_hash, outcome.saved)) {
             outcome.reused = true;
-            std::cout << "[SnapLLM] Reusing context '" << existing->id << "'" << std::endl;
+            LogLine() << "[SnapLLM] Reusing context '" << existing->id << "'" << std::endl;
             return *existing;
         }
     }
@@ -280,7 +281,7 @@ ContextHandle ContextManager::ingest_sync(const ContextSpec& spec, ContextIngest
         outcome.error = {DocumentError::Kind::Failed, "Not enough memory to read this document"};
     }
     if (outcome.error) {
-        std::cerr << "[SnapLLM] Context not ingested: " << outcome.error.message << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Context not ingested: " << outcome.error.message << std::endl;
         return failed;
     }
 
@@ -336,7 +337,7 @@ ContextHandle ContextManager::ingest_sync(const ContextSpec& spec, ContextIngest
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
-    std::cout << "[SnapLLM] Context '" << handle.id << "' ingested in " << elapsed.count()
+    LogLine() << "[SnapLLM] Context '" << handle.id << "' ingested in " << elapsed.count()
               << " ms (" << bytes / (1024 * 1024) << " MB)" << std::endl;
     return handle;
 }
@@ -375,7 +376,7 @@ void ContextManager::enforce_memory_limit_locked(const std::string& keep_id) {
             }
         }
         if (!oldest) return;
-        std::cout << "[SnapLLM] Memory limit reached; context '" << oldest->handle.id
+        LogLine() << "[SnapLLM] Memory limit reached; context '" << oldest->handle.id
                   << "' stays on disk only" << std::endl;
         release_memory_locked(*oldest);
     }
@@ -400,7 +401,7 @@ bool ContextManager::unload(const ContextHandle& handle) {
 
     release_memory_locked(it->second);
 
-    std::cout << "[SnapLLM] Context '" << handle.id << "' unloaded from memory" << std::endl;
+    LogLine() << "[SnapLLM] Context '" << handle.id << "' unloaded from memory" << std::endl;
 
     return true;
 }
@@ -455,7 +456,7 @@ bool ContextManager::remove(const ContextHandle& handle) {
     }
     contexts_.erase(it);
 
-    std::cout << "[SnapLLM] Context '" << handle.id << "' removed completely" << std::endl;
+    LogLine() << "[SnapLLM] Context '" << handle.id << "' removed completely" << std::endl;
 
     return true;
 }
@@ -516,7 +517,7 @@ bool ContextManager::ensure_loaded(const ContextHandle& handle) {
     it->second.metadata.stats.last_accessed = std::chrono::system_clock::now();
     enforce_memory_limit_locked(handle.id);
 
-    std::cout << "[SnapLLM] Context '" << handle.id << "' reloaded from disk" << std::endl;
+    LogLine() << "[SnapLLM] Context '" << handle.id << "' reloaded from disk" << std::endl;
 
     return true;
 }
@@ -636,7 +637,7 @@ ContextQueryResult ContextManager::query_multi(
     // TODO: Implement multi-context RAG with merged KV caches
     // This would concatenate or interleave KV caches from multiple contexts
 
-    std::cout << "[SnapLLM] Multi-context query with " << handles.size() << " contexts" << std::endl;
+    LogLine() << "[SnapLLM] Multi-context query with " << handles.size() << " contexts" << std::endl;
 
     result.text = "[Placeholder: Multi-context RAG will be implemented in Phase 1.3]";
     result.status = ContextQueryResult::Status::Unsupported;
@@ -780,7 +781,7 @@ bool ContextManager::promote(const ContextHandle& handle, const std::string& tar
         if (allocator_) {
             MemoryTier mem_target = MemoryTier::GPU_HBM;
             if (!allocator_->promote(handle.id, mem_target)) {
-                std::cout << "[SnapLLM] Allocator promotion to GPU failed, using CPU" << std::endl;
+                LogLine() << "[SnapLLM] Allocator promotion to GPU failed, using CPU" << std::endl;
             }
         }
 
@@ -799,7 +800,7 @@ bool ContextManager::promote(const ContextHandle& handle, const std::string& tar
         it->second.tier = "hot";
         it->second.metadata.tier = "hot";
 
-        std::cout << "[SnapLLM] Context '" << handle.id << "' promoted to hot tier" << std::endl;
+        LogLine() << "[SnapLLM] Context '" << handle.id << "' promoted to hot tier" << std::endl;
         return true;
     }
 
@@ -838,7 +839,7 @@ bool ContextManager::promote(const ContextHandle& handle, const std::string& tar
         it->second.tier = "warm";
         it->second.metadata.tier = "warm";
 
-        std::cout << "[SnapLLM] Context '" << handle.id << "' promoted to warm tier" << std::endl;
+        LogLine() << "[SnapLLM] Context '" << handle.id << "' promoted to warm tier" << std::endl;
         return true;
     }
 
@@ -872,7 +873,7 @@ bool ContextManager::demote(const ContextHandle& handle, const std::string& targ
         it->second.tier = "warm";
         it->second.metadata.tier = "warm";
 
-        std::cout << "[SnapLLM] Context '" << handle.id << "' demoted to warm tier" << std::endl;
+        LogLine() << "[SnapLLM] Context '" << handle.id << "' demoted to warm tier" << std::endl;
         return true;
     }
 
@@ -893,7 +894,7 @@ bool ContextManager::demote(const ContextHandle& handle, const std::string& targ
 
         release_memory_locked(it->second);
 
-        std::cout << "[SnapLLM] Context '" << handle.id << "' demoted to cold tier (memory freed)" << std::endl;
+        LogLine() << "[SnapLLM] Context '" << handle.id << "' demoted to cold tier (memory freed)" << std::endl;
         return true;
     }
 
@@ -975,20 +976,20 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     if (entry.handle.id.empty() ||
         entry.handle.id.size() >= sizeof(header.context_id) ||
         entry.metadata.model_id.empty()) {
-        std::cerr << "[SnapLLM] Refusing to persist cache with invalid identifier length" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Refusing to persist cache with invalid identifier length" << std::endl;
         return false;
     }
 
     // The data never changes, so one copy serves every tier
     const auto path = paths_.get_context_cache_path(entry.handle.id, "cold");
 
-    std::cout << "[SnapLLM] Saving context '" << entry.handle.id << "' to " << path.string() << std::endl;
+    LogLine() << "[SnapLLM] Saving context '" << entry.handle.id << "' to " << path.string() << std::endl;
 
     // Create directories if needed
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     if (ec) {
-        std::cerr << "[SnapLLM] Failed to create cache directory: " << ec.message() << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Failed to create cache directory: " << ec.message() << std::endl;
         return false;
     }
 
@@ -1002,13 +1003,13 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     const size_t data_size = raw_state ? tensor_size : entry.kv_cache->shape.total_size();
     if (tensor_size == 0 || data_size == 0 ||
         (!raw_state && entry.kv_cache->layers.size() != entry.kv_cache->shape.num_layers)) {
-        std::cerr << "[SnapLLM] Refusing to persist invalid KV cache shape" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Refusing to persist invalid KV cache shape" << std::endl;
         return false;
     }
     for (const auto& layer : entry.kv_cache->layers) {
         if (raw_state) break;
         if (layer.keys.size() != tensor_size || layer.values.size() != tensor_size) {
-            std::cerr << "[SnapLLM] Refusing to persist inconsistent KV cache layers" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Refusing to persist inconsistent KV cache layers" << std::endl;
             return false;
         }
     }
@@ -1034,7 +1035,7 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     );
     if (validation_error != kv_cache_detail::HeaderValidationError::None ||
         validated_tensor_size != tensor_size) {
-        std::cerr << "[SnapLLM] Refusing to persist invalid KV cache: "
+        LogLine(std::cerr) << "[SnapLLM] Refusing to persist invalid KV cache: "
                   << kv_cache_detail::validation_error_message(validation_error) << std::endl;
         return false;
     }
@@ -1042,7 +1043,7 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     const fs::path temporary_path = temporary_cache_path(path);
     std::ofstream file(temporary_path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        std::cerr << "[SnapLLM] Failed to create temporary cache file" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Failed to create temporary cache file" << std::endl;
         return false;
     }
 
@@ -1060,20 +1061,20 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
     file.close();
     write_succeeded = write_succeeded && !file.fail();
     if (!write_succeeded) {
-        std::cerr << "[SnapLLM] Failed while writing temporary cache file" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Failed while writing temporary cache file" << std::endl;
         fs::remove(temporary_path, ec);
         return false;
     }
 
     const uint64_t written_size = fs::file_size(temporary_path, ec);
     if (ec || written_size != sizeof(header) + header.data_size) {
-        std::cerr << "[SnapLLM] Temporary cache file size validation failed" << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Temporary cache file size validation failed" << std::endl;
         fs::remove(temporary_path, ec);
         return false;
     }
 
     if (!replace_file_atomically(temporary_path, path, ec)) {
-        std::cerr << "[SnapLLM] Failed to atomically replace cache file: "
+        LogLine(std::cerr) << "[SnapLLM] Failed to atomically replace cache file: "
                   << ec.message() << std::endl;
         fs::remove(temporary_path, ec);
         return false;
@@ -1083,7 +1084,7 @@ bool ContextManager::save_to_disk(const ContextEntry& entry) {
         fs::remove(path, ec);  // Unusable without its metadata
         return false;
     }
-    std::cout << "[SnapLLM] Context saved successfully" << std::endl;
+    LogLine() << "[SnapLLM] Context saved successfully" << std::endl;
     return true;
 }
 
@@ -1117,13 +1118,13 @@ bool ContextManager::save_metadata(const ContextEntry& entry) {
         file << json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
         file.close();
         if (file.fail()) {
-            std::cerr << "[SnapLLM] Failed to write context metadata" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Failed to write context metadata" << std::endl;
             fs::remove(temporary, ec);
             return false;
         }
     }
     if (!replace_file_atomically(temporary, path, ec)) {
-        std::cerr << "[SnapLLM] Failed to replace context metadata: " << ec.message() << std::endl;
+        LogLine(std::cerr) << "[SnapLLM] Failed to replace context metadata: " << ec.message() << std::endl;
         fs::remove(temporary, ec);
         return false;
     }
@@ -1138,7 +1139,7 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
             continue;
         }
 
-        std::cout << "[SnapLLM] Loading context '" << context_id << "' from " << path.string() << std::endl;
+        LogLine() << "[SnapLLM] Loading context '" << context_id << "' from " << path.string() << std::endl;
 
         std::ifstream file(path, std::ios::binary);
         if (!file) {
@@ -1148,13 +1149,13 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         std::error_code ec;
         const uint64_t file_size = fs::file_size(path, ec);
         if (ec || file_size < sizeof(KVCacheFileHeader)) {
-            std::cerr << "[SnapLLM] Invalid KV cache file size" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Invalid KV cache file size" << std::endl;
             continue;
         }
 
         KVCacheFileHeader header;
         if (!read_exact(file, &header, sizeof(header))) {
-            std::cerr << "[SnapLLM] Truncated KV cache file header" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Truncated KV cache file header" << std::endl;
             continue;
         }
 
@@ -1162,12 +1163,12 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         const auto validation_error =
             kv_cache_detail::validate_file_header(header, file_size, tensor_size);
         if (validation_error != kv_cache_detail::HeaderValidationError::None) {
-            std::cerr << "[SnapLLM] Invalid KV cache file: "
+            LogLine(std::cerr) << "[SnapLLM] Invalid KV cache file: "
                       << kv_cache_detail::validation_error_message(validation_error) << std::endl;
             continue;
         }
         if (!identifiers_match(header, context_id, entry.metadata.model_id)) {
-            std::cerr << "[SnapLLM] KV cache identifier mismatch" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] KV cache identifier mismatch" << std::endl;
             continue;
         }
 
@@ -1184,14 +1185,14 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
                 kv_cache->allocate();
             }
         } catch (const std::bad_alloc&) {
-            std::cerr << "[SnapLLM] Insufficient memory to load KV cache" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Insufficient memory to load KV cache" << std::endl;
             continue;
         } catch (const std::length_error&) {
-            std::cerr << "[SnapLLM] KV cache allocation exceeds platform limits" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] KV cache allocation exceeds platform limits" << std::endl;
             continue;
         }
         if (!header.is_raw_state() && kv_cache->layers.size() != header.num_layers) {
-            std::cerr << "[SnapLLM] Failed to allocate KV cache layers" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Failed to allocate KV cache layers" << std::endl;
             continue;
         }
 
@@ -1209,11 +1210,11 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
             data_checksum.update(layer.values.data(), layer.values.size());
         }
         if (!read_succeeded) {
-            std::cerr << "[SnapLLM] Truncated KV cache tensor data" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] Truncated KV cache tensor data" << std::endl;
             continue;
         }
         if (data_checksum.value() != header.data_checksum) {
-            std::cerr << "[SnapLLM] KV cache data checksum mismatch" << std::endl;
+            LogLine(std::cerr) << "[SnapLLM] KV cache data checksum mismatch" << std::endl;
             continue;
         }
 
@@ -1231,7 +1232,7 @@ bool ContextManager::load_from_disk(const std::string& context_id, ContextEntry&
         entry.metadata.storage_size_bytes = header.data_size;
         entry.metadata.status = ResourceStatus::Ready;
 
-        std::cout << "[SnapLLM] Context loaded: " << entry.kv_cache->shape.sequence_length
+        LogLine() << "[SnapLLM] Context loaded: " << entry.kv_cache->shape.sequence_length
                   << " tokens, " << (entry.kv_cache->memory_bytes() / (1024 * 1024)) << " MB" << std::endl;
 
         return true;
@@ -1244,7 +1245,7 @@ void ContextManager::restore_persisted_contexts() {
     // Scan metadata folder for persisted contexts
     auto metadata_path = paths_.contexts / "metadata";
     if (!fs::exists(metadata_path)) {
-        std::cout << "[SnapLLM] No persisted contexts found" << std::endl;
+        LogLine() << "[SnapLLM] No persisted contexts found" << std::endl;
         return;
     }
 
@@ -1254,7 +1255,7 @@ void ContextManager::restore_persisted_contexts() {
     size_t scanned_entries = 0;
     for (const auto& entry : fs::directory_iterator(metadata_path)) {
         if (++scanned_entries > kMaximumPersistedContexts) {
-            std::cerr << "[SnapLLM] Persisted context limit reached; remaining metadata skipped"
+            LogLine(std::cerr) << "[SnapLLM] Persisted context limit reached; remaining metadata skipped"
                       << std::endl;
             break;
         }
@@ -1264,13 +1265,13 @@ void ContextManager::restore_persisted_contexts() {
         std::error_code size_error;
         const auto metadata_size = fs::file_size(entry.path(), size_error);
         if (size_error || metadata_size > kMaximumContextMetadataBytes) {
-            std::cerr << "[SnapLLM] Skipping oversized or unreadable context metadata: "
+            LogLine(std::cerr) << "[SnapLLM] Skipping oversized or unreadable context metadata: "
                       << entry.path().filename().string() << std::endl;
             continue;
         }
         if (aggregate_metadata_bytes >
             kMaximumAggregateContextMetadataBytes - metadata_size) {
-            std::cerr << "[SnapLLM] Aggregate persisted metadata limit reached"
+            LogLine(std::cerr) << "[SnapLLM] Aggregate persisted metadata limit reached"
                       << std::endl;
             break;
         }
@@ -1380,7 +1381,7 @@ void ContextManager::restore_persisted_contexts() {
     }
 
     const size_t expired = remove_expired();
-    std::cout << "[SnapLLM] Restored " << restored_count - static_cast<int>(expired)
+    LogLine() << "[SnapLLM] Restored " << restored_count - static_cast<int>(expired)
               << " saved contexts" << std::endl;
 }
 

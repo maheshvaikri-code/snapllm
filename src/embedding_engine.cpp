@@ -1,4 +1,5 @@
 #include "snapllm/embedding_engine.h"
+#include "snapllm/log_line.h"
 
 #include "snapllm/chat_session.h"
 #include "snapllm/cpu_threads.h"
@@ -237,7 +238,7 @@ bool EmbeddingEngine::run(const std::vector<std::vector<int32_t>>& texts,
         try {
             computed = compute(texts, begin, end, vectors);
         } catch (const std::exception& reason) {
-            std::cerr << "[Embeddings] " << reason.what() << std::endl;
+            LogLine(std::cerr) << "[Embeddings] " << reason.what() << std::endl;
         }
         lock.lock();
         ++turn_;
@@ -375,9 +376,7 @@ bool VPIDBridge::read_texts(const std::string& model_name, const std::vector<std
         return false;
     }
     stats.prefill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    std::ostringstream line;       // In one piece, because several requests may write at once
-    line << "[Embeddings] " << tokens.size() << " texts with " << total << " tokens in " << stats.prefill_ms << " ms\n";
-    std::cout << line.str() << std::flush;
+    LogLine() << "[Embeddings] " << tokens.size() << " texts with " << total << " tokens in " << stats.prefill_ms << " ms\n";
     return true;
 }
 

@@ -1003,7 +1003,11 @@
                   "required": ["status", "collections"],
                   "properties": {
                     "status": {"const": "success"},
-                    "collections": {"type": "array", "items": {"$ref": "#/components/schemas/Collection"}}
+                    "collections": {"type": "array", "items": {"$ref": "#/components/schemas/Collection"}},
+                    "unreadable": {
+                      "type": "integer",
+                      "description": "Only for admins: collections on the disk that cannot be read, for example because their key is missing"
+                    }
                   }
                 }
               }
@@ -5128,7 +5132,7 @@
           }
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage"]}
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys"]}
     }
   }
 }
