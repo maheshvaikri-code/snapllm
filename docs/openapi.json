@@ -3573,8 +3573,8 @@
             "properties": {
               "error": {
                 "type": "object",
-                "required": ["message", "type"],
-                "properties": {"message": {"type": "string"}, "type": {"type": "string"}}
+                "required": ["message", "type", "code"],
+                "properties": {"message": {"type": "string"}, "type": {"type": "string"}, "code": {"type": "integer", "description": "The HTTP status"}}
               }
             }
           }

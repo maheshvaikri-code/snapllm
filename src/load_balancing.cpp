@@ -74,6 +74,15 @@ std::vector<std::string> arrange_models(
     return models;
 }
 
+std::vector<ChatMessageData> pieces_of_text(const std::string& owner, const std::string& text) {
+    constexpr size_t kFirst = 64;
+    if (text.size() < kFirst) return {};
+    // Many files begin alike, and not everybody should end up on the same server
+    std::vector<ChatMessageData> pieces{{owner, text.substr(0, kFirst)}};
+    for (size_t size = kFirst; size <= text.size() / 2; size *= 2) pieces.push_back({"", text.substr(size, size)});
+    return pieces;
+}
+
 void ChatPlacement::remember(const std::vector<ChatMessageData>& messages, const std::string& model,
                              Clock::time_point now) {
     if (messages.empty()) return;

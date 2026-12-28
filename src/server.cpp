@@ -1194,8 +1194,8 @@ void SnapLLMServer::run_with_fallback(
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
-            lost.input_tokens = stats.prompt_tokens;
-            lost.output_tokens = stats.generated_tokens;
+            lost.input_tokens = std::exchange(stats.prompt_tokens, 0);
+            lost.output_tokens = std::exchange(stats.generated_tokens, 0);
             lost.cost = std::exchange(stats.cost, 0.0);
             usage_->record(options.owner, model, lost, options.team);
         }
@@ -1241,6 +1241,7 @@ void SnapLLMServer::chat_with_fallback(
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    const auto place = share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
@@ -1319,7 +1320,7 @@ void SnapLLMServer::chat_with_fallback(
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
         else manager_->chat(name, *usable, guarded, checked, stats);
         if (!stats.error.empty()) return;
-        if (share) placement_.remember(messages, name);
+        if (share) placement_.remember(place, name);
         if (caching) replies_.count_miss();
         // An empty reply is more likely a mishap than an answer
         if (!reply.empty() && reply.size() <= most && !stats.client_left && !stats.withheld) {
@@ -1341,7 +1342,7 @@ void SnapLLMServer::chat_with_fallback(
         }
         stats = {};
     }
-    run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
+    run_with_fallback(choice, share ? placement_.find(place) : std::string(),
                       share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
 }
@@ -2607,6 +2608,20 @@ bool wanted(httplib::DataSink& sink, ChatStats& stats) {
     return !stats.client_left;
 }
 
+/// Settings that SnapLLM does not use. Whoever changes them still wants a new reply, not a saved one.
+json unused_settings(const json& body) {
+    json unused = json::object();
+    for (const char* field : {"seed", "n", "presence_penalty", "frequency_penalty", "logit_bias", "min_p"}) {
+        if (body.contains(field)) unused[field] = body[field];
+    }
+    return unused;
+}
+
+/// A failed reply counts for limits if a part of it was written or has to be paid.
+bool counts_for_limits(const ChatStats& stats) {
+    return stats.error.empty() || stats.cost > 0.0 || stats.generated_tokens > 0;
+}
+
 /// The sampling settings in the request, for servers that have their own defaults.
 std::map<std::string, double> sent_sampling(const json& body) {
     std::map<std::string, double> sent;
@@ -2947,11 +2962,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     options.response_format = format.forwarded;
     bill_to(options, caller, req);
     read_cache_wishes(options, req);
-    json ignored = json::object();   // SnapLLM does not use these, but whoever changes them wants a new reply
-    for (const char* field : {"seed", "n", "presence_penalty", "frequency_penalty", "logit_bias", "min_p"}) {
-        if (body.contains(field)) ignored[field] = body[field];
-    }
-    options.ends_at = json{stops, has_tools, tool_request.parallel, ignored}.dump(-1, ' ', false, json::error_handler_t::replace);
+    options.ends_at = json{stops, has_tools, tool_request.parallel, unused_settings(body)}.dump(-1, ' ', false, json::error_handler_t::replace);
     options.sampling = sent_sampling(body);
     options.via = via;
     if (body.contains("context_compaction")) {
@@ -3099,7 +3110,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         total_errors_++;
                         count_model_failure(stats.error_status);
                         const std::string data = "data: " + dump_response(json{
-                            {"error", {{"message", stats.error}, {"type", "server_error"}}}}) + "\n\n";
+                            {"error", {{"message", stats.error}, {"type", "server_error"}, {"code", stats.error_status}}}}) + "\n\n";
                         sink.write(data.data(), data.size());
                     }
                     const std::string done = "data: [DONE]\n\n";
@@ -3152,7 +3163,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
-                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
                            stats.error_status);
                 return;
@@ -3272,7 +3283,7 @@ void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Res
         options.plain = true;
         bill_to(options, caller, req);
         read_cache_wishes(options, req);
-        options.ends_at = json(stops).dump(-1, ' ', false, json::error_handler_t::replace);
+        options.ends_at = json{stops, unused_settings(body)}.dump(-1, ' ', false, json::error_handler_t::replace);
         options.sampling = sent_sampling(body);
         options.via = via;
         const bool stream = body.value("stream", false);
@@ -3294,7 +3305,7 @@ void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Res
             if (stop_filter.complete()) stats.hit_length_limit = false;
             if (!stats.error.empty()) total_errors_++;
             if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
-            if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, used, stats);
+            if (counts_for_limits(stats)) record_chat_metrics(caller, used, stats);
         };
         const auto reply_json = [id, created](const std::string& used, const std::string& text, json finish) {
             return json{{"id", id}, {"object", "text_completion"}, {"created", created}, {"model", used},
@@ -3311,7 +3322,10 @@ void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Res
         if (!stream) {
             std::string text, used;
             ChatStats stats;
-            run([&](const std::string& more) { text += more; return true; }, stats, used);
+            run([&](const std::string& more) {
+                text += more;
+                return !req.is_connection_closed();  // Editors often give up a request
+            }, stats, used);
             if (!stats.error.empty()) {
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error", stats.error_status);
                 return;
@@ -3343,7 +3357,8 @@ void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Res
                 send(last);
             } else {
                 count_model_failure(stats.error_status);
-                send({{"error", {{"message", stats.error}, {"type", "server_error"}}}});
+                send({{"error", {{"message", stats.error}, {"type", stats.error_status < 500 ? "invalid_request_error" : "server_error"},
+                                 {"code", stats.error_status}}}});
             }
             const std::string done = "data: [DONE]\n\n";
             sink.write(done.data(), done.size());
@@ -3416,7 +3431,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             if (!stats.error.empty()) total_errors_++;
             if (!stats.error.empty() && request.stream) count_model_failure(stats.error_status);
             if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
-            if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, model, stats);
+            if (counts_for_limits(stats)) record_chat_metrics(caller, model, stats);
 
             ResponsesResult result;
             result.model = model;
@@ -4044,7 +4059,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     if (!stats.error.empty()) {
                         total_errors_++;
                         count_model_failure(stats.error_status);
-                        if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                        if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                         send_event("error", {
                             {"type", "error"},
                             {"error", {{"type", messages_error_type(stats)}, {"message", stats.error}}}
@@ -4117,7 +4132,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
-                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                 res.status = stats.error_status == 503 ? 529 : stats.error_status;  // Anthropic's "overloaded"
                 res.set_content(dump_response(json{
                     {"type", "error"},

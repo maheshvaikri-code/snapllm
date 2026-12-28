@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replies of connected servers that break off count toward token limits, also without `stream` and in `/v1/messages`.
+- Errors in a stream of `/v1/chat/completions` have a `code`, like other errors.
 - Add `/v1/completions`, which code editors use to suggest what comes next. With `suffix`, a code model
   such as Qwen2.5-Coder fills the gap at the cursor. It works with local models, routes, connected
   servers and cloud providers that offer it.

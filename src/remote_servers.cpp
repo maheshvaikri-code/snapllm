@@ -137,7 +137,8 @@ double read_price(const json& model, const char* field) {
 class ChatStream {
 public:
     using Emit = std::function<bool(const std::string&)>;
-    ChatStream(ChatStats& stats, Emit emit) : stats_(stats), emit_(std::move(emit)) {}
+    /// `plain` for the text of /v1/completions, which has no reasoning.
+    ChatStream(ChatStats& stats, bool plain, Emit emit) : stats_(stats), plain_(plain), emit_(std::move(emit)) {}
 
     /// Returns false once nothing more is wanted.
     bool push(const char* data, size_t length) {
@@ -191,7 +192,13 @@ private:
         const json* choices = find(event, "choices");
         if (!choices || !choices->is_array() || choices->empty()) return true;
         const json& choice = choices->front();
-        if (const json* delta = find(choice, "delta")) {
+        const json* delta = find(choice, "delta");
+        if (plain_) {
+            // Together AI sends the same text in both places, for chats too
+            std::string text = find_text(choice, "text");
+            if (text.empty() && delta) text = find_text(*delta, "content");
+            if (!text.empty() && !emit(text)) return false;
+        } else if (delta) {
             std::string reasoning = find_text(*delta, "reasoning_content");
             if (reasoning.empty()) reasoning = find_text(*delta, "reasoning");
             if (!reasoning.empty()) {
@@ -201,8 +208,6 @@ private:
             const std::string content = find_text(*delta, "content");
             if (!content.empty() && (!close_reasoning() || !emit(content))) return false;
         }
-        const std::string text = find_text(choice, "text");  // Of /v1/completions
-        if (!text.empty() && !emit(text)) return false;
         const std::string finish = find_text(choice, "finish_reason");
         if (!finish.empty()) {
             ended_ = true;
@@ -237,6 +242,7 @@ private:
     }
 
     ChatStats& stats_;
+    const bool plain_;
     Emit emit_;
     std::string line_;
     std::string error_;
@@ -806,7 +812,7 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
 
     const auto start = Clock::now();
     std::optional<Clock::time_point> first;
-    ChatStream stream(stats, [&](const std::string& text) {
+    ChatStream stream(stats, options.plain, [&](const std::string& text) {
         if (!first) {
             first = Clock::now();
             stats.prefill_ms = elapsed_ms(start);

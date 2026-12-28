@@ -1105,11 +1105,15 @@ curl http://localhost:6930/v1/completions \
 ```
 
 - **Models:** any chat model can go on with a text. Filling a gap needs a model that learned it, such as
-  Qwen2.5-Coder. Others refuse `suffix` with status 400; a route then goes on to its next model.
+  Qwen2.5-Coder. Others refuse `suffix` with status 400,
+  or with an `error` event if you asked for a stream; a route then goes on to its next model.
 - **The text goes to the model as it is,** without a chat template. Editors that write the marks of a
   model into `prompt` themselves can do so. Marks in a request with `suffix` count as normal text.
 - **Fast while typing:** what did not change before the cursor stays in memory, and several
-  requests are computed together.
+  requests are computed together. The text after the cursor is read again with every letter. For each
+  API key, only the latest texts with a gap stay, so typing does not push out the chats of others. In a route that shares
+  work, a text of 64 bytes or more stays on its server while you type.
+- **Requests that nobody waits for end,** with and without `stream`. Editors give up many of them.
 - **Settings:** `max_tokens` (16 if left out, as with OpenAI), `temperature`, `top_p`, `top_k`, `repeat_penalty`,
   `stop` and `stream`. One `prompt` and one answer per request. `echo` and `logprobs` are not supported.
 - Routes, connected servers, limits, guardrails and [saved answers](#saved-answers) work as for chats. Many

@@ -26,6 +26,8 @@ constexpr size_t kChangedEnd = 4;
 
 /// Fewer tokens are read again faster than a bookmark is worth.
 constexpr size_t kWorthBookmark = 64;
+/// Texts with a gap that an API key keeps in memory, besides the one it goes on with.
+constexpr size_t kOtherGaps = 1;
 
 /// The beginning that chats have in common, and the last two prompts.
 constexpr size_t kBookmarks = 3;
@@ -452,9 +454,33 @@ void ChatEngine::set_bookmark(Conversation& conversation) {
     bookmarks.push_back({sequence, conversation.tokens.size()});
 }
 
+/// While someone types in an editor, every letter is a new text with a gap. Only the latest ones
+/// stay, or they would push the conversations of others out of the memory.
+void ChatEngine::drop_old_gaps(const std::string& owner, const Conversation* except) {
+    while (true) {
+        Conversation* oldest = nullptr;
+        size_t count = 0;
+        for (auto& conversation : conversations_) {
+            if (conversation.busy || !conversation.has_gap || conversation.owner != owner ||
+                &conversation == except) continue;
+            ++count;
+            if (!oldest || conversation.used < oldest->used) oldest = &conversation;
+        }
+        if (count <= kOtherGaps) return;
+        erase(*oldest);
+    }
+}
+
 /// Finds or makes a conversation that holds as much of the prompt as possible.
 ChatEngine::Conversation& ChatEngine::place(Job& job) {
     llama_memory_t memory = llama_get_memory(context_);
+    // The text after a gap is read again whenever the text before it changes
+    size_t fixed = job.prompt.size();
+    const llama_token gap = llama_vocab_fim_suf(llama_model_get_vocab(model()));
+    if (job.options.plain && gap != LLAMA_TOKEN_NULL) {
+        fixed = static_cast<size_t>(std::find(job.prompt.begin(), job.prompt.end(), gap) - job.prompt.begin());
+    }
+    const bool has_gap = fixed < job.prompt.size();
     Conversation* source = nullptr;
     size_t keep = 0;
     size_t most_shared = 0;
@@ -477,6 +503,7 @@ ChatEngine::Conversation& ChatEngine::place(Job& job) {
     // Others only have the same beginning, such as a long system prompt. Both stay loaded.
     Conversation* target = source && !source->busy && keep + kChangedEnd >= source->prompt_size
         ? source : nullptr;
+    if (has_gap) drop_old_gaps(job.options.owner, source);
     // Where the memory comes from, if not all of a conversation is kept
     int32_t from = source ? source->sequence : -1;
     if (source && !divisible_ && keep < source->tokens.size()) {
@@ -524,13 +551,14 @@ ChatEngine::Conversation& ChatEngine::place(Job& job) {
         remove_bookmark(*target, target->bookmarks.size() - 1);
     }
     target->tokens.assign(job.prompt.begin(), job.prompt.begin() + static_cast<std::ptrdiff_t>(keep));
-    target->prompt_size = job.prompt.size();
+    target->prompt_size = fixed;
+    target->has_gap = has_gap;
     job.reused = keep;
 
     if (!divisible_ && job.options.reuse_session) {
         // Where this prompt left another one, a third may do the same. The next message of this
-        // chat differs from here on where the reply starts.
-        const size_t end = job.prompt.size() - std::min(job.prompt.size(), kChangedEnd);
+        // chat differs from here on where the reply starts, and that of an editor at the gap.
+        const size_t end = fixed - std::min(fixed, kChangedEnd);
         if (most_shared >= keep + kWorthBookmark && most_shared < end) job.bookmarks.push_back(most_shared);
         if (end >= kWorthBookmark && end > keep) job.bookmarks.push_back(end);
     }
