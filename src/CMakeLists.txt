@@ -503,6 +503,9 @@ if(BUILD_TESTING)
         add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
         set_tests_properties(access_http PROPERTIES TIMEOUT 180)
+        # Both compute with a model on all cores. At the same time, their threads block each other
+        # and each takes several times as long.
+        set_tests_properties(access_http context_model PROPERTIES RESOURCE_LOCK inference)
     endif()
 
     add_executable(snapllm_prefetch_engine_test
