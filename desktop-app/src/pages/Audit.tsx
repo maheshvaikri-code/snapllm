@@ -36,6 +36,10 @@ const ACTIONS: Record<string, string> = {
   'document.delete': 'Deleted a document',
   'server.save': 'Saved a server',
   'server.delete': 'Deleted a server',
+  'tool_server.save': 'Saved a tool server',
+  'tool_server.allow': 'Chose which tools are allowed',
+  'tool_server.delete': 'Deleted a tool server',
+  'tool.call': 'Used a tool',
   'backup.create': 'Created a backup',
   'backup.restore': 'Restored a backup',
   'model.load': 'Loaded a model',
@@ -70,7 +74,7 @@ export default function Audit() {
         <div className="max-w-2xl">
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Audit Log</h1>
           <p className="text-surface-500">
-            Changes to SnapLLM and refused API keys, newest first. Prompts, replies and keys are not recorded.
+            Changes to SnapLLM, used tools and refused API keys, newest first. Prompts, replies and keys are not recorded.
           </p>
         </div>
         <div className="w-44">

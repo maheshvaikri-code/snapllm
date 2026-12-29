@@ -30,7 +30,7 @@ import {
   Network,
   ScrollText,
   AudioLines, Bell, LogIn, ShieldCheck, Users2,
-  Waypoints,
+  Waypoints, Wrench,
 } from 'lucide-react';
 import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
 import { useAppStore, useMetricsStore } from '../../store';
@@ -66,6 +66,7 @@ const navigationGroups = [
       { path: '/switch', icon: Zap, label: 'Quick Switch' },
       { path: '/routes', icon: Waypoints, label: 'Routes' },
       { path: '/servers', icon: Network, label: 'Servers' },
+      { path: '/tools', icon: Wrench, label: 'Tools' },
     ],
   },
   {

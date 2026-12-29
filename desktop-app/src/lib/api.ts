@@ -349,13 +349,16 @@ export interface BatchGenerateResponse {
 }
 
 export interface StreamMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
 }
 
 export interface StreamRequest {
   prompt?: string;  // Legacy: single prompt (will be wrapped as user message)
   messages?: StreamMessage[];  // Preferred: full conversation history for context caching
+  tools?: Tool[];
   max_tokens?: number;
   model?: string;
   use_context_cache?: boolean; // vPID L2
@@ -676,6 +679,7 @@ export class StreamingClient {
     onError: (error: Error) => void,
     onComplete: () => void,
     onSources?: (sources: FoundPassage[]) => void,
+    onCallParts?: (parts: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>) => void,
   ): void {
     this.onTokenCallback = onToken;
     this.onErrorCallback = onError;
@@ -721,6 +725,9 @@ export class StreamingClient {
           ? { thinking: { type: request.enable_thinking ? 'enabled' : 'disabled', budget_tokens: request.thinking_budget_tokens } }
           : {}),
         ...(request.collection ? { collection: request.collection } : {}),
+        ...(request.tools?.length ? {
+          tools: request.tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, parameters } })),
+        } : {}),
         stream: true,
         use_context_cache: request.use_context_cache ?? true,  // Enable by default
       }),
@@ -787,6 +794,9 @@ export class StreamingClient {
                 // OpenAI format: choices[0].delta.content
                 const content = parsed.choices?.[0]?.delta?.content;
                 const finishReason = parsed.choices?.[0]?.finish_reason;
+
+                const parts = parsed.choices?.[0]?.delta?.tool_calls;
+                if (parts) onCallParts?.(parts);
 
                 if (content) {
                   this.totalTokens++;
@@ -1538,6 +1548,8 @@ export interface KeyLimits {
   allow_cloud: boolean;
   /** US dollars */
   cost_per_month: number;
+  /** Whose tools may be used: names, or `*` for all */
+  tool_servers: string[];
 }
 
 export interface ApiKeySettings extends KeyLimits {
@@ -1943,10 +1955,86 @@ export const deleteServer = async (name: string): Promise<void> => {
 };
 
 // ============================================================================
+// Tools of Other Servers (MCP)
+// ============================================================================
+
+export interface Tool {
+  /** For models: `<server>__<tool>` */
+  name: string;
+  server: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  content: Array<{ type: string; text?: string; uri?: string; resource?: { text?: string } }>;
+  is_error: boolean;
+  structured_content?: unknown;
+}
+
+export interface OfferedTool {
+  name: string;
+  shown_name: string | null;
+  description: string;
+  parameters: Record<string, unknown> | null;
+  state: 'new' | 'allowed' | 'changed' | 'missing' | 'unusable';
+  /** Why it cannot be used */
+  problem: string | null;
+  fingerprint: string;
+  /** If it has changed since */
+  allowed_before: { description: string; parameters: Record<string, unknown> } | null;
+}
+
+export interface ToolServerSettings {
+  name: string;
+  url: string;
+  enabled: boolean;
+  internet: boolean;
+  /** Left out to keep the saved key; empty to remove it */
+  api_key?: string;
+}
+
+export interface ToolServer {
+  name: string;
+  url: string;
+  enabled: boolean;
+  internet: boolean;
+  has_api_key: boolean;
+  state: 'off' | 'unknown' | 'online' | 'offline';
+  error: string | null;
+  tools: OfferedTool[];
+}
+
+/** Tools that may be used with the current key */
+export const listTools = async (): Promise<Tool[]> => (await api.get('/tools')).data.tools;
+
+export const callTool = async (name: string, input: Record<string, unknown>): Promise<ToolResult> =>
+  (await api.post('/tools/call', { name, arguments: input }, { timeout: 120000 })).data;
+
+export const listToolServers = async (): Promise<{ tool_servers: ToolServer[]; https_supported: boolean }> =>
+  (await api.get('/tool-servers')).data;
+
+export const saveToolServer = async (settings: ToolServerSettings, previousName?: string): Promise<ToolServer> =>
+  (await api.post('/tool-servers', { ...settings, ...(previousName ? { previous_name: previousName } : {}) }, { timeout: 120000 })).data.tool_server;
+
+export const checkToolServer = async (name: string): Promise<ToolServer> =>
+  (await api.post(`/tool-servers/${encodeURIComponent(name)}/check`, {}, { timeout: 120000 })).data.tool_server;
+
+/** The fingerprints make sure that only what was shown is allowed. */
+export const chooseTools = async (server: string, allow: OfferedTool[], forbid: string[]): Promise<ToolServer> =>
+  (await api.post(`/tool-servers/${encodeURIComponent(server)}/tools`, {
+    allow: Object.fromEntries(allow.map(({ name, fingerprint }) => [name, fingerprint])), forbid,
+  })).data.tool_server;
+
+export const deleteToolServer = async (name: string): Promise<void> => {
+  await api.delete(`/tool-servers/${encodeURIComponent(name)}`);
+};
+
+// ============================================================================
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces' | 'tool_servers';
 
 export interface BackupContent {
   created_at: number;

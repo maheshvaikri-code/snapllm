@@ -57,6 +57,7 @@ struct ApiKeyLimits {
     uint64_t tokens_per_month = 0;     ///< Input and output, by calendar month
     bool allow_cloud = false;          ///< Chats may leave this network
     double cost_per_month = 0.0;       ///< US dollars for cloud models
+    std::vector<std::string> tool_servers;  ///< Whose tools may be used. Empty: none, "*": all
 };
 
 struct ApiKey {
@@ -93,6 +94,8 @@ struct Caller {
     /// Whether the key and its team both allow a model, by its name or as part of `route`.
     bool may_use(const std::string& model, const std::string& route = {}) const;
     bool may_use_cloud() const;
+    /// Unlike models, tools have to be allowed: they can change things.
+    bool may_use_tools_of(const std::string& server) const;
     /// Why the team does not let this caller use any model, or empty.
     std::string team_problem() const;
 };

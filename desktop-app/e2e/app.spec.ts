@@ -17,6 +17,7 @@ const routes = [
   ['/switch', 'Quick Switch'],
   ['/routes', 'Routes'],
   ['/servers', 'Servers'],
+  ['/tools', 'Tools'],
   ['/contexts', 'Contexts'],
   ['/playground', 'API Playground'],
   ['/batch', 'Batch Processing'],
@@ -77,6 +78,7 @@ test('sidebar and command palette navigation reach their registered routes', asy
     ['Quick Switch', '/switch'],
     ['Routes', '/routes'],
     ['Servers', '/servers'],
+    ['Tools', '/tools'],
     ['Contexts', '/contexts'],
     ['API Playground', '/playground'],
     ['Batch Processing', '/batch'],
@@ -419,7 +421,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
   expect(sent).toEqual({
     name: 'Chatbot', role: 'user', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
-    allow_cloud: true, cost_per_month: 7.5, team: 'team_1',
+    allow_cloud: true, tool_servers: [], cost_per_month: 7.5, team: 'team_1',
   });
   await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
   await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
@@ -468,7 +470,7 @@ test('a team is created, paused and deleted', async ({ page }) => {
   await expect(page.getByText('850 of 1,000')).toBeVisible();
   await expect(page.getByText('$3 of $20')).toBeVisible();
   expect(sent).toEqual({
-    name: 'Support', allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0, allow_cloud: true, cost_per_month: 20,
+    name: 'Support', allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0, allow_cloud: true, tool_servers: [], cost_per_month: 20,
   });
   await page.getByRole('switch', { name: 'Support may use models' }).click();
   await expect(page.getByText('Paused', { exact: true })).toBeVisible();

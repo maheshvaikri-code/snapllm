@@ -126,6 +126,18 @@ bool read_key_settings(const json& body, std::string& name, bool& enabled, ApiKe
         }
         limits.allow_cloud = body["allow_cloud"].get<bool>();
     }
+    if (body.contains("tool_servers")) {
+        const json& servers = body["tool_servers"];
+        const bool valid = servers.is_array() && servers.size() <= tool_servers_file::kMaxServers &&
+            std::all_of(servers.begin(), servers.end(), [](const json& server) {
+                return server.is_string() && !server.get_ref<const std::string&>().empty() && server.get_ref<const std::string&>().size() <= 64;
+            });
+        if (!valid) {
+            error = "'tool_servers' must be a list of up to " + std::to_string(tool_servers_file::kMaxServers) + " names, or [\"*\"] for all";
+            return false;
+        }
+        limits.tool_servers = servers.get<std::vector<std::string>>();
+    }
     return read_team(body, limits.team, error) &&
            read_limit(body, "requests_per_minute", kMaximumRequestsPerMinute,
                       limits.requests_per_minute, error) &&
@@ -142,7 +154,8 @@ json limits_json(const ApiKeyLimits& limits) {
             {"tokens_per_day", limits.tokens_per_day},
             {"tokens_per_month", limits.tokens_per_month},
             {"allow_cloud", limits.allow_cloud},
-            {"cost_per_month", limits.cost_per_month}};
+            {"cost_per_month", limits.cost_per_month},
+            {"tool_servers", limits.tool_servers}};
 }
 
 namespace {

@@ -1,5 +1,6 @@
 #include "snapllm/audio_request.h"
 
+#include "snapllm/json_input.h"
 #include "snapllm/server_limits.h"
 
 #include <algorithm>
@@ -173,7 +174,7 @@ std::string transcription_reply(const Transcript& transcript, Format format, siz
 
 bool read_transcription_reply(const std::string& text, bool needs_times, Transcript& transcript,
                               size_t& input_tokens, size_t& output_tokens, std::string& error) {
-    const json reply = json::parse(text, nullptr, false);
+    const json reply = parse_json_input(text);
     if (!reply.is_object() || !reply.contains("text") || !reply["text"].is_string()) {
         error = "sent something that is not a transcript";
         return false;

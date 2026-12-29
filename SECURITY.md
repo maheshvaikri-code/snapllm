@@ -67,7 +67,7 @@ SnapLLM is local-first and listens on loopback by default.
   Named API keys need a permission of their own to use them, and
   `X-SnapLLM-Local-Only: 1` keeps a single request in the network. A model server in the
   network that forwards chats to the internet by itself cannot be detected.
-- API keys of other servers in `servers.json`, and the client secret for single sign-on in
+- API keys of other servers in `servers.json` and `tool_servers.json`, and the client secret for single sign-on in
   `sign_on.json`, are encrypted next to the config file and are never returned or logged. The encryption key is in `encryption_key` in the same
   folder, readable by the owner only, so someone who can read the whole folder can decrypt
   them. Set `SNAPLLM_ENCRYPTION_KEY_FILE` to keep it elsewhere.
@@ -100,6 +100,10 @@ must allowlist tool names, validate arguments against strict schemas, and
 require human approval before consequential, external, privileged, destructive,
 or paid actions. Never dispatch generated names or arguments directly to a
 shell, SQL interpreter, filesystem primitive, or network client.
+
+The chat page asks a person before each call of a tool. Programs that use `/mcp` or `/api/v1/tools/call`
+decide themselves, so give their API keys only the tool servers that they need. See
+[Tools from MCP Servers](DEVELOPER_GUIDE.md#tools-from-mcp-servers).
 
 ## Where downloads come from
 

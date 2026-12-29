@@ -60,6 +60,10 @@ set(SNAPLLM_SOURCES
     chat_pictures.cpp           # Pictures in chat messages
     tool_messages.cpp           # Tools, tool calls and results in requests
     servers_file.cpp            # Stored settings of other servers
+    mcp.cpp                     # Messages of the Model Context Protocol
+    tool_servers_file.cpp       # Stored settings of tool servers
+    tool_servers.cpp            # Servers whose tools models can use
+    server_tools.cpp            # Endpoints for tools
     sign_on.cpp                 # Signing in with a company account
     sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
@@ -356,6 +360,14 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_chat_pictures_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_mcp_test
+        ${CMAKE_SOURCE_DIR}/tests/mcp_test.cpp
+        mcp.cpp
+        server_limits.cpp
+        tool_servers_file.cpp
+    )
+    target_include_directories(snapllm_mcp_test PRIVATE ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(snapllm_mcp_test PRIVATE snapllm_server_security snapllm_encryption)
     add_executable(snapllm_audio_request_test
         ${CMAKE_SOURCE_DIR}/tests/audio_request_test.cpp
         audio_request.cpp
@@ -395,7 +407,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audio_request audit_log chat_pictures document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log chat_pictures document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
@@ -418,6 +430,8 @@ if(BUILD_TESTING)
         remote_address.cpp
         server_limits.cpp
         servers_file.cpp
+        mcp.cpp
+        tool_servers_file.cpp
         sign_on_rules.cpp
     )
     target_include_directories(snapllm_backup_test PRIVATE

@@ -56,6 +56,7 @@ with a role, limits and a usage report. Everything can be set up in the web UI.
 ```mermaid
 flowchart LR
     apps["Apps and SDKs<br/>OpenAI, Anthropic, Claude Code"] --> access
+    agents["Programs that use tools (MCP)<br/>Claude Code, your agents"] --> access
     ui["Web UI"] --> access
     login["Company accounts<br/>Google, Entra, Okta, Keycloak"] -. "sign in" .-> ui
     prom["Prometheus"] --> access
@@ -65,6 +66,7 @@ flowchart LR
         access --> records["Usage, audit log, metrics"]
         routes --> guard["Guardrails<br/>mask or refuse secrets"]
         records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
+        access --> toolgate["Tools<br/>allowed one by one"]
         guard --> saved["Saved answers<br/>for the same request, if on"]
         saved --> engine["Local engine<br/>text, vision, images, speech"]
         saved --> connect["Connected servers"]
@@ -72,6 +74,7 @@ flowchart LR
 
     alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
     records -. "traces, if on" .-> tools["Jaeger, Grafana,<br/>OpenTelemetry"]
+    toolgate --> mcp["MCP servers<br/>files, calendars, databases"]
     engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
     connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
     connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
@@ -108,6 +111,7 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
+| **Tools for models** (new) | Connect MCP servers for files, calendars or databases. In Chat you allow each call; programs such as Claude Code use one address for all tools. [Details](DEVELOPER_GUIDE.md#tools-from-mcp-servers) |
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
@@ -131,6 +135,7 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
+| **Control over tools** (new) | Nothing is allowed at first. A tool whose description changes pauses until an admin has seen it. Permissions for each key and team, and an entry in the audit log for each call |
 | **Teams** (new) | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
 | **Guardrails** (new) | Masks API keys, card numbers, email addresses or your own words before a model in the cloud gets a request, or refuses it. [Details](DEVELOPER_GUIDE.md#guardrails) |
 | **Alerts** (new) | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
@@ -167,6 +172,8 @@ until an admin allows them.
   what a picture shows.
 - Speech was tested on a Mac and with simulated servers, not yet on NVIDIA GPUs. Cloud providers are not used for
   it, because SnapLLM could not count their costs. Guardrails cannot check what is said in a recording.
+- Tools were tested with the official MCP reference server and client, not yet with Claude Code. Tool servers must
+  use HTTP; signing in to them with OAuth is not supported. SnapLLM cannot check what a tool really does.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
   vLLM, SGLang, Ollama or a paid cloud account.
 - Single sign-on was tested with an OpenID Connect server on the same computer, not yet by
@@ -228,6 +235,32 @@ sequenceDiagram
 
 An admin turns on the rules on the page **Guardrails**. They help against mistakes, but cannot find
 everything: see [what they do not find](DEVELOPER_GUIDE.md#guardrails).
+
+### A tool in a chat
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant UI as Chat page
+    participant Snap as SnapLLM
+    participant Model
+    participant Tools as MCP server
+
+    You->>UI: "What is on my list?"
+    UI->>Snap: Chat with the allowed tools
+    Snap->>Model: Chat
+    Model-->>UI: Wants to read list.txt
+    UI->>You: Shows the tool and what is sent
+    You->>UI: Allow once
+    UI->>Snap: Use the tool
+    Snap->>Snap: Check key, team, limits and guardrails,<br/>and whether the tool has changed
+    Snap->>Tools: Call
+    Tools-->>UI: Result
+    UI->>Snap: Chat with the result
+    Model-->>You: "Milk and eggs"
+```
+
+An admin connects tools on the page **Tools**.
 
 ### A suggestion in an editor
 
@@ -447,7 +480,7 @@ SnapLLM never sees the password. Set it up on the **Single Sign-On** page; the
 
 ### Who may do what
 
-| Role | Use models | See usage, metrics and audit log | Load models, change routes | Settings, keys, servers, backups |
+| Role | Use models | See usage, metrics and audit log | Load models, change routes | Settings, keys, servers, tools, backups |
 |------|:---:|:---:|:---:|:---:|
 | **User** | Yes | Own usage | No | No |
 | **Viewer** | No | Yes | No | No |
@@ -503,6 +536,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   9.1 s in 4.2 s.
 - **Questions about pictures** (29 December, middle of 5 runs): with SmolVLM 500M (Q8_0), the first word came after
   0.10 s for a picture of 640 × 420 pixels, and after 0.33 s for one of 1536 × 1024. Larger vision models take longer.
+- **Tools** (29 December, middle of 100 calls): using a tool that returns its text took 1.1 ms with the official MCP
+  reference server on the same computer, for both together.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
   took 0.7 ms.
 - **Saved answers** (28 December, middle of 5 questions and 100 repeats): a question with 3,200 tokens and an
@@ -867,6 +902,13 @@ usage counts; see [Other Servers](DEVELOPER_GUIDE.md#other-servers).
 | GET, POST | `/api/v1/servers` | List servers, or connect or change one |
 | POST | `/api/v1/servers/{name}/check` | Ask a server for its models now |
 | DELETE | `/api/v1/servers/{name}` | Delete a server |
+| POST | `/mcp` | Tools of connected servers for programs that speak MCP, see [the guide](DEVELOPER_GUIDE.md#tools-from-mcp-servers) |
+| GET | `/api/v1/tools` | Tools that your key may use |
+| POST | `/api/v1/tools/call` | Use a tool |
+| GET, POST | `/api/v1/tool-servers` | List tool servers with their tools, or connect or change one |
+| POST | `/api/v1/tool-servers/{name}/check` | Ask a server for its tools now |
+| POST | `/api/v1/tool-servers/{name}/tools` | Choose which tools may be used |
+| DELETE | `/api/v1/tool-servers/{name}` | Delete a tool server |
 
 Paid models of OpenAI, OpenRouter, Mistral, Groq and others can be used the same way, with
 prices and monthly budgets. They are off by default, and each API key needs permission; see
@@ -1140,6 +1182,8 @@ flowchart TB
     http["HTTP server<br/>checks address, origin, key, role, limits of key and team"]
     http --> admin["Administration<br/>settings, keys, sign-on, routes, servers, backup"]
     http --> choose["Model choice<br/>routes, load, budgets,<br/>who can see pictures"]
+    http --> tools["Tools<br/>permission, guardrails,<br/>has it changed?"]
+    tools --> mcp["Client for MCP servers<br/>a session for each key"]
     choose --> remote["Remote servers<br/>health checks, pauses, retries"]
     choose --> slots["Inference slots<br/>one kind of work at a time by default"]
     slots --> chats["Chats of a model<br/>computed together"]
@@ -1188,7 +1232,7 @@ that its role can use.
 |------|-------|
 | **Overview** | Dashboard |
 | **Use** | Chat, Documents (new), Images, Vision, Speech (new), Contexts, Batch Processing |
-| **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
+| **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new), Tools (new) |
 | **Access & Usage** (new) | API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |

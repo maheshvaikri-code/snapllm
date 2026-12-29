@@ -93,6 +93,7 @@ void add_shared_limits(json& item, const ApiKeyLimits& limits) {
     item["tokens_per_month"] = limits.tokens_per_month;
     item["allow_cloud"] = limits.allow_cloud;
     item["cost_per_month"] = limits.cost_per_month;
+    item["tool_servers"] = limits.tool_servers;
 }
 
 json to_json(const ApiKey& key) {
@@ -188,6 +189,7 @@ ApiKeyLimits limits_from_file(const json& item) {
     if (!std::isfinite(limits.cost_per_month) || limits.cost_per_month < 0.0) {
         throw std::runtime_error("a wrong limit: cost_per_month");
     }
+    limits.tool_servers = item.value("tool_servers", std::vector<std::string>());
     if (item.contains("team") && !item["team"].is_null()) limits.team = item["team"].get<std::string>();
     return limits;
 }
@@ -227,6 +229,8 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (uses_models && (path == "/api/v1/collections" || starts_with(path, kCollections))) {
         return method == "GET" || method == "HEAD" || method == "POST" || method == "DELETE";
     }
+    if (uses_models && ((method == "GET" && path == "/api/v1/tools") ||
+                        (method == "POST" && (path == "/api/v1/tools/call" || path == "/mcp")))) return true;
     if (method == "GET" || method == "HEAD") {
         return is_one_of(path, kEveryone) || (uses_models && starts_with(path, "/api/v1/images/")) ||
                (role != Role::User && is_one_of(path, kViewers)) ||
@@ -259,6 +263,15 @@ bool Caller::may_use_cloud() const {
     if (role == Role::Admin) return true;
     return role != Role::Rejected && team_problem().empty() && limits.allow_cloud &&
            (!team || team->limits.allow_cloud);
+}
+
+bool Caller::may_use_tools_of(const std::string& server) const {
+    if (role == Role::Admin) return true;
+    if (role == Role::Rejected || role == Role::Viewer || !team_problem().empty()) return false;
+    const auto allows = [&](const std::vector<std::string>& allowed) {
+        return std::any_of(allowed.begin(), allowed.end(), [&](const std::string& one) { return one == "*" || one == server; });
+    };
+    return allows(limits.tool_servers) && (!team || allows(team->limits.tool_servers));
 }
 
 std::string Caller::team_problem() const {

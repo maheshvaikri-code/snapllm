@@ -21,6 +21,7 @@ import Compare from './pages/Compare';
 import QuickSwitch from './pages/QuickSwitch';
 import RoutesPage from './pages/Routes';
 import Servers from './pages/Servers';
+import Tools from './pages/Tools';
 import Contexts from './pages/Contexts';
 import Documents from './pages/Documents';
 import Playground from './pages/Playground';
@@ -71,6 +72,7 @@ function App() {
 
               <Route path="/routes" element={<RoutesPage />} />
               <Route path="/servers" element={<Servers />} />
+              <Route path="/tools" element={<Tools />} />
 
               {/* Advanced */}
               <Route path="/documents" element={<Documents />} />

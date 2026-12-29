@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { listModels, listRoutes } from '../lib/api';
+import { listModels, listRoutes, listToolServers } from '../lib/api';
 import { LIMITS, budgetError, limitError, type LimitDraft } from '../lib/limits';
 import { Badge, Button, Input, Toggle } from './ui';
 
@@ -18,6 +18,8 @@ export default function LimitFields({ draft, onChange, subject }: {
   const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
   const { data: routes } = useQuery({ queryKey: ['routes'], queryFn: listRoutes });
   const routeNames = (routes ?? []).map((route) => route.name);
+  const { data: toolServers } = useQuery({ queryKey: ['toolServers'], queryFn: listToolServers });
+  const toolChoices = [...new Set([...(toolServers?.tool_servers ?? []).map(({ name }) => name), ...draft.toolServers])];
   const choices = [...new Set([...routeNames, ...loaded, ...draft.allowed])];
 
   const addModel = () => {
@@ -63,6 +65,33 @@ export default function LimitFields({ draft, onChange, subject }: {
           </div>
         )}
       </fieldset>
+
+      {(toolChoices.length > 0 || draft.tools !== 'none') && (
+        <fieldset className="space-y-2">
+          <legend className="label">Tools</legend>
+          {([['none', 'No tools'], ['all', 'All allowed tools'], ['some', 'Only tools of these servers']] as const).map(([value, label]) => (
+            <label key={value} className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+              <input type="radio" name="tools" checked={draft.tools === value} onChange={() => change({ tools: value })} />
+              {label}
+            </label>
+          ))}
+          {draft.tools === 'some' && (
+            <div className="pl-6 space-y-2">
+              {toolChoices.map((name) => (
+                <label key={name} className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={draft.toolServers.includes(name)}
+                    onChange={(e) => change({ toolServers: e.target.checked
+                      ? [...draft.toolServers, name] : draft.toolServers.filter((one) => one !== name) })}
+                  />
+                  <span className="break-all">{name}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
+      )}
 
       <div className="space-y-3">
         <Toggle

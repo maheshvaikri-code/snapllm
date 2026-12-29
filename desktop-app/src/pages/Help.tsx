@@ -69,6 +69,14 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/chat', label: 'Open Chat' },
       },
       {
+        title: 'Let the model use tools',
+        lines: [
+          'An admin connects MCP servers under Tools, for example for files or calendars, and allows single tools.',
+          'Then switch on "Use tools" in Chat. The model can suggest a call, and nothing runs before you allow it. Read what is sent first.',
+        ],
+        link: { path: '/chat', label: 'Open Chat' },
+      },
+      {
         title: 'Write down speech, or read texts aloud',
         lines: [
           'Record something or choose a sound file under Speech, and a model such as Qwen3 ASR writes it down, also as subtitles.',

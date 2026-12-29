@@ -33,6 +33,7 @@ Complete API reference and integration guide for developers.
 - [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Pictures in Chats](#pictures-in-chats)
+- [Tools from MCP Servers](#tools-from-mcp-servers)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
 - [Document Search](#document-search)
@@ -68,6 +69,7 @@ http://localhost:6930
 | **Speech** | `/v1/audio/transcriptions` and `/v1/audio/speech` - Write down recordings, read texts aloud |
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
+| **Tools** | `/mcp` - Tools of connected MCP servers, with permissions for each key |
 | **Extended Thinking** | Step-by-step reasoning before response |
 | **Streaming** | Server-Sent Events (SSE) for real-time responses |
 | **Context Caching** | vPID L2 KV cache persistence with indexed lookup |
@@ -204,6 +206,7 @@ once, because the server stores only a hash of it.
 | `tokens_per_day`, `tokens_per_month` | Input plus output tokens; 0 means no limit |
 | `allow_cloud` | `true` lets the key use [cloud providers](#cloud-providers); `false` if left out |
 | `cost_per_month` | Budget for cloud models in US dollars; 0 means no limit |
+| `tool_servers` | Whose [tools](#tools-from-mcp-servers) the key may use: names, or `["*"]` for all; an empty list means none |
 | `enabled` | `false` pauses the key (only when changing a key) |
 | `team` | The id of a [team](#teams) whose limits count as well; `null` for none |
 
@@ -299,7 +302,7 @@ flowchart LR
 | `operator` | All of the above, read the settings, load and unload models, change routes, and check servers |
 | `admin` | Everything, like the admin key. Its limits are ignored |
 
-- Only admins can change settings, API keys and connected servers, make or restore
+- Only admins can change settings, API keys, connected servers and tools, make or restore
   backups, restart the server, and see contexts.
 - Operators can change what stands behind a route, and that affects everyone who uses it.
   They can only add models that they may use themselves.
@@ -576,7 +579,7 @@ Redirects are not followed, and link-local and cloud metadata addresses are refu
 
 The server records who changed what: settings, API keys, routes, loaded models,
 contexts, single sign-on and restarts, also when the change was refused. So is who signs in
-and out. Wrong API keys are recorded
+and out, and who used which tool. Wrong API keys are recorded
 too: the first one from an address in each minute, and when there are too many.
 
 ```bash
@@ -776,7 +779,7 @@ the internet, and SnapLLM cannot detect that.
 
 ## Backup and Restore
 
-A backup is one file with the settings, named API keys, routes, servers with their keys,
+A backup is one file with the settings, named API keys, routes, servers and tool servers with their keys,
 single sign-on, webhooks, the address for traces, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
@@ -1031,6 +1034,9 @@ In the Anthropic API, use `output_config.format`, and `tool_choice` with the typ
 
 ### Tool Calling with the OpenAI API
 
+Here, your program runs its own tools. For tools that are shared by many people and programs, see
+[Tools from MCP Servers](#tools-from-mcp-servers).
+
 Works with the OpenAI SDKs and apps built on them:
 
 ```python
@@ -1210,6 +1216,98 @@ sequenceDiagram
 - **Storage:** the server keeps no pictures. The web UI keeps them until the page is closed.
 
 ---
+
+## Tools from MCP Servers
+
+Models can work with files, calendars or databases through servers that offer tools over the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP). An admin connects such a server and chooses which of its
+tools may be used. People then use them in the chat page, and programs such as Claude Code at one address, `/mcp`.
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant UI as Chat page
+    participant Snap as SnapLLM
+    participant Model
+    participant Tools as Tool server
+
+    You->>UI: "What is on my list?"
+    UI->>Snap: Chat with the allowed tools
+    Snap->>Model: Chat
+    Model-->>UI: Wants to use files__read with list.txt
+    UI->>You: Shows the tool and what is sent
+    You->>UI: Allow once
+    UI->>Snap: Use the tool
+    Snap->>Snap: Check key, team, limits, guardrails and whether the tool has changed
+    Snap->>Tools: Call, with the key of the tool server
+    Tools-->>UI: Result
+    UI->>Snap: Chat with the result
+    Model-->>You: Answer
+```
+
+**Connect a server** on the page **Tools**, or with the admin key:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/tool-servers \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "files", "url": "http://127.0.0.1:8080/mcp"}'
+```
+
+| Setting | Meaning |
+|---------|---------|
+| `name` | 1 to 32 letters, digits and dashes. Models know a tool as `files__read` |
+| `url` | The full address. `http://` works only on this computer and in private networks |
+| `api_key` | Sent as `Authorization: Bearer`. Stored encrypted and never returned. Left out, the saved key stays |
+| `internet` | `true` allows an address on the internet, which needs `https://`; `false` if left out |
+| `enabled` | `false` keeps the settings without using the tools |
+| `previous_name` | To give a server another name |
+
+**Allow tools.** At first, no tool can be used. The reply lists them with a `fingerprint` of what each one says:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/tool-servers/files/tools \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"allow": {"read": "0f3c5a7be1d24c68a9b0c1d2e3f40516"}, "forbid": ["delete"]}'
+```
+
+SnapLLM saves the description and the parameters that you allowed. If the server changes them later, the tool pauses
+until an admin has looked at it and allows it again, because a description can also give a model instructions.
+
+**Allow people and programs.** Admins may use all allowed tools. Other API keys, teams and people who sign in need
+`tool_servers` in their limits: a list of names, or `["*"]` for all. Empty means none. A key in a team can only use tools that both
+allow.
+
+**In the chat page,** switch on "Use tools" above the message. Nothing runs before you allow it, one call at a time. The model needs to
+be good at tool calls: in our trial, Qwen3.5 2B was. The page sends all allowed tools with each message, so allow only what you need.
+
+**In other programs,** use the address `/mcp` with a named API key:
+
+```bash
+claude mcp add --transport http snapllm http://localhost:6930/mcp \
+  --header "Authorization: Bearer $SNAPLLM_API_KEY"
+```
+
+These programs decide themselves whether they ask you before a call. `/mcp` supports the versions 2026-07-28, 2025-11-25,
+2025-06-18 and 2025-03-26 of the protocol, without sessions and streams. `GET /api/v1/tools` and `POST /api/v1/tools/call` with
+`{"name": "files__read", "arguments": {}}` do the same without MCP.
+
+**What SnapLLM checks for each call:**
+
+- Permissions of the key and its team, and `requests_per_minute`. Tools use no tokens.
+- [Guardrails](#guardrails) for what is sent. Results are checked when a model gets them.
+- The list of tools, if it is older than 5 minutes. If the server cannot be reached, the tool is not used.
+- At most 8 calls at the same time for each key, and 32 in all. A call may take 60 seconds, and its result can have 4 MB.
+- The [audit log](#audit-log) records who used which tool, but not what was sent or returned.
+
+**Good to know:**
+
+- **Allow only servers that you trust.** SnapLLM cannot check what a tool really does. A result can contain text that
+  talks a model into another call, so read what is sent before you allow it.
+- Many MCP servers are programs that a chat app starts on the same computer (`stdio`). They need a bridge to HTTP.
+- Tools that ask back, and signing in with OAuth, are not supported.
+- A call that failed is not repeated, because the tool may already have done something.
+- The settings are in `tool_servers.json` next to the config file, and in [backups](#backup-and-restore).
+- We tested with the official reference server and the official TypeScript client, not yet with Claude Code or paid services.
 
 ## Anthropic/Claude Code API
 

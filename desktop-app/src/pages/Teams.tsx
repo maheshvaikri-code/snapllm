@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Trash2, Users2 } from 'lucide-react';
 import { createTeam, deleteTeam, handleApiError, listTeams, updateTeam, type Team } from '../lib/api';
-import { draftOf, isValid, limitsOf } from '../lib/limits';
+import { draftOf, isValid, limitsOf, toolsText } from '../lib/limits';
 import LimitFields from '../components/LimitFields';
 import Meter from '../components/Meter';
 import { Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle } from '../components/ui';
@@ -75,6 +75,7 @@ export default function Teams() {
                 {team.allowed_models.length ? `Models: ${team.allowed_models.join(', ')}` : 'All models'}
                 {team.requests_per_minute > 0 && ` · ${team.requests_per_minute.toLocaleString()} requests per minute`}
                 {team.allow_cloud && ' · may use cloud providers'}
+                {toolsText(team)}
               </p>
             </div>
             <div className="flex items-center gap-2">

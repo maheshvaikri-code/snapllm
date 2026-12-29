@@ -45,6 +45,7 @@ const pageTitles: Record<string, string> = {
   '/switch': 'Quick Switch',
   '/routes': 'Routes',
   '/servers': 'Servers',
+  '/tools': 'Tools',
   '/playground': 'API Playground',
   '/batch': 'Batch Processing',
   '/metrics': 'Metrics',

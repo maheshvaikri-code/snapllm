@@ -18,6 +18,8 @@ FILE = ROOT / "docs" / "openapi.json"
 LEFT_OUT = {
     ("GET", "/"): "web UI",
     ("GET", "/ws/stream"): "always answers 426",
+    ("GET", "/mcp"): "always answers 405",
+    ("DELETE", "/mcp"): "always answers 405",
     ("GET", "/api/v1/models/"): "same as without the slash",
     ("POST", "/models/scan"): "old name",
 }
@@ -197,7 +199,8 @@ def source_problems():
     endings = {"/api/v1/contexts/": ["{}/" + action for action in re.findall(r'action == "(\w+)"', posts)],
                "/api/v1/collections/": ["{}", "{}/documents", "{}/search"],
                "/api/v1/alerts/webhooks/": ["{}", "{}/test"],
-               "/api/v1/servers/": ["{}/check"]}
+               "/api/v1/servers/": ["{}/check"],
+               "/api/v1/tool-servers/": ["{}/check", "{}/tools"]}
     for prefix in prefixes:
         routes |= {("POST", prefix + ending) for ending in endings.get(prefix, ["{}"])}
     routes -= set(LEFT_OUT)
