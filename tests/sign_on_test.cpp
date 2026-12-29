@@ -71,6 +71,16 @@ void check_settings() {
     assert(refused([](Settings& s) { s.client_secret = "a b"; }));
     assert(refused([](Settings& s) { s.scopes = "email"; }));
     assert(refused([](Settings& s) { s.session_hours = 0; }));
+    assert(refused([](Settings& s) { s.personal_key_days = 366; }) && refused([](Settings& s) { s.personal_key_days = -1; }));
+    const auto same = [](auto change) {
+        Settings changed = valid();
+        change(changed);
+        return same_rules(valid(), changed);
+    };
+    assert(same([](Settings& s) { s.name = "x"; s.limits.tokens_per_day = 5; s.session_hours = 1; s.client_secret = "y"; s.enabled = false; }));
+    assert(!same([](Settings& s) { s.allowed.push_back("example.org"); }) && !same([](Settings& s) { s.issuer += "2"; }) &&
+           !same([](Settings& s) { s.rules = {{"staff", Role::User}}; }) && !same([](Settings& s) { s.limits.team = "t"; }) &&
+           !same([](Settings& s) { s.limits.role = Role::Viewer; }) && !same([](Settings& s) { s.groups_claim = "g"; }));
     assert(refused([](Settings& s) { s.allowed.clear(); }));
     assert(refused([](Settings& s) { s.allowed = {"example"}; }));
     assert(refused([](Settings& s) { s.allowed = {"@example.com"}; }));

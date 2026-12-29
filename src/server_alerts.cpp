@@ -93,7 +93,7 @@ alerts::Situation SnapLLMServer::alert_situation() const {
         add(scope, id, name, limits, [&] { return usage_->today(id); }, [&] { return usage_->this_month(id); });
     };
     for (const auto& key : api_keys_->list()) {
-        if (key.enabled && key.access.expires_at != 0) {
+        if (key.enabled && key.access.expires_at != 0 && key.owner.empty()) {  // People see it themselves
             now.keys.push_back({key.id, key.name, key.end_chosen_at, key.access.expires_at});
         }
         if (key.enabled && key.limits.role != Role::Admin) add_key("api_key", key.id, key.name, key.limits);

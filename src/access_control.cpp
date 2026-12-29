@@ -34,6 +34,8 @@ constexpr int kKeysWithRoles = 2;
 constexpr int kKeysWithTeams = 3;
 /// For keys that expire or are tied to networks. Earlier programs would accept them always.
 constexpr int kKeysWithAccess = 4;
+/// For keys of people. Earlier programs would not ask whether the person is blocked.
+constexpr int kKeysOfPeople = 5;
 /// For usage of teams. Earlier programs would write the file without the teams, which refills budgets.
 constexpr int kUsageWithTeams = 2;
 /// How many deleted teams keep their name for past usage.
@@ -107,6 +109,7 @@ json to_json(const ApiKey& key) {
     };
     add_shared_limits(item, key.limits);
     if (!key.limits.team.empty()) item["team"] = key.limits.team;
+    if (!key.owner.empty()) item["owner"] = key.owner;
     if (key.access.expires_at != 0) {
         item["expires_at"] = key.access.expires_at;
         item["end_chosen_at"] = key.end_chosen_at;
@@ -156,6 +159,10 @@ ApiKey key_from_json(const json& item) {
         if (!value.is_number_integer() || value.get<int64_t>() < 0) throw std::runtime_error("a wrong time");
         return value.get<int64_t>();
     };
+    if (item.contains("owner")) {
+        key.owner = item["owner"].get<std::string>();
+        if (key.owner.empty()) throw std::runtime_error("a key without its owner");
+    }
     if (item.contains("expires_at")) key.access.expires_at = time(item["expires_at"]);
     if (item.contains("end_chosen_at")) key.end_chosen_at = time(item["end_chosen_at"]);
     if (item.contains("renewed_at")) key.renewed_at = time(item["renewed_at"]);
@@ -269,11 +276,13 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (uses_models && ((method == "GET" && path == "/api/v1/tools") ||
                         (method == "POST" && (path == "/api/v1/tools/call" || path == "/mcp")))) return true;
     if (method == "GET" || method == "HEAD") {
-        return is_one_of(path, kEveryone) || (uses_models && starts_with(path, "/api/v1/images/")) ||
+        return is_one_of(path, kEveryone) || (uses_models && (starts_with(path, "/api/v1/images/") || path == "/api/v1/me/keys")) ||
                (role != Role::User && is_one_of(path, kViewers)) ||
                (role == Role::Operator && path == "/api/v1/config");  // Has no secrets
     }
     if (method == "POST" && path == "/api/v1/auth/logout") return true;
+    // The server also checks that a person has signed in, and whose key it is
+    if (uses_models && (path == "/api/v1/me/keys" || starts_with(path, "/api/v1/me/keys/"))) return method == "POST" || method == "DELETE";
     if (uses_models && is_model_endpoint(method, path)) return true;
     if (role != Role::Operator) return false;
     // Deleting a model only takes it out of memory
@@ -332,7 +341,7 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path, Clock clock)
         std::ifstream input(path_, std::ios::binary);
         const json content = json::parse(input);
         const int version = content.at("version").get<int>();
-        if (version < kFileVersion || version > kKeysWithAccess) throw std::runtime_error("unknown version");
+        if (version < kFileVersion || version > kKeysOfPeople) throw std::runtime_error("unknown version");
         for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
         if (version >= kKeysWithTeams || content.contains("teams")) {
             for (const auto& item : content.at("teams")) teams_.push_back(team_from_json(item));
@@ -340,7 +349,7 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path, Clock clock)
     } catch (const std::exception& e) {
         keys_.clear();
         teams_.clear();
-        problem_ = saved_file::problem(path_, kKeysWithAccess);
+        problem_ = saved_file::problem(path_, kKeysOfPeople);
         LogLine(std::cerr) << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
                   << e.what() << ". " << problem_ << std::endl;
     }
@@ -366,7 +375,9 @@ bool ApiKeyStore::save(std::vector<ApiKey> keys, std::vector<Team> teams, std::s
         return !key.deleted && (key.access.expires_at != 0 || !key.access.networks.empty());
     });
     if (with_access) content["version"] = kKeysWithAccess;
-    if (!teams.empty() || with_access) {
+    const bool personal = std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) { return !key.deleted && !key.owner.empty(); });
+    if (personal) content["version"] = kKeysOfPeople;
+    if (!teams.empty() || with_access || personal) {
         content["teams"] = json::array();
         for (const auto& team : teams) content["teams"].push_back(to_json(team));
     }
@@ -395,10 +406,10 @@ bool ApiKeyStore::has_team(const std::string& id) const {
     return std::any_of(teams_.begin(), teams_.end(), [&](const Team& team) { return !team.deleted && team.id == id; });
 }
 
-std::string ApiKeyStore::check_name(const std::string& name, const std::string& own_id) const {
+std::string ApiKeyStore::check_name(const std::string& name, const std::string& own_id, const std::string& owner) const {
     if (!is_name(name)) return "The name must have 1 to 100 characters";
     for (const auto& key : keys_) {
-        if (!key.deleted && key.id != own_id && same_name(key.name, name)) {
+        if (!key.deleted && key.id != own_id && key.owner == owner && same_name(key.name, name)) {
             return "Another key already has this name";
         }
     }
@@ -424,15 +435,22 @@ std::string ApiKeyStore::check_access(ApiKeyAccess& access, int64_t before) cons
 }
 
 std::pair<ApiKey, std::string> ApiKeyStore::create(
-    const std::string& name, const ApiKeyLimits& limits, std::string& error, const ApiKeyAccess& access) {
+    const std::string& name, const ApiKeyLimits& limits, std::string& error, const ApiKeyAccess& access,
+    const std::string& owner) {
     std::lock_guard<std::mutex> lock(mutex_);
     ApiKeyAccess checked{access.expires_at, access.networks, 0};
-    error = check_name(name, {});
+    error = check_name(name, {}, owner);
     if (error.empty()) error = check_access(checked, 0);
     if (error.empty() && !limits.team.empty() && !has_team(limits.team)) error = "There is no such team";
-    if (error.empty() && static_cast<size_t>(std::count_if(keys_.begin(), keys_.end(),
-            [](const ApiKey& key) { return !key.deleted; })) >= kMaxKeys) {
+    const auto count = [&](const auto& counts) {
+        return static_cast<size_t>(std::count_if(keys_.begin(), keys_.end(), [&](const ApiKey& key) { return !key.deleted && counts(key); }));
+    };
+    // Counted apart, so that people cannot take the place of the keys that admins make
+    if (error.empty() && count([&](const ApiKey& key) { return key.owner.empty() == owner.empty(); }) >= (owner.empty() ? kMaxKeys : kMaxPersonal)) {
         error = "There are too many keys. Delete some first.";
+    }
+    if (error.empty() && !owner.empty() && count([&](const ApiKey& key) { return key.owner == owner; }) >= kMaxOfOnePerson) {
+        error = "You can have up to " + std::to_string(kMaxOfOnePerson) + " keys. Delete one first.";
     }
     if (!error.empty()) return {};
 
@@ -444,6 +462,7 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
     key.hash = hash_of(secret);
     key.created_at = now();
     key.limits = limits;
+    key.owner = owner;
     key.access = std::move(checked);
     key.end_chosen_at = key.created_at;
 
@@ -465,7 +484,7 @@ bool ApiKeyStore::update(const std::string& id, const std::string& name, bool en
         error = "Key not found";
         return false;
     }
-    error = check_name(name, id);
+    error = check_name(name, id, key->owner);
     // A key whose team is missing can still be renamed or turned off
     if (error.empty() && !limits.team.empty() && limits.team != key->limits.team && !has_team(limits.team)) {
         error = "There is no such team";
@@ -534,6 +553,10 @@ bool ApiKeyStore::remove(const std::string& id, std::string& error) {
     if (key == keys.end()) {
         error = "Key not found";
         return false;
+    }
+    if (!key->owner.empty()) {
+        keys.erase(key);  // Its usage has the name of the person, so nothing needs to be kept
+        return save(std::move(keys), teams_, error);
     }
     key->deleted = true;
     key->enabled = false;
@@ -952,6 +975,23 @@ UsageAmount UsageStore::this_month(const std::string& key_id) const {
     const std::string from = date().substr(0, 8) + "01";
     std::lock_guard<std::mutex> lock(mutex_);
     return total_locked(from, key_id);
+}
+
+void UsageStore::mark_used(const std::string& key_id) {
+    const int64_t now = static_cast<int64_t>(clock_());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int64_t& last = last_used_[key_id];
+        if (now >= last && now - last < 60) return;
+        last = now;
+        changed_ = true;
+    }
+    wake_.notify_all();
+}
+
+void UsageStore::forget(const std::string& key_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (last_used_.erase(key_id) > 0) changed_ = true;
 }
 
 int64_t UsageStore::last_used(const std::string& key_id) const {

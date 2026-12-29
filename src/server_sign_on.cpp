@@ -88,6 +88,14 @@ bool read_settings(const json& body, sign_on::Settings& settings, std::string& e
         }
         settings.session_hours = hours.get<int>();
     }
+    if (body.contains("personal_key_days")) {
+        const json& days = body["personal_key_days"];
+        if (!days.is_number_unsigned() || days.get<uint64_t>() > sign_on::kMaxPersonalKeyDays) {
+            error = "'personal_key_days' must be a whole number from 0 to " + std::to_string(sign_on::kMaxPersonalKeyDays);
+            return false;
+        }
+        settings.personal_key_days = days.get<int>();
+    }
     if (body.contains("allowed")) {
         const json& allowed = body["allowed"];
         if (!allowed.is_array() ||
@@ -210,7 +218,8 @@ void SnapLLMServer::handle_sign_on_get(const httplib::Request&, httplib::Respons
                    {"groups_claim", settings.groups_claim},
                    {"allowed", settings.allowed},
                    {"rules", rules},
-                   {"session_hours", settings.session_hours}};
+                   {"session_hours", settings.session_hours},
+                   {"personal_key_days", settings.personal_key_days}};
     result.update(limits_json(settings.limits));
     send_json(res, dump({{"status", "success"},
                          {"settings", result},

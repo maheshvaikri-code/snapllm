@@ -154,7 +154,7 @@ std::optional<Caller> SnapLLMServer::owner_of(const Batch& batch, std::string& p
         const auto settings = sign_on_->settings();
         if (person->blocked) paused = "This person is blocked";
         else if (!settings.enabled) paused = "Single sign-on is switched off";
-        caller.role = person->role;
+        caller.role = batch.personal_key && person->role != Role::Viewer ? Role::User : person->role;
         if (caller.role != Role::Admin) caller.limits = settings.limits;
         caller.limits.team = person->team;
     } else if (const auto key = api_keys_->get(batch.owner)) {
@@ -339,6 +339,7 @@ void SnapLLMServer::handle_batch_create(const httplib::Request& req, httplib::Re
     batch.endpoint = text_of("endpoint");
     batch.window = text_of("completion_window");
     batch.local_only = req.has_header(RemoteServers::kLocalOnlyHeader);
+    batch.personal_key = !caller.personal_key.empty();
     if (batch.input_file.empty()) return send_error(res, "'input_file_id' must be the id of an uploaded file");
     if (std::find(std::begin(kEndpoints), std::end(kEndpoints), batch.endpoint) == std::end(kEndpoints)) {
         std::string known;

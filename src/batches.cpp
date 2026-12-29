@@ -85,7 +85,7 @@ json batch_info(const Batch& batch) {
     for (const auto& problem : batch.problems) problems.push_back({{"message", problem.message}, {"line", problem.line}});
     return {{"version", kVersion}, {"owner", batch.owner}, {"endpoint", batch.endpoint},
             {"input_file", batch.input_file}, {"output_file", batch.output_file}, {"error_file", batch.error_file},
-            {"has_output", batch.has_output}, {"has_errors", batch.has_errors}, {"local_only", batch.local_only}, {"window", batch.window},
+            {"has_output", batch.has_output}, {"has_errors", batch.has_errors}, {"local_only", batch.local_only}, {"personal_key", batch.personal_key}, {"window", batch.window},
             {"metadata", batch.metadata}, {"problems", std::move(problems)}, {"status", status_name(batch.status)},
             {"created_at", batch.created_at}, {"expires_at", batch.expires_at}, {"finalizing_at", batch.finalizing_at},
             {"cancelling_at", batch.cancelling_at}, {"ended_at", batch.ended_at},
@@ -104,6 +104,7 @@ Batch batch_from(const std::string& id, const json& info) {
     batch.has_output = info.at("has_output").get<bool>();
     batch.has_errors = info.at("has_errors").get<bool>();
     batch.local_only = info.at("local_only").get<bool>();
+    batch.personal_key = info.value("personal_key", false);
     batch.metadata = info.at("metadata").get<std::map<std::string, std::string>>();
     for (const auto& problem : info.at("problems")) {
         batch.problems.push_back({problem.at("message").get<std::string>(), problem.at("line").get<size_t>()});

@@ -102,6 +102,7 @@ json to_json(const Content& content) {
                           {"role", role_name(person.role)}, {"last_sign_in", person.last_sign_in},
                           {"blocked", person.blocked}});
         if (!person.team.empty()) people.back()["team"] = person.team;
+        if (person.confirmed) people.back()["confirmed"] = true;
     }
     json file = {{"version", teams ? kVersion : kWithoutTeams},
             {"settings", {{"enabled", from.enabled}, {"name", from.name}, {"issuer", from.issuer},
@@ -119,6 +120,7 @@ json to_json(const Content& content) {
                           {"session_hours", from.session_hours}}},
             {"people", std::move(people)}};
     if (!from.limits.team.empty()) file["settings"]["team"] = from.limits.team;
+    if (from.personal_key_days != 0) file["settings"]["personal_key_days"] = from.personal_key_days;
     return file;
 }
 
@@ -169,6 +171,9 @@ std::string check(Settings& settings) {
         return "The scopes must include openid";
     }
     if (!is_line(settings.groups_claim, 200)) return "The name of the groups field is missing";
+    if (settings.personal_key_days < 0 || settings.personal_key_days > kMaxPersonalKeyDays) {
+        return "Personal keys can work for up to " + std::to_string(kMaxPersonalKeyDays) + " days after signing in";
+    }
     if (settings.session_hours < 1 || settings.session_hours > kMaxSessionHours) {
         return "People can stay signed in for 1 to " + std::to_string(kMaxSessionHours) + " hours";
     }
@@ -357,6 +362,14 @@ std::string cookie(std::string_view header, std::string_view name) {
     return {};
 }
 
+bool same_rules(const Settings& a, const Settings& b) {
+    return a.issuer == b.issuer && a.client_id == b.client_id && a.scopes == b.scopes && a.groups_claim == b.groups_claim &&
+           a.allowed == b.allowed && a.limits.role == b.limits.role && a.limits.team == b.limits.team &&
+           std::equal(a.rules.begin(), a.rules.end(), b.rules.begin(), b.rules.end(), [](const RoleRule& x, const RoleRule& y) {
+               return x.match == y.match && x.role == y.role && x.team == y.team;
+           });
+}
+
 Content read(const std::string& text, encryption::SecretBox& secrets) {
     const json file = json::parse(text, nullptr, false);
     try {
@@ -379,6 +392,7 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
         settings.limits = limits_from_file(from);
         settings.limits.role = role_from(from);
         settings.session_hours = from.at("session_hours").get<int>();
+        settings.personal_key_days = from.value("personal_key_days", 0);
         if (from.contains("client_secret")) {
             settings.client_secret = from["client_secret"].get<std::string>();
         } else if (from.contains("encrypted_client_secret")) {
@@ -391,7 +405,7 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
             content.people.push_back({item.at("id").get<std::string>(), item.at("name").get<std::string>(),
                                       item.at("email").get<std::string>(), role_from(item),
                                       item.at("last_sign_in").get<int64_t>(), item.at("blocked").get<bool>(),
-                                      item.value("team", "")});
+                                      item.value("team", ""), item.value("confirmed", false)});
         }
         if (content.people.size() > kMaxPeople) throw std::runtime_error("");
         return content;
