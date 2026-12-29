@@ -1,5 +1,7 @@
 #include "snapllm/ranking_request.h"
 
+#include "snapllm/json_input.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -93,7 +95,7 @@ json ranking_reply(const RankingRequest& request, const std::vector<float>& scor
 }
 
 bool read_ranking_reply(const std::string& reply, size_t count, std::vector<float>& scores, size_t& tokens) {
-    const json body = json::parse(reply, nullptr, false);
+    const json body = parse_json_input(reply);
     if (!body.is_object()) return false;
     const auto results = body.find("results");
     if (results == body.end() || !results->is_array() || results->size() != count) return false;

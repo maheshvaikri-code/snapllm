@@ -2,6 +2,7 @@
 
 #include "limits_json.h"
 
+#include "snapllm/json_input.h"
 #include "snapllm/remote_address.h"
 #include "snapllm/server_security.h"
 
@@ -75,7 +76,7 @@ json claims_of(const std::string& token) {
     const size_t second = first == std::string::npos ? first : token.find('.', first + 1);
     if (second == std::string::npos || token.find('.', second + 1) != std::string::npos) return {};
     const auto payload = from_base64url(token.substr(first + 1, second - first - 1));
-    return payload ? json::parse(*payload, nullptr, false) : json();
+    return payload ? parse_json_input(*payload) : json();
 }
 
 std::string secret_context(const Settings& settings) {
@@ -237,7 +238,7 @@ std::optional<Identity> read_identity(const std::string& id_token, const std::st
         return std::nullopt;
     }
     if (!userinfo.empty()) {
-        const json more = json::parse(userinfo, nullptr, false);
+        const json more = parse_json_input(userinfo);
         if (!more.is_object() || text_of(more, "sub") != identity.subject) {
             error = "The provider described another person than the one who signed in";
             return std::nullopt;

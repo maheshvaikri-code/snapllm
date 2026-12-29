@@ -1,3 +1,4 @@
+#include "snapllm/json_input.h"
 #include "snapllm/model_types.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/utf8_stream.h"
@@ -211,6 +212,22 @@ void test_utf8_stream_buffer(TestRunner& runner) {
     EXPECT(runner, invalid.push("\xED\xA0\x80") == replacement + replacement + replacement);
 }
 
+void test_nesting(TestRunner& runner) {
+    using namespace snapllm;
+    const auto lists = [](std::size_t levels) { return std::string(levels, '[') + std::string(levels, ']'); };
+    EXPECT(runner, !is_nested_too_deeply(lists(kMaxJsonLevels)) && is_nested_too_deeply(lists(kMaxJsonLevels + 1)));
+    EXPECT(runner, parse_json_input(lists(kMaxJsonLevels)).is_array());
+    EXPECT(runner, parse_json_input(lists(1000000)).is_discarded());
+    EXPECT(runner, parse_json_input(std::string(1000000, '[')).is_discarded() && parse_json_input("").is_discarded());
+    // Side by side is not nested, and brackets in texts do not count
+    std::string many = "[";
+    for (int i = 0; i < 1000; ++i) many += "{\"a\":[]},";
+    EXPECT(runner, parse_json_input(many + "0]").size() == 1001);
+    EXPECT(runner, parse_json_input("[\"" + std::string(1000, '[') + "\\\"" + std::string(1000, '{') + "\"]").is_array());
+    EXPECT(runner, is_nested_too_deeply("[\"\\\\\"," + lists(kMaxJsonLevels) + "]"));
+    EXPECT(runner, !is_nested_too_deeply("]]]\"\\"));
+}
+
 }  // namespace
 
 int main() {
@@ -221,5 +238,6 @@ int main() {
     test_path_confinement(runner);
     test_bounded_regular_file(runner);
     test_utf8_stream_buffer(runner);
+    test_nesting(runner);
     return runner.finish();
 }

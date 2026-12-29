@@ -1,5 +1,6 @@
 #include "snapllm/tool_messages.h"
 
+#include "snapllm/json_input.h"
 #include "snapllm/chat_pictures.h"
 #include "snapllm/server_limits.h"
 
@@ -49,7 +50,7 @@ bool add_tool_calls(const json& calls, std::string& text, std::map<std::string, 
             input = function["arguments"];
             if (input.is_string()) {
                 const std::string arguments = input.get<std::string>();
-                input = arguments.empty() ? json::object() : json::parse(arguments, nullptr, false);
+                input = arguments.empty() ? json::object() : parse_json_input(arguments);
             }
         }
         if (!input.is_object()) {

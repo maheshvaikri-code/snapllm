@@ -1,6 +1,7 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/remote_servers.h"
+#include "snapllm/json_input.h"
 #include "snapllm/chat_pictures.h"
 
 #include "snapllm/traces.h"
@@ -75,7 +76,7 @@ std::optional<size_t> find_count(const json& object, const char* field) {
 
 /// The explanation in an error reply, short enough to show.
 std::string error_text(const std::string& body) {
-    const json reply = json::parse(body, nullptr, false);
+    const json reply = parse_json_input(body);
     std::string text;
     if (const json* error = find(reply, "error")) {
         text = error->is_string() ? error->get<std::string>() : find_text(*error, "message");
@@ -186,7 +187,7 @@ private:
             ended_ = true;
             return true;
         }
-        const json event = json::parse(line, nullptr, false);
+        const json event = parse_json_input(line);
         if (event.is_discarded()) return fail("sent something that is not a chat reply");
         if (find(event, "error")) {
             const std::string text = error_text(line);
@@ -574,7 +575,7 @@ RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
         status.error = "This address leads back to this SnapLLM";
         return status;
     }
-    const json list = json::parse(body, nullptr, false);
+    const json list = parse_json_input(body);
     const json* models = reply.status == 200 && reply.complete ? find(list, "data") : nullptr;
     if (!models || !models->is_array()) {
         status.error = reply.status == 200 ? "It did not return a list of models"
