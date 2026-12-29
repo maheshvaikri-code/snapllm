@@ -1,6 +1,7 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/remote_servers.h"
+#include "snapllm/chat_pictures.h"
 
 #include "snapllm/traces.h"
 #include "snapllm/log_line.h"
@@ -797,8 +798,8 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     }
     size_t prompt_bytes = 0;
     for (const auto& message : messages) {
-        prompt_bytes += message.content.size();
-        if (!options.plain) body["messages"].push_back({{"role", message.role}, {"content", message.content}});
+        prompt_bytes += message.content.size() + message.pictures.size() * 4000;  // About 1000 tokens for a picture
+        if (!options.plain) body["messages"].push_back({{"role", message.role}, {"content", openai_content(message)}});
     }
     if (options.plain) {
         body.erase("messages");
@@ -953,14 +954,17 @@ void RemoteServers::speak(const std::string& model, const SpeechRequest& request
 }
 
 std::optional<double> RemoteServers::highest_cost(const std::string& model, size_t texts, size_t bytes,
-                                                  int max_tokens) const {
+                                                  int max_tokens, size_t pictures) const {
     const auto entry = server_of(model);
     if (!entry || !entry->server.cloud) return std::nullopt;
     const std::string name = model.substr(entry->server.name.size() + 1);
     for (const auto& priced : entry->server.cloud_models) {
         // Text rarely has more than one token for every two bytes
         if (priced.name == name) {
-            return priced.cost((bytes + texts * 16) / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens)));
+            const double picture = priced.cost(5000, 0, 0);
+            return priced.cost((bytes + texts * 16) / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens))) +
+                   // Cheap models can count ten times as many tokens for a picture, which costs less than a cent
+                   (picture > 0.0 ? std::max(picture, 0.01) : 0.0) * static_cast<double>(pictures);
         }
     }
     return 0.0;  // Refused later

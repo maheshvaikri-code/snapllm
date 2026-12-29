@@ -4,7 +4,10 @@
  */
 
 #include "snapllm/multimodal_bridge.h"
+#include "snapllm/chat_pictures.h"
+#include "snapllm/chat_sampling.h"
 #include "snapllm/cpu_threads.h"
+#include "snapllm/server_limits.h"
 
 #ifdef SNAPLLM_HAS_MULTIMODAL
 
@@ -12,17 +15,37 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#include "stb_image.h"
-
+#include <algorithm>
 #include <iostream>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <mutex>
 
+// A small file can unpack to gigabytes, so the decoder only gets the memory that the size of the picture explains
+namespace {
+thread_local size_t most_picture_memory = 0;  ///< In one piece
+void* picture_malloc(size_t size) { return size <= most_picture_memory ? std::malloc(size) : nullptr; }
+void* picture_realloc(void* old, size_t size) { return size <= most_picture_memory ? std::realloc(old, size) : nullptr; }
+}  // namespace
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
+#define STBI_MALLOC(size) picture_malloc(size)
+#define STBI_REALLOC(old, size) picture_realloc(old, size)
+#define STBI_FREE(old) std::free(old)
+#include "stb_image.h"
+
 namespace snapllm {
+
+/// Of all pictures of a request. They are held in memory at the same time
+constexpr int64_t kMaximumPixels = 64 * 1000 * 1000;
+/// Each part of a JPEG file goes through the whole picture. Cameras and programs write about 10
+constexpr int kMaximumJpegScans = 100;
 
 struct MultimodalBridge::Impl {
     llama_model* model = nullptr;
@@ -32,7 +55,6 @@ struct MultimodalBridge::Impl {
     MultimodalConfig config;
     bool has_vision = false;
     bool has_audio = false;
-    std::string image_marker;
     std::mutex mutex;
 
     // Guarded separately from `mutex`, which is held for a whole generation,
@@ -119,6 +141,7 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     // Initialize mtmd (multimodal) context
     mtmd_context_params mtmd_params = mtmd_context_params_default();
     mtmd_params.use_gpu = config.use_gpu;
+    mtmd_params.media_marker = kPictureMark;
     mtmd_params.n_threads = inference_threads(config.n_threads);
 
     std::cout << "[MultimodalBridge] Initializing mtmd context..." << std::endl;
@@ -143,13 +166,10 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     if (impl_->mtmd_ctx) {
         impl_->has_vision = mtmd_support_vision(impl_->mtmd_ctx);
         impl_->has_audio = mtmd_support_audio(impl_->mtmd_ctx);
-        const char* marker = mtmd_default_marker();
-        impl_->image_marker = marker ? marker : "<image>";
     }
 
     std::cout << "[MultimodalBridge] Vision support: " << (impl_->has_vision ? "yes" : "no") << std::endl;
     std::cout << "[MultimodalBridge] Audio support: " << (impl_->has_audio ? "yes" : "no") << std::endl;
-    std::cout << "[MultimodalBridge] Image marker: " << impl_->image_marker << std::endl;
 
     const std::string registered_name =
         config.model_name.empty() ? get_model_info() : config.model_name;
@@ -179,10 +199,6 @@ bool MultimodalBridge::supports_audio() const {
     return impl_->has_audio;
 }
 
-std::string MultimodalBridge::get_image_marker() const {
-    return impl_->image_marker;
-}
-
 std::string MultimodalBridge::get_model_info() const {
     if (!impl_->model) return "No model loaded";
 
@@ -201,297 +217,162 @@ bool MultimodalBridge::uses_gpu() const {
     return impl_->on_gpu;
 }
 
-ImageInput MultimodalBridge::load_image(const std::string& path) {
-    ImageInput input;
-    input.path = path;
+namespace {
 
-    int width, height, channels;
-    unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 3);
+using Clock = std::chrono::steady_clock;
+using Bitmaps = std::vector<mtmd::bitmap_ptr>;
 
-    if (!data) {
-        std::cerr << "[MultimodalBridge] Failed to load image: " << path << std::endl;
-        return input;
-    }
+double ms_since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
 
-    input.width = width;
-    input.height = height;
-    input.data.assign(data, data + (width * height * 3));
-
-    stbi_image_free(data);
-
-    std::cout << "[MultimodalBridge] Loaded image: " << path
-              << " (" << width << "x" << height << ")" << std::endl;
-
-    return input;
+/// Counts a few too many if other data of the file looks like it.
+int count_scans(std::string_view jpeg) {
+    int scans = 0;
+    for (size_t at = 0; (at = jpeg.find("\xFF\xDA", at)) != std::string_view::npos; at += 2) ++scans;
+    return scans;
 }
 
-// Helper function to decode a single token during generation
-static bool decode_single_token(llama_context* ctx, llama_token token, llama_pos& pos) {
-    llama_batch batch = llama_batch_init(1, 0, 1);
-    batch.n_tokens = 1;
-    batch.token[0] = token;
-    batch.pos[0] = pos++;
-    batch.n_seq_id[0] = 1;
-    batch.seq_id[0][0] = 0;
-    batch.logits[0] = true;
-
-    int ret = llama_decode(ctx, batch);
-    llama_batch_free(batch);
-
-    return ret == 0;
+/// Decodes the pictures of a chat, in their order. Returns why it did not work, or an empty text.
+std::string decode_pictures(const std::vector<ChatMessageData>& messages, Bitmaps& bitmaps) {
+    int64_t pixels = 0;
+    for (const auto& message : messages) {
+        for (const auto& picture : message.pictures) {
+            const auto* bytes = reinterpret_cast<const stbi_uc*>(picture->bytes.data());
+            const int size = static_cast<int>(picture->bytes.size());
+            int width = 0, height = 0, channels = 0;
+            most_picture_memory = size_t{1} << 20;
+            if (!stbi_info_from_memory(bytes, size, &width, &height, &channels)) {
+                return picture->type == "image/webp" ? "Models on this computer cannot read WebP. Send a PNG or JPEG file"
+                                                     : "A picture is damaged, or not a PNG, JPEG or GIF file";
+            }
+            pixels += static_cast<int64_t>(width) * height;
+            if (!limits::is_valid_decoded_image_dimensions(width, height) || pixels > kMaximumPixels) {
+                return "The pictures are too large. One can have up to 4096 x 4096 pixels, and all together 64 million";
+            }
+            if (picture->type == "image/jpeg" && count_scans(picture->bytes) > kMaximumJpegScans) {
+                return "A JPEG file has too many parts. Save it again as a normal JPEG or PNG file";
+            }
+            // Up to 8 bytes for a pixel. The decoder doubles its memory when it is not enough
+            const size_t unpacked = (static_cast<size_t>(width) * 8 + 8) * static_cast<size_t>(height);
+            most_picture_memory += 2 * std::max(unpacked, picture->bytes.size());
+            const std::unique_ptr<stbi_uc, void (*)(void*)> rgb(
+                stbi_load_from_memory(bytes, size, &width, &height, &channels, 3), stbi_image_free);
+            if (!rgb) return "A picture is damaged";
+            bitmaps.emplace_back(mtmd_bitmap_init(static_cast<uint32_t>(width), static_cast<uint32_t>(height), rgb.get()));
+            if (!bitmaps.back()) return "There is not enough memory for the pictures";
+        }
+    }
+    return {};
 }
 
-MultimodalResult MultimodalBridge::generate(
-    const std::string& prompt,
-    const std::vector<ImageInput>& images,
-    int max_tokens,
-    TokenCallback callback
-) {
-    MultimodalSamplingParams sampling;
-    return generate(prompt, images, sampling, max_tokens, callback);
-}
+}  // namespace
 
-MultimodalResult MultimodalBridge::generate(
-    const std::string& prompt,
-    const std::vector<ImageInput>& images,
-    const MultimodalSamplingParams& sampling,
-    int max_tokens,
-    TokenCallback callback
-) {
-    MultimodalResult result;
+void MultimodalBridge::chat(const std::string& name, const std::vector<ChatMessageData>& messages,
+                            const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
+                            const std::function<bool()>& wanted) {
+    const auto fail = [&](int status, const std::string& reason) {
+        stats.error = reason;
+        stats.error_status = status;
+        callback("", -1, true);
+    };
+    const auto left = [&] { return wanted && !wanted(); };
+    const auto stop = [&] { fail(499, "The client has gone"); };
 
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-
-    std::cout << "[MultimodalBridge] Starting generate()" << std::endl;
-
-    if (!is_loaded()) {
-        result.error_message = "Model not loaded";
-        return result;
-    }
-
-    if (!impl_->has_vision && !images.empty()) {
-        result.error_message = "Model does not support vision input";
-        return result;
-    }
-
-    auto start_encode = std::chrono::high_resolution_clock::now();
-
-    // Create bitmaps from images
-    std::cout << "[MultimodalBridge] Creating bitmaps for " << images.size() << " images" << std::endl;
-    std::vector<mtmd_bitmap*> bitmaps;
-    for (const auto& img : images) {
-        if (img.data.empty()) {
-            result.error_message = "Empty image data";
-            for (auto* bmp : bitmaps) mtmd_bitmap_free(bmp);
-            return result;
-        }
-
-        mtmd_bitmap* bmp = mtmd_bitmap_init(
-            img.width, img.height,
-            img.data.data()
-        );
-        if (bmp) {
-            bitmaps.push_back(bmp);
-            std::cout << "[MultimodalBridge] Created bitmap " << bitmaps.size()
-                      << " (" << img.width << "x" << img.height << ")" << std::endl;
-        } else {
-            std::cerr << "[MultimodalBridge] Failed to create bitmap" << std::endl;
-        }
-    }
-
-    // Prepare input text (apply chat template if available)
-    std::string formatted_prompt = prompt;
-    const char* chat_template = llama_model_chat_template(impl_->model, nullptr);
-    if (chat_template) {
-        llama_chat_message messages[] = {
-            { "user", prompt.c_str() }
-        };
-        std::vector<char> buf(prompt.size() * 4 + 512);
-        int32_t applied = llama_chat_apply_template(
-            chat_template, messages, 1, true, buf.data(), buf.size()
-        );
-        if (applied > 0 && applied < static_cast<int32_t>(buf.size())) {
-            formatted_prompt.assign(buf.data(), applied);
-        }
-    }
-
-    std::cout << "[MultimodalBridge] Tokenizing prompt ("
-              << formatted_prompt.size() << " bytes)" << std::endl;
-    mtmd_input_text input_text{};
-    input_text.text = formatted_prompt.c_str();
-    input_text.text_len = formatted_prompt.size();
-    input_text.add_special = true;
-    input_text.parse_special = true;
-
-    // Tokenize with images
-    mtmd_input_chunks* chunks = mtmd_input_chunks_init();
-    if (!chunks) {
-        result.error_message = "Failed to initialize input chunks";
-        for (auto* bmp : bitmaps) mtmd_bitmap_free(bmp);
-        return result;
-    }
-
-    std::vector<const mtmd_bitmap*> bitmap_ptrs(bitmaps.begin(), bitmaps.end());
-
-    std::cout << "[MultimodalBridge] Calling mtmd_tokenize with " << bitmap_ptrs.size() << " bitmaps" << std::endl;
-    int32_t tokenize_result = mtmd_tokenize(
-        impl_->mtmd_ctx,
-        chunks,
-        &input_text,
-        bitmap_ptrs.empty() ? nullptr : bitmap_ptrs.data(),
-        bitmap_ptrs.size()
-    );
-
-    // Free bitmaps after tokenization
-    for (auto* bmp : bitmaps) {
-        mtmd_bitmap_free(bmp);
-    }
-    bitmaps.clear();
-
-    if (tokenize_result != 0) {
-        mtmd_input_chunks_free(chunks);
-        result.error_message = "Failed to tokenize input (error " + std::to_string(tokenize_result) + ")";
-        if (tokenize_result == 1) {
-            result.error_message += ": number of images doesn't match markers";
-        } else if (tokenize_result == 2) {
-            result.error_message += ": image preprocessing failed";
-        }
-        std::cerr << "[MultimodalBridge] " << result.error_message << std::endl;
-        return result;
-    }
-
-    std::cout << "[MultimodalBridge] Tokenization successful" << std::endl;
-
-    // Clear KV cache
-    llama_memory_clear(llama_get_memory(impl_->ctx), true);
-
-    result.prompt_tokens = static_cast<int>(mtmd_helper_get_n_tokens(chunks));
-
-    // Evaluate all chunks using mtmd helper (handles batching + M-RoPE)
-    llama_pos n_past = 0;
-    llama_pos new_n_past = 0;
-    int32_t n_batch = static_cast<int32_t>(llama_n_batch(impl_->ctx));
-    if (n_batch <= 0) {
-        n_batch = 512;
-    }
-
-    std::cout << "[MultimodalBridge] Evaluating chunks with n_batch=" << n_batch << std::endl;
-    int32_t eval_result = mtmd_helper_eval_chunks(
-        impl_->mtmd_ctx,
-        impl_->ctx,
-        chunks,
-        n_past,
-        0,
-        n_batch,
-        true,
-        &new_n_past
-    );
-
-    mtmd_input_chunks_free(chunks);
-
-    if (eval_result != 0) {
-        result.error_message = "Failed to evaluate multimodal chunks (error " + std::to_string(eval_result) + ")";
-        return result;
-    }
-
-    n_past = new_n_past;
-
-    auto end_encode = std::chrono::high_resolution_clock::now();
-    result.encoding_time_ms = std::chrono::duration<double, std::milli>(end_encode - start_encode).count();
-
-    std::cout << "[MultimodalBridge] Encoding time: " << result.encoding_time_ms << " ms" << std::endl;
-
-    // Generate tokens
-    auto start_gen = std::chrono::high_resolution_clock::now();
-
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (left()) return stop();  // While others were answered
+    const auto start = Clock::now();
+    if (!is_loaded() || get_model_name() != name) return fail(503, "The model '" + name + "' is not loaded");
+    if (!impl_->has_vision && count_pictures(messages) > 0) return fail(400, "The model '" + name + "' cannot see pictures");
+    Bitmaps bitmaps;  // Of one request at a time, since they need much memory
+    if (const auto problem = decode_pictures(messages, bitmaps); !problem.empty()) return fail(400, problem);
+    llama_context* context = impl_->ctx;
     const llama_vocab* vocab = llama_model_get_vocab(impl_->model);
-    llama_token eos_token = llama_vocab_eos(vocab);
 
-    std::string response;
-    int tokens_generated = 0;
-
-    std::cout << "[MultimodalBridge] Starting token generation (max=" << max_tokens << ")..." << std::endl;
-
-    // Initialize sampler chain
-    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-    sparams.no_perf = false;
-    llama_sampler* smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        llama_vocab_n_tokens(vocab),
-        max_tokens,
-        sampling.repeat_penalty,
-        0.0f,
-        0.0f
-    ));
-    if (sampling.top_k > 0) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(sampling.top_k));
+    // The oldest messages have to go if there is no room for a reply
+    const size_t capacity = llama_n_ctx(context);
+    const size_t room = std::min<size_t>(static_cast<size_t>(std::max(options.max_tokens, 1)), capacity / 4);
+    std::vector<ChatMessageData> view = messages;
+    size_t first_picture = 0;
+    mtmd::input_chunks_ptr chunks;
+    while (true) {
+        if (left()) return stop();
+        chunks.reset(mtmd_input_chunks_init());
+        const std::string text = chat_text(impl_->model, view, options.no_think);
+        mtmd_input_text input{};
+        input.text = text.c_str();
+        input.text_len = text.size();
+        input.add_special = true;
+        input.parse_special = true;
+        std::vector<const mtmd_bitmap*> used;
+        for (size_t i = first_picture; i < bitmaps.size(); ++i) used.push_back(bitmaps[i].get());
+        if (!chunks || mtmd_tokenize(impl_->mtmd_ctx, chunks.get(), &input, used.data(), used.size()) != 0) {
+            return fail(400, "The model could not read the pictures");
+        }
+        stats.prompt_tokens = mtmd_helper_get_n_tokens(chunks.get());
+        if (stats.prompt_tokens + room <= capacity) break;
+        const auto droppable = [](const ChatMessageData& message) { return message.role != "system" && message.role != "developer"; };
+        // Several at once, by a low guess of their tokens: preparing the pictures again takes long
+        const size_t too_many = stats.prompt_tokens + room - capacity;
+        for (size_t dropped = 0; dropped < too_many;) {
+            const auto oldest = std::find_if(view.begin(), view.end(), droppable);
+            if (oldest == view.end() || std::find_if(oldest + 1, view.end(), droppable) == view.end()) {
+                if (dropped > 0) break;  // It may fit now
+                return fail(400, "This is too long for the model, which can read " + std::to_string(capacity - room) + " tokens here and got " +
+                                     std::to_string(stats.prompt_tokens) + ". Send fewer or smaller pictures, or load it with a larger 'ctx_size'");
+            }
+            dropped += oldest->content.size() / 6 + oldest->pictures.size() * 64 + 1;
+            first_picture += oldest->pictures.size();
+            view.erase(oldest);
+        }
     }
-    if (sampling.top_p > 0.0f && sampling.top_p < 1.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(sampling.top_p, 1));
-    }
-    if (sampling.temperature > 0.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_temp(sampling.temperature));
-    }
-    llama_sampler_chain_add(smpl, llama_sampler_init_dist(0));
 
-    for (int i = 0; i < max_tokens; i++) {
-        // Sample next token from current logits
-        llama_token next_token = llama_sampler_sample(smpl, impl_->ctx, -1);
+    const Sampler sampler = make_sampler(vocab, options);
+    Sampler grammar;
+    if (!options.grammar.empty() && !(grammar = make_grammar(vocab, options.grammar))) {
+        return fail(400, "The model cannot write in the required format");
+    }
+    llama_memory_clear(llama_get_memory(context), true);
+    llama_pos position = 0;
+    const size_t count = mtmd_input_chunks_size(chunks.get());
+    for (size_t i = 0; i < count; ++i) {
+        if (left()) return stop();
+        if (mtmd_helper_eval_chunk_single(impl_->mtmd_ctx, context, mtmd_input_chunks_get(chunks.get(), i), position, 0,
+                                          static_cast<int32_t>(llama_n_batch(context)), i + 1 == count, &position) != 0) {
+            return fail(500, "The model could not read the request");
+        }
+    }
+    llama_synchronize(context);
+    stats.prefill_ms = ms_since(start);
 
-        // Check for EOS
-        if (next_token == eos_token) {
+    const auto writing = Clock::now();
+    stats.hit_length_limit = true;
+    while (stats.generated_tokens < static_cast<size_t>(std::max(options.max_tokens, 0))) {
+        llama_token token = grammar ? sample_with_grammar(sampler.get(), grammar.get(), context, -1)
+                                    : llama_sampler_sample(sampler.get(), context, -1);
+        if (token < 0) {
+            stats.error = "The model found no way to continue in the required format";
+            stats.error_status = 500;
             break;
         }
-
-        // Decode token to string
-        char buf[256];
-        int len = llama_token_to_piece(vocab, next_token, buf, sizeof(buf), 0, true);
-        if (len > 0) {
-            std::string token_str(buf, len);
-            response += token_str;
-            tokens_generated++;
-
-            // Call callback if provided
-            if (callback) {
-                if (!callback(token_str)) {
-                    break;  // Stop if callback returns false
-                }
-            }
+        if (llama_vocab_is_eog(vocab, token)) {
+            stats.hit_length_limit = false;
+            break;
         }
-
-        // Decode next token
-        if (!decode_single_token(impl_->ctx, next_token, n_past)) {
-            result.error_message = "Failed to decode generated token";
-            llama_sampler_free(smpl);
-            return result;
+        char piece[256];
+        const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
+        ++stats.generated_tokens;
+        if (!callback(std::string(piece, static_cast<size_t>(std::max(length, 0))), token, false)) {
+            stats.hit_length_limit = false;
+            break;
+        }
+        if (stats.prompt_tokens + stats.generated_tokens >= capacity) break;
+        if (llama_decode(context, llama_batch_get_one(&token, 1)) != 0) {
+            stats.error = "The model stopped unexpectedly";
+            stats.error_status = 500;
+            break;
         }
     }
-
-    llama_sampler_free(smpl);
-
-    auto end_gen = std::chrono::high_resolution_clock::now();
-    result.generation_time_ms = std::chrono::duration<double, std::milli>(end_gen - start_gen).count();
-
-    result.success = true;
-    result.response = response;
-    result.tokens_generated = tokens_generated;
-
-    if (result.generation_time_ms > 0) {
-        result.tokens_per_second = (tokens_generated * 1000.0f) / result.generation_time_ms;
-    }
-
-    std::cout << "[MultimodalBridge] Generated " << tokens_generated << " tokens in "
-              << result.generation_time_ms << " ms (" << result.tokens_per_second << " tok/s)" << std::endl;
-
-    return result;
-}
-
-MultimodalResult MultimodalBridge::generate_text(
-    const std::string& prompt,
-    int max_tokens,
-    TokenCallback callback
-) {
-    return generate(prompt, {}, max_tokens, callback);
+    stats.generation_ms = ms_since(writing);
+    callback("", -1, true);
 }
 
 } // namespace snapllm
@@ -515,24 +396,16 @@ bool MultimodalBridge::is_loaded() const { return false; }
 void MultimodalBridge::unload() {}
 bool MultimodalBridge::supports_vision() const { return false; }
 bool MultimodalBridge::supports_audio() const { return false; }
-std::string MultimodalBridge::get_image_marker() const { return ""; }
 std::string MultimodalBridge::get_model_info() const { return "Not available"; }
-ImageInput MultimodalBridge::load_image(const std::string&) { return {}; }
 
-MultimodalResult MultimodalBridge::generate(
-    const std::string&, const std::vector<ImageInput>&, int, TokenCallback
-) {
-    MultimodalResult r;
-    r.error_message = "Multimodal support not compiled";
-    return r;
-}
+std::string MultimodalBridge::get_model_name() const { return ""; }
+bool MultimodalBridge::uses_gpu() const { return false; }
 
-MultimodalResult MultimodalBridge::generate_text(
-    const std::string&, int, TokenCallback
-) {
-    MultimodalResult r;
-    r.error_message = "Multimodal support not compiled";
-    return r;
+void MultimodalBridge::chat(const std::string&, const std::vector<ChatMessageData>&, const TokenCallback& callback,
+                            const ChatOptions&, ChatStats& stats, const std::function<bool()>&) {
+    stats.error = "This build of SnapLLM has no vision models";
+    stats.error_status = 501;
+    callback("", -1, true);
 }
 
 } // namespace snapllm

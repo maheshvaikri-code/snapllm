@@ -106,7 +106,7 @@ export default function ApiDocs() {
     {
       method: 'POST',
       path: '/v1/chat/completions',
-      description: 'Generate chat completion (OpenAI-compatible). Supports tool calling with tools, tool_choice and parallel_tool_calls. response_format makes sure that the answer is JSON, or matches a JSON schema. stop ends the answer before a given text.',
+      description: 'Generate chat completion (OpenAI-compatible). Supports tool calling with tools, tool_choice and parallel_tool_calls. response_format makes sure that the answer is JSON, or matches a JSON schema. stop ends the answer before a given text. For models that can see, content can be a list with pictures: {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}.',
       requestBody: JSON.stringify({
         model: 'gpt-oss-20b',
         messages: [

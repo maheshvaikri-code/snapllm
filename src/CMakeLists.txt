@@ -57,6 +57,7 @@ set(SNAPLLM_SOURCES
     remote_address.cpp          # Which addresses may be connected to
     remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
     reply_parser.cpp            # Tool calls and reasoning in replies
+    chat_pictures.cpp           # Pictures in chat messages
     tool_messages.cpp           # Tools, tool calls and results in requests
     servers_file.cpp            # Stored settings of other servers
     sign_on.cpp                 # Signing in with a company account
@@ -326,6 +327,7 @@ if(BUILD_TESTING)
     add_executable(snapllm_tool_messages_test
         ${CMAKE_SOURCE_DIR}/tests/tool_messages_test.cpp
         tool_messages.cpp
+        chat_pictures.cpp
         reply_parser.cpp
         server_limits.cpp
     )
@@ -347,6 +349,13 @@ if(BUILD_TESTING)
         target_link_libraries(snapllm_image_request_test PRIVATE stable-diffusion)
         target_compile_definitions(snapllm_image_request_test PRIVATE SNAPLLM_TEST_IMAGE_LIBRARY=1)
     endif()
+    add_executable(snapllm_chat_pictures_test
+        ${CMAKE_SOURCE_DIR}/tests/chat_pictures_test.cpp
+        chat_pictures.cpp
+        responses_api.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_chat_pictures_test PRIVATE snapllm_server_security)
     add_executable(snapllm_audio_request_test
         ${CMAKE_SOURCE_DIR}/tests/audio_request_test.cpp
         audio_request.cpp
@@ -365,15 +374,13 @@ if(BUILD_TESTING)
     target_include_directories(snapllm_responses_api_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_document_search_test
         ${CMAKE_SOURCE_DIR}/tests/document_search_test.cpp
+        chat_pictures.cpp
         document_keys.cpp
         document_search.cpp
         document_store.cpp
         server_limits.cpp
     )
     target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security snapllm_encryption)
-    if(MSVC)
-        target_compile_options(snapllm_document_search_test PRIVATE /utf-8)  # For signs of other languages
-    endif()
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
@@ -383,14 +390,16 @@ if(BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/tests/answer_format_test.cpp
         answer_format.cpp
         tool_messages.cpp
+        chat_pictures.cpp
         server_limits.cpp
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audio_request audit_log document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log chat_pictures document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
+            $<$<CXX_COMPILER_ID:MSVC>:/utf-8>  # For signs of other languages
             $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
         )
         add_test(NAME ${test} COMMAND snapllm_${test}_test)

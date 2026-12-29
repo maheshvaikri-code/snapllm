@@ -111,6 +111,10 @@ void check_search() {
     const std::string text = question_with_passages("What is due?", found);
     check(text.find("[1] bill.txt\nInvoice INV-77 is due.") != std::string::npos &&
               text.substr(text.size() - 22) == "Question: What is due?", "text for the model", text);
+    // The mark of a picture belongs to the question, never to a document
+    auto marked = std::make_shared<Document>(document("a\x1F\x1E\x1F.txt", "One \x1F\x1E\x1Ftwo.", {{1, 0, 0}}));
+    const std::string clean = question_with_passages("\x1F\x1E\x1FWho?", {{marked, 0, 1.0F}});
+    check(clean.find('\x1E') == clean.rfind('\x1E') && clean.find("One two.") != std::string::npos, "documents bring no pictures", clean);
 
     check(embedding_prefixes("nomic-embed-text-v1.5").question == "search_query: " &&
               embedding_prefixes("intfloat/multilingual-e5-large").document == "passage: " &&

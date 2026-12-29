@@ -9,6 +9,8 @@
 #pragma once
 
 #include "cache_precision.h"
+#include "chat_message.h"
+#include "chat_session.h"
 #include "model_types.h"
 #include <string>
 #include <memory>
@@ -35,45 +37,8 @@ struct MultimodalConfig {
     bool use_gpu = true;         // Use GPU for vision encoding
     int n_threads = 4;           // Number of threads for encoding
     int n_gpu_layers = -1;       // GPU layers for LLM (-1 = all)
-    int ctx_size = 4096;         // Context size
+    int ctx_size = 8192;         // Context size
     CachePrecision cache_precision = CachePrecision::FP8;  // KV cache precision
-};
-
-/**
- * @struct ImageInput
- * @brief Image input for multimodal inference
- */
-struct ImageInput {
-    std::string path;            // Path to image file
-    std::vector<uint8_t> data;   // Raw RGB data (nx * ny * 3)
-    uint32_t width = 0;
-    uint32_t height = 0;
-};
-
-/**
- * @struct MultimodalResult
- * @brief Result from multimodal inference
- */
-struct MultimodalResult {
-    bool success = false;
-    std::string response;
-    std::string error_message;
-    double encoding_time_ms = 0;
-    double generation_time_ms = 0;
-    int prompt_tokens = 0;      ///< Text and image tokens of the request
-    int tokens_generated = 0;
-    float tokens_per_second = 0;
-};
-
-/**
- * @struct MultimodalSamplingParams
- * @brief Sampling parameters for multimodal generation
- */
-struct MultimodalSamplingParams {
-    float temperature = 0.7f;
-    float top_p = 0.9f;
-    int top_k = 40;
-    float repeat_penalty = 1.1f;
 };
 
 /**
@@ -88,12 +53,8 @@ struct MultimodalSamplingParams {
  */
 class MultimodalBridge {
 public:
-    /**
-     * @brief Token callback for streaming
-     * @param token The generated token string
-     * @return true to continue, false to stop
-     */
-    using TokenCallback = std::function<bool(const std::string& token)>;
+    /// Gets the reply as it is written. Returns false to stop
+    using TokenCallback = std::function<bool(const std::string& token, int token_id, bool is_done)>;
 
     /**
      * @brief Construct multimodal bridge
@@ -141,58 +102,15 @@ public:
     bool supports_audio() const;
 
     /**
-     * @brief Generate response from text and image(s)
+     * @brief Answer a chat, with or without pictures
      *
-     * The prompt should contain image markers where images should be inserted.
-     * Default marker: "<__media__>" or use get_image_marker()
-     *
-     * Example:
-     *   prompt = "What's in this image? <__media__>"
-     *   images = [{path: "photo.jpg"}]
-     *
-     * @param prompt Text prompt with image markers
-     * @param images Vector of image inputs (one per marker)
-     * @param max_tokens Maximum tokens to generate
-     * @param callback Optional token callback for streaming
-     * @return Generation result
+     * Leaves out the oldest messages if the chat is too long. Errors are in the stats.
+     * @param name The model that should answer. It can have been replaced in the meantime
+     * @param callback Gets the reply as it is written, and returns false to stop
+     * @param wanted Whether somebody still waits, asked while the chat is read. Empty: always
      */
-    MultimodalResult generate(
-        const std::string& prompt,
-        const std::vector<ImageInput>& images,
-        int max_tokens = 512,
-        TokenCallback callback = nullptr
-    );
-
-    /**
-     * @brief Generate response with sampling parameters
-     */
-    MultimodalResult generate(
-        const std::string& prompt,
-        const std::vector<ImageInput>& images,
-        const MultimodalSamplingParams& sampling,
-        int max_tokens = 512,
-        TokenCallback callback = nullptr
-    );
-
-    /**
-     * @brief Generate response from text only (no images)
-     *
-     * @param prompt Text prompt
-     * @param max_tokens Maximum tokens to generate
-     * @param callback Optional token callback for streaming
-     * @return Generation result
-     */
-    MultimodalResult generate_text(
-        const std::string& prompt,
-        int max_tokens = 512,
-        TokenCallback callback = nullptr
-    );
-
-    /**
-     * @brief Get the image marker string for this model
-     * @return Image marker (e.g., "<__media__>")
-     */
-    std::string get_image_marker() const;
+    void chat(const std::string& name, const std::vector<ChatMessageData>& messages, const TokenCallback& callback,
+              const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted = {});
 
     /**
      * @brief Get model info
@@ -213,13 +131,6 @@ public:
      * @brief Whether the loaded model places any layers on a GPU
      */
     bool uses_gpu() const;
-
-    /**
-     * @brief Load image from file
-     * @param path Image file path
-     * @return ImageInput with loaded data
-     */
-    static ImageInput load_image(const std::string& path);
 
 private:
     struct Impl;

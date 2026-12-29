@@ -3392,6 +3392,53 @@
         ],
         "description": "Text, or a list of text parts"
       },
+      "ChatContent": {
+        "oneOf": [
+          {"type": "string"},
+          {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["type", "text"],
+                  "properties": {"type": {"const": "text"}, "text": {"type": "string"}}
+                },
+                {
+                  "type": "object",
+                  "required": ["type", "image_url"],
+                  "properties": {
+                    "type": {"const": "image_url"},
+                    "image_url": {
+                      "type": "object",
+                      "required": ["url"],
+                      "properties": {
+                        "url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`. Addresses are not loaded"},
+                        "detail": {"type": "string", "description": "Makes no difference"}
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["type", "source"],
+                  "properties": {"type": {"const": "image"}, "source": {"$ref": "#/components/schemas/PictureSource"}}
+                }
+              ]
+            }
+          }
+        ],
+        "description": "Text, or a list of texts and pictures. Only messages of the user and results of tools can have pictures, at most 16 in a request"
+      },
+      "PictureSource": {
+        "type": "object",
+        "required": ["type", "data"],
+        "properties": {
+          "type": {"const": "base64", "description": "Addresses and stored files are not loaded"},
+          "media_type": {"type": "string", "description": "Makes no difference. SnapLLM looks at the file"},
+          "data": {"type": "string", "description": "A PNG, JPEG, GIF or WebP file as base64. Models on this computer cannot read WebP"}
+        }
+      },
       "ToolCall": {
         "type": "object",
         "required": ["id", "type", "function"],
@@ -3417,7 +3464,7 @@
             "default": "user"
           },
           "content": {
-            "oneOf": [{"$ref": "#/components/schemas/TextContent"}, {"type": "null"}],
+            "oneOf": [{"$ref": "#/components/schemas/ChatContent"}, {"type": "null"}],
             "description": "May only be left out if there are `tool_calls`"
           },
           "tool_calls": {
@@ -3979,9 +4026,22 @@
                   {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": ["type", "text"],
-                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": ["type", "text"],
+                          "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                        },
+                        {
+                          "type": "object",
+                          "required": ["type", "image_url"],
+                          "properties": {
+                            "type": {"const": "input_image"},
+                            "image_url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`"},
+                            "detail": {"type": "string", "description": "Makes no difference"}
+                          }
+                        }
+                      ]
                     }
                   }
                 ]
@@ -4010,9 +4070,22 @@
                   {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": ["type", "text"],
-                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": ["type", "text"],
+                          "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                        },
+                        {
+                          "type": "object",
+                          "required": ["type", "image_url"],
+                          "properties": {
+                            "type": {"const": "input_image"},
+                            "image_url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`"},
+                            "detail": {"type": "string", "description": "Makes no difference"}
+                          }
+                        }
+                      ]
                     }
                   }
                 ]
@@ -4489,14 +4562,15 @@
         "properties": {
           "type": {
             "type": "string",
-            "description": "`text`, `tool_use` or `tool_result`. Images are refused; use `/api/v1/vision/generate`."
+            "description": "`text`, `image`, `tool_use` or `tool_result`"
           },
           "text": {"type": "string"},
           "id": {"type": "string"},
           "name": {"type": "string"},
           "input": {"type": "object"},
           "tool_use_id": {"type": "string"},
-          "content": {"$ref": "#/components/schemas/TextContent"},
+          "source": {"$ref": "#/components/schemas/PictureSource"},
+          "content": {"$ref": "#/components/schemas/ChatContent"},
           "is_error": {"type": "boolean"}
         }
       },
@@ -5247,7 +5321,7 @@
           "prompt": {"type": "string", "minLength": 1},
           "images": {
             "type": "array",
-            "description": "PNG, JPG or WebP",
+            "description": "PNG, JPEG or GIF",
             "items": {"type": "string", "contentEncoding": "base64"},
             "minItems": 1,
             "maxItems": 8

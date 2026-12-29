@@ -627,6 +627,7 @@ void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Res
     const Caller caller = identify(req);
     auto loaded = text_models();
     for (auto& name : speech_models()) loaded.push_back(std::move(name));
+    if (auto name = vision_model(); !name.empty()) loaded.push_back(std::move(name));
     json routes = json::array();
     for (const auto& route : routes_->list()) {
         json models = json::array();

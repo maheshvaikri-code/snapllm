@@ -12,6 +12,10 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- Add pictures in chats. Vision models can be chosen in the chat of the web UI, which takes pictures by button, pasting
+  and dropping. `/v1/chat/completions`, `/v1/responses` and `/v1/messages` take them in the format of OpenAI and
+  Anthropic, for a vision model on this computer or models of connected servers.
+- A chat with a vision model has 8,192 tokens by default (`ctx_size`), instead of 4,096.
 - Add speech. `/v1/audio/transcriptions` writes down recordings, also as subtitles, and `/v1/audio/speech` reads texts
   aloud, in the format of OpenAI. They use Qwen3-ASR, Soprano and Qwen3-TTS on this computer, or models of connected
   servers. The new page Speech does both, and can record with the microphone.

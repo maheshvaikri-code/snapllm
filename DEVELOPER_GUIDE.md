@@ -32,6 +32,7 @@ Complete API reference and integration guide for developers.
 - [Backup and Restore](#backup-and-restore)
 - [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
+- [Pictures in Chats](#pictures-in-chats)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
 - [Document Search](#document-search)
@@ -231,7 +232,8 @@ curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
 ```
 
 `cached_tokens` is the part of `input_tokens` that was still loaded from an earlier
-message. Images count as requests without tokens. Summaries made by context
+message. Creating pictures counts as requests without tokens. Pictures in chats count with the tokens that the model
+needs to read them. Summaries made by context
 compaction are not counted. `cost` is in US dollars and only counts
 [cloud providers](#cloud-providers). Keys and usage are kept in `keys.json` and `usage.json`
 next to the server's config file. Usage is saved within about three seconds, for 400
@@ -680,7 +682,8 @@ working when the other computer is off.
   for loaded models. The other server gets them as text and needs no tool settings.
 - **Settings** such as `temperature` are passed on only if the request has them.
   Otherwise the server's own defaults apply.
-- **Not supported yet:** images, `/api/v1/generate`, batches and contexts on other
+- **Pictures** in chats are passed on. If a model cannot see them, its server says so, and a route tries the next one.
+- **Not supported yet:** creating pictures, `/api/v1/generate`, batches and contexts on other
   servers.
 
 `parallel` is the number of chats a server can answer at the same time, 8 if left out.
@@ -951,8 +954,8 @@ POST /v1/chat/completions
 | `parallel_tool_calls` | boolean | No | true | Allow several calls in one reply |
 | `response_format` | object | No | - | Make sure that the answer is JSON, see [below](#json-answers) |
 
-Message `content` can be a string or an array of text parts. Images are not supported
-here; use the [Vision API](#vision-api-multimodal).
+Message `content` can be a string or an array of parts: text, and [pictures](#pictures-in-chats) for models that can
+see.
 
 #### JSON Answers
 
@@ -1091,7 +1094,7 @@ difference to local models.
 - Tools that only OpenAI can run, such as `web_search` or `file_search`, are left out, so the model
   does not know about them. The `tools` of the reply shows which ones it got. For your own
   documents, use [`collection`](#document-search).
-- Only text. Images go to the [Vision API](#vision-api-multimodal).
+- Text and [pictures](#pictures-in-chats), but no other files, and no pictures by `file_id`.
 - Without `max_output_tokens`, an answer ends after 4,096 tokens. The `status` is `incomplete` if an
   answer was cut off.
 - If a streamed answer fails, the last event is `response.failed` with the reason.
@@ -1142,6 +1145,69 @@ GET /v1/models
   ]
 }
 ```
+
+---
+
+## Pictures in Chats
+
+Models that can see answer questions about pictures in normal chats. This works in `/v1/chat/completions`,
+`/v1/responses` and `/v1/messages`, with a [vision model](#vision-api-multimodal) on this computer or a model of a
+[connected server](#other-servers). In the web UI, add pictures to a chat with the button, by pasting, or by dropping them.
+
+```python
+import base64
+
+picture = base64.b64encode(open("receipt.jpg", "rb").read()).decode()
+reply = client.chat.completions.create(
+    model="gemma-vision",
+    messages=[{"role": "user", "content": [
+        {"type": "text", "text": "What is the total?"},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{picture}"}},
+    ]}],
+)
+print(reply.choices[0].message.content)
+```
+
+| API | Part with a picture |
+|-----|---------------------|
+| `/v1/chat/completions` | `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}` |
+| `/v1/responses` | `{"type": "input_image", "image_url": "data:image/png;base64,..."}` |
+| `/v1/messages` | `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "..."}}`, also in results of tools |
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant SnapLLM
+    participant Local as Vision model here
+    participant Server as Connected server
+    App->>SnapLLM: Chat with text and pictures
+    SnapLLM->>SnapLLM: Check key, limits, format and number of pictures
+    SnapLLM->>SnapLLM: Leave out text models on this computer
+    alt A local vision model answers
+        SnapLLM->>Local: Chat with decoded pictures
+        Local-->>SnapLLM: Answer
+    else A model of a connected server answers
+        SnapLLM->>Server: The same chat in the format of OpenAI
+        Server-->>SnapLLM: Answer
+    end
+    SnapLLM-->>App: Answer in the format of the request
+```
+
+- **Only the picture itself, no addresses.** SnapLLM does not load `https://...` for a client, because this would let
+  the client reach what only the server can reach.
+- **Formats:** PNG, JPEG and GIF. WebP only works with connected servers. The web UI turns every picture into a JPEG
+  of at most 1536 pixels per side.
+- **Limits:** 16 pictures in a request. For a model on this computer, one picture can have 4096 × 4096 pixels, and all
+  together 64 million. JPEG files can have 100 scans; cameras write about 10. The size limit for requests applies too.
+- **Which model answers:** text models on this computer are skipped if a chat has a picture. If no other model is
+  left, the error 422 says so. SnapLLM does not know which models of other servers can see.
+- **Speed:** a model on this computer reads the whole chat and its pictures again for each message, and answers one
+  request at a time. If a chat gets longer than `ctx_size`, its oldest messages are left out.
+- **JSON answers and tools** work as in other chats.
+- **Budgets:** before a request, a picture counts as 5,000 tokens or one cent, whichever is more. Afterwards the tokens that
+  the provider reports count.
+- **Guardrails** check the text of a chat, but not what a picture shows.
+- **Storage:** the server keeps no pictures. The web UI keeps them until the page is closed.
 
 ---
 
@@ -1547,6 +1613,7 @@ POST /api/v1/models/load
 | `model_id` | string | Yes | - | Unique identifier for the model |
 | `file_path` | string | Yes | - | Absolute path to GGUF file |
 | `model_type` | string | No | "auto" | "auto", "llm", "vision", "diffusion" |
+| `ctx_size` | integer | No | 8192 | Only for vision models: tokens of a chat with its pictures and the answer |
 | `gpu_layers` | integer | No | -1 | Layers on GPU (-1 = all) |
 | `mmproj_path` | string | No | - | Second file of a vision or [speech](#speech-api) model. With a speech model, leave `model_type` out |
 
@@ -1943,7 +2010,13 @@ POST /api/v1/models/load
 }
 ```
 
+A vision model can be used in [chats](#pictures-in-chats), with and without pictures. One vision model can be loaded at
+a time, and its name must differ from those of loaded text models.
+
 ### Vision Generation
+
+This asks one question without a conversation. Apps made for OpenAI or Anthropic use [chats](#pictures-in-chats)
+instead.
 
 ```
 POST /api/v1/vision/generate

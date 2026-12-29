@@ -2,6 +2,7 @@
 #include "snapllm/log_line.h"
 
 #include "snapllm/chat_engine.h"
+#include "snapllm/chat_sampling.h"
 #include "snapllm/vpid_bridge.h"
 
 #include "llama.h"
@@ -520,6 +521,23 @@ std::string chat_scope(const std::string& model_name, const ChatOptions& options
     return model_name + '\n' + options.owner;
 }
 }  // namespace
+
+std::string chat_text(const llama_model* model, const std::vector<ChatMessageData>& messages, bool no_think) {
+    std::vector<ChatMessageData> view;
+    std::string system;
+    const std::string prefix = reply_prefix(model, no_think);
+    const bool mark_no_think = no_think && prefix.empty() && understands_no_think(model);
+    for (const auto& message : messages) {
+        if (is_system(message)) {
+            system += (system.empty() ? "" : "\n\n") + message.content;
+            continue;
+        }
+        view.push_back({message.role == "assistant" ? "assistant" : "user", message.content});
+        if (mark_no_think && message.role != "assistant") view.back().content += "\n/no_think";
+    }
+    if (!system.empty()) view.insert(view.begin(), {"system", system});
+    return render(model, view, true) + prefix;
+}
 
 std::vector<int32_t> VPIDBridge::tokenize_text(const llama_model* model, const std::string& text) {
     return tokenize(model, text, true, false);

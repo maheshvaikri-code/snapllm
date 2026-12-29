@@ -11,6 +11,7 @@ struct RouteRequest {
     std::string requested_model;
     std::string task;
     std::string modality = "text";
+    bool chat = false;             ///< Vision models can answer too
 };
 
 struct RouteDecision {
