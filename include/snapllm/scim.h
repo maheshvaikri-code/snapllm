@@ -40,7 +40,7 @@ struct User {
 /// How somebody who has signed in can be found among the accounts.
 struct Identifiers {
     std::vector<std::string> permanent; ///< Ids that never belong to somebody else
-    std::vector<std::string> names;     ///< User name and email address. They can change
+    std::vector<std::string> names;     ///< User name and confirmed email address. They can change
 };
 
 /// Case does not count in names.
@@ -48,7 +48,11 @@ bool same_name(std::string_view a, std::string_view b);
 
 /// The account of a person, or nothing. `linked` is the one from before: a deactivated account is often
 /// renamed, and the person must not get access again because of that. Only a permanent id leads away from it.
+/// User names count before email addresses.
 const User* find_account(const std::vector<User>& users, const Identifiers& person, const std::string& linked);
+
+/// How much of the settings file an account takes, about.
+size_t size_of(const User& user);
 
 /// Reads a complete user. Without "active", `user.active` stays as it is. Returns what is wrong, or an empty text.
 std::string read_user(const nlohmann::json& body, User& user);

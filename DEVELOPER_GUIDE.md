@@ -456,7 +456,7 @@ path `/scim/v2/` from there if the rest should stay in your network.
 | What the provider reports | In SnapLLM |
 |---------------------------|------------|
 | Account deactivated | Sessions end, personal keys and batches stop, and signing in is refused |
-| Account active again | Personal keys and batches continue. The person has to sign in again |
+| Account active again | The person can sign in again. Then personal keys and batches continue |
 | Account deleted | Sessions end, personal keys and batches stop until a sign-in works again. The provider refuses it |
 | Account created or changed | Nothing. Who may sign in, and as what, is only decided by the settings above |
 
@@ -464,8 +464,13 @@ path `/scim/v2/` from there if the rest should stay in your network.
   see the reported accounts, and can end the access of people. Make a new token if it may have leaked; the old one ends at once.
 - **Named keys are not affected,** since they belong to no person. Delete those of somebody who leaves yourself.
 - **How a person is found:** by the permanent id (`externalId` is the same as `sub` or `oid` of the sign-in), otherwise by the
-  user name or email address. Once found, the account stays connected, also if it is renamed.
-- SnapLLM keeps the name, user name, email addresses and id of each reported account in `sign_on.json`, up to 10,000. Limit the
+  user name, or by an email address that the provider has confirmed. Once found, the account stays connected, also if it is
+  renamed. Use the permanent id if people can change their user name themselves.
+- **Check the list of people.** It says *No account reported* for those whose account SnapLLM has not found. Nothing happens in
+  SnapLLM when they leave.
+- **Another provider address** in the settings turns SCIM off and forgets the accounts. Make a new token then.
+- SnapLLM keeps the name, user name, email addresses and id of each reported account in `sign_on.json`, up to 10,000 and
+  8 MB in all. Limit the
   provider to the people who use SnapLLM. **Turn off** deletes them.
 - The [audit log](#audit-log) has `scim.access_ended` and `scim.access_restored`. Blocking by hand is separate, and stays.
 

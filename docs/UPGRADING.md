@@ -50,7 +50,8 @@ starts anyway, and tries again at the next start.
 The copies show the state before the upgrade. Before you put them back, know that:
 
 - API keys that were deleted or renewed since then work again with their old secret, and blocked people can sign in again
-- personal keys that were deleted since then work again as well, unless their owner is blocked
+- personal keys that were deleted since then work again as well, unless their owner is blocked. After restoring a backup
+  with SnapLLM, they wait until their owner has signed in. That is not so if you copy the files yourself
 - usage since then is no longer counted, also not for budgets
 - keys and routes that were created since then are gone
 

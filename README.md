@@ -145,7 +145,7 @@ until an admin allows them.
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Keys that end** (new) | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
-| **Access ends at once** (new) | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions, keys and batches. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
+| **Access ends at once** (new) | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions and personal keys, and their batches wait. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
 | **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |

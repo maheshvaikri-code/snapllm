@@ -1170,7 +1170,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
     return route.fulfill({ json: { token: 'scim_secret', url: scim.url } });
   });
   await page.route('**/api/v1/people', (route) => route.fulfill({ json: { people: [{
-    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, deactivated: true, team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
+    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, deactivated: true, reported: false, team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
   }] } }));
   await page.route('**/api/v1/people/person_1', (route) => { blocked = route.request().postDataJSON().blocked; return route.fulfill({ json: {} }); });
 
@@ -1210,6 +1210,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'I have copied the token' }).click();
   await expect(page.getByText('Waiting for the provider')).toBeVisible();
+  await expect(page.getByText('No account reported')).toBeVisible();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/scim.png`, fullPage: true });
   await page.getByRole('button', { name: 'New token' }).click();
   await expect(page.getByText(/present token stops working at once/)).toBeVisible();

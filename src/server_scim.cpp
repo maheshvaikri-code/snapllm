@@ -70,6 +70,11 @@ void SnapLLMServer::handle_scim(const httplib::Request& req, httplib::Response& 
         if (!reads) return fail(405, "This can only be read");
         return reply(200, scim::about_json(std::string_view(path).substr(1), base));
     }
+    if (path == "/ResourceTypes/User" || path.rfind("/Schemas/", 0) == 0) {
+        if (!reads) return fail(405, "This can only be read");
+        const json one = scim::about_json(path[1] == 'R' ? "ResourceTypes" : "Schemas", base)["Resources"][0];
+        return path == "/ResourceTypes/User" || path.substr(9) == one["id"].get<std::string>() ? reply(200, one) : fail(404, "Not found");
+    }
     if (path == "/Groups" || path.rfind("/Groups/", 0) == 0) {
         // Providers ask for them in their test, also if they do not send any
         if (reads && path == "/Groups") return reply(200, scim::list_json(json::array(), 0, 1));
@@ -142,6 +147,7 @@ void SnapLLMServer::handle_scim_start(const httplib::Request&, httplib::Response
     std::string error;
     const std::string token = sign_on_->start_scim(error);
     if (token.empty()) return send_error(res, error);
+    scim_used_ = 0;  // The provider does not have this one yet
     res.set_header("Cache-Control", "no-store");
     send_json(res, dump({{"status", "success"}, {"token", token}, {"url", sign_on_->settings().public_url + kScimPath}}), 201);
 }

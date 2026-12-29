@@ -7859,6 +7859,7 @@
           "last_sign_in",
           "blocked",
           "deactivated",
+          "reported",
           "team",
           "tokens_this_month",
           "cost_this_month"
@@ -7871,6 +7872,7 @@
           "last_sign_in": {"type": "integer", "description": "Unix time"},
           "blocked": {"type": "boolean"},
           "deactivated": {"type": "boolean", "description": "The login provider has reported this through SCIM"},
+          "reported": {"type": "boolean", "description": "Whether the login provider has reported an account of this person"},
           "team": {"type": ["string", "null"], "description": "Name of the team at the last sign-in"},
           "tokens_this_month": {"type": "integer"},
           "cost_this_month": {"type": "number", "description": "US dollars"}

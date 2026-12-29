@@ -20,6 +20,7 @@
 namespace snapllm::sign_on {
 
 constexpr size_t kMaxPeople = 10000;
+constexpr size_t kMaxAccountBytes = 8 * 1024 * 1024;  ///< Of all accounts. Each change writes the whole file
 constexpr int kMaxSessionHours = 24 * 30;
 constexpr int kMaxPersonalKeyDays = 365;
 
@@ -69,7 +70,7 @@ struct Person {
     bool confirmed = false;             ///< Signed in under today's rules. Personal keys need it
     /// How the provider names the person, to find the account that it sends with SCIM
     std::vector<std::string> provider_ids{};
-    std::string user_name{};
+    std::vector<std::string> provider_names{};
     std::string account{};              ///< Id of that account, once it was found
     bool deactivated = false;           ///< That account is not active
 
@@ -118,6 +119,8 @@ struct Content {
     std::string scim_token{};           ///< Its hash; empty if the provider sends no accounts
     std::vector<scim::User> accounts{};
 };
+/// For settings from a backup: nobody knows who has left since then, so everybody has to sign in again.
+void forget_sign_ins(Content& content);
 /// Throws if the text is not valid. The error does not quote it.
 Content read(const std::string& text, encryption::SecretBox& secrets);
 constexpr int kVersion = 3;                 ///< Of a file with accounts of the provider, see saved_file.h

@@ -4077,7 +4077,7 @@ def check_scim(server, provider, browser, sign_in, home):
     check(all(scim("GET", "/Users", key=key)[0] == 401 for key in (ADMIN, "scim_wrong", token + "0")), "other keys")
 
     # What providers ask first
-    for path in ("/ServiceProviderConfig", "/ResourceTypes", "/Schemas"):
+    for path in ("/ServiceProviderConfig", "/ResourceTypes", "/Schemas", "/ResourceTypes/User", "/Schemas/urn:ietf:params:scim:schemas:core:2.0:User"):
         check(scim("GET", path)[0] == 200 and scim("POST", path, {})[0] == 405, "description", path)
     check(find("nobody")["totalResults"] == 0 and scim("GET", "/Groups?startIndex=1&count=100")[1]["totalResults"] == 0, "empty lists")
     check(scim("POST", "/Groups", {"displayName": "x"})[0] == 501 and scim("GET", "/Users/account_x")[0] == 404 and
@@ -4123,7 +4123,7 @@ def check_scim(server, provider, browser, sign_in, home):
     check(patch(ana, {"op": "Replace", "path": "userName", "value": "0123Ana@example.com"}, {"op": "Remove", "path": "emails"})[0] == 200 and
           works()[0] == 401 and sign_in()[1] is None, "renamed")
     patch(ana, {"op": "Replace", "path": "userName", "value": "ana@example.com"}, {"op": "Replace", "path": "active", "value": "True"})
-    check(works() == (200, 401), "active again: keys work, and sessions need a sign-in")
+    check(works() == (401, 401), "active again: only a sign-in gives access back")
     session = sign_in()[1]
     check(works() == (200, 200), "sign in again")
     check(scim("DELETE", "/Users/" + ana) == (204, None) and scim("GET", "/Users/" + ana)[0] == 404 and scim("DELETE", "/Users/" + ana)[0] == 404, "delete")
@@ -4131,13 +4131,33 @@ def check_scim(server, provider, browser, sign_in, home):
     session = sign_in()[1]
     check(works() == (200, 200), "until the provider lets the person in again")
 
+    # Somebody else gets the address of a person who left. Deleting the old account must not lead to the new one
+    old_ana = scim("POST", "/Users", entra)[1]["id"]
+    patch(old_ana, {"op": "Replace", "path": "active", "value": False}, {"op": "Replace", "path": "userName", "value": "0123ana@example.com"},
+          {"op": "Remove", "path": "emails"})
+    new_ana = scim("POST", "/Users", {**entra, "externalId": "another"})[1]["id"]
+    check(scim("DELETE", "/Users/" + old_ana)[0] == 204 and works() == (401, 401), "a new account with an old address")
+    scim("DELETE", "/Users/" + new_ana)
+    session = sign_in()[1]
+
     # Okta: by its own id, and with whole users
     okta = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "other-name", "externalId": "1", "groups": [],
             "password": "made-up", "active": True, "name": {}, "emails": []}
     account = scim("POST", "/Users", okta)[1]
     check(patch(account["id"], {"op": "replace", "value": {"active": False}})[0] == 200 and works() == (401, 401), "found by the id")
     check(scim("PUT", "/Users/" + account["id"], {k: v for k, v in okta.items() if k != "active"})[1]["active"] is False and works()[0] == 401, "still off")
-    check(scim("PUT", "/Users/" + account["id"], okta)[1]["active"] is True and works()[0] == 200, "back on")
+    check(scim("PUT", "/Users/" + account["id"], okta)[1]["active"] is True and works()[0] == 401, "only a sign-in counts")
+    session = sign_in()[1]
+    people = {p["email"]: p["reported"] for p in server.call("GET", "/api/v1/people", key=ADMIN)[1]["people"]}
+    check(works() == (200, 200) and people["ana@example.com"] and not people["boss@example.com"], "back on, and connected", people)
+    # An address that is not confirmed says nothing
+    server.call("POST", "/api/v1/sign-on", {"allowed": ["*"]}, ADMIN)
+    sign_in(sub="77", email="user9@example.com", email_verified=False)
+    lone = scim("POST", "/Users", {"userName": "user9@example.com", "active": False})[1]["id"]
+    check(sign_in(sub="77", email="user9@example.com", email_verified=False)[0] == "/", "not the account of this person")
+    check(sign_in(sub="77", email="user9@example.com")[0] == "/?sign_in=blocked", "but with a confirmed address")
+    scim("DELETE", "/Users/" + lone)
+    session = sign_in()[1]
     for number in range(4):
         scim("POST", "/Users", {"userName": f"user{number}", "active": False})
     page = scim("GET", "/Users?startIndex=2&count=2")[1]
@@ -4155,11 +4175,20 @@ def check_scim(server, provider, browser, sign_in, home):
     old, token = token, server.call("POST", settings, key=ADMIN)[1]["token"]
     check(scim("GET", "/Users", key=old)[0] == 401 and scim("GET", "/Users")[1]["totalResults"] == 5, "new token")
     patch(account["id"], {"op": "replace", "value": {"active": False}})
+    check(server.call("GET", "/api/v1/sign-on", key=ADMIN)[1]["scim"]["last_request"] is not None, "last request")
     check(server.call("DELETE", settings, key=ADMIN)[0] == 200 and scim("GET", "/Users")[0] == 401, "stop")
     check(works()[0] == 401, "whoever was deactivated has to sign in again")
     session = sign_in()[1]
     check(works() == (200, 200), "which decides again")
-    server.call("POST", "/api/v1/sign-on", {"personal_key_days": 0}, ADMIN)
+    # The accounts of one provider do not count for another
+    token = server.call("POST", settings, key=ADMIN)[1]["token"]
+    scim("POST", "/Users", {**entra, "active": False})
+    before = server.call("GET", "/api/v1/sign-on", key=ADMIN)[1]["settings"]
+    for issuer in ("http://127.0.0.1:9", before["issuer"]):
+        server.call("POST", "/api/v1/sign-on", {"issuer": issuer, "client_secret": provider.CLIENT[1]}, ADMIN)
+        check(scim("GET", "/Users")[0] == 401, "another provider ends the token", issuer)
+    check(sign_in()[0] == "/", "and its accounts are forgotten")
+    server.call("POST", "/api/v1/sign-on", {"personal_key_days": 0, "allowed": ["example.com", "example.net"]}, ADMIN)
 
 
 def check_sign_on(server):

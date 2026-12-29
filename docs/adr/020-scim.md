@@ -15,11 +15,16 @@ deactivated or deleted, the person who belongs to it loses sessions, personal ke
   and email addresses can change or go to somebody else, and are only used to find a person for the first time.
 - **The connection between a person and an account stays.** Providers rename deleted accounts. If names were compared each time, a
   renamed account would no longer fit, and the person would have access again.
-- **Matching by an email address that is not verified is fine here,** since a wrong match can only refuse somebody.
+- **Only confirmed email addresses count,** and user names come first. A person who is connected with the wrong account would keep
+  access when their own one is deactivated.
+- **Only a sign-in gives access back.** After somebody has lost access, neither an active account nor a new one with the same name
+  is enough. Otherwise the token could revive a personal key, or a person who left could profit from a new account with
+  their old address.
+- **A restored backup needs new sign-ins,** since nobody knows who has left since then.
 - **Leaving out `active` changes nothing.** A new account is active, but an incomplete update does not give access back.
 - **Unknown fields are accepted and forgotten.** Providers send titles and phone numbers, and stop at an error. SnapLLM does not keep them.
 - **No groups.** Roles come from the groups at the sign-in. Two sources could contradict each other.
-- **After an account was deleted, a sign-in decides.** The provider refuses it for a real deletion. If somebody only removed the
+- **After an account was deleted, a sign-in decides,** too. The provider refuses it for a real deletion. If somebody only removed the
   person from provisioning by mistake, nothing has to be repaired in SnapLLM.
 - **A new version of the settings file,** only while SCIM is on. Earlier programs would ignore deactivated accounts.
 

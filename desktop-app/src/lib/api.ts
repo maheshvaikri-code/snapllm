@@ -1513,6 +1513,8 @@ export interface Person {
   blocked: boolean;
   /** Reported by the login provider */
   deactivated?: boolean;
+  /** Whether the provider has reported an account of this person */
+  reported?: boolean;
   /** Name of the team at the last sign-in */
   team: string | null;
   tokens_this_month: number;

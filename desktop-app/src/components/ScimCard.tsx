@@ -73,7 +73,7 @@ export default function ScimCard({ scim }: { scim: NonNullable<SignOnReply['scim
       >
         <p className="text-surface-600 dark:text-surface-400">
           {asking === 'stop'
-            ? 'SnapLLM forgets the accounts, and no longer hears when somebody leaves. Then block people by hand.'
+            ? 'SnapLLM forgets the accounts, and no longer hears when somebody leaves. From then on, block people by hand.'
             : 'The present token stops working at once. SnapLLM hears nothing until you enter the new one at the provider.'}
         </p>
         {(start.error || stop.error) && <Alert variant="error" className="mt-4">{handleApiError(start.error ?? stop.error)}</Alert>}

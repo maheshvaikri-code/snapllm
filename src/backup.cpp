@@ -126,7 +126,9 @@ std::string checked(const std::string& part, const std::string& content, const f
         std::string problem;
         std::optional<std::string> stored;
         try {
-            stored = sign_on::write(sign_on::read(content, secrets), secrets, problem);
+            auto sign_on = sign_on::read(content, secrets);
+            sign_on::forget_sign_ins(sign_on);
+            stored = sign_on::write(sign_on, secrets, problem);
         } catch (const std::exception&) {
             throw invalid;
         }

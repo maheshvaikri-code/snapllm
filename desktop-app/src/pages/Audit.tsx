@@ -19,7 +19,7 @@ const ACTIONS: Record<string, string> = {
   'scim.start': 'Made a token for the login provider',
   'scim.stop': 'Turned off messages from the login provider',
   'scim.access_ended': 'Ended the access of a person',
-  'scim.access_restored': 'Gave a person access again',
+  'scim.access_restored': 'Allowed a person to sign in again',
   'server.restart': 'Restarted SnapLLM',
   'guardrails.save': 'Changed guardrails',
   'saved_replies.clear': 'Deleted saved answers',

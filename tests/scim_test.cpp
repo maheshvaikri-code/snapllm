@@ -70,6 +70,10 @@ void check_patches() {
     assert(user.family_name == "Holm" && user.emails.front() == "ana@example.org" && user.display_name.empty() &&
            user.given_name == "Anna" && user.user_name == "anna" && user.active);
 
+    assert(patch_user(patch(json::array({json{{"op", "Remove"}, {"path", "emails[type eq \"other\"].value"}},
+                                         json{{"op", "Add"}, {"path", "emails[type eq \"home\"].value"}, {"value", "private@example.com"}}})), user).empty());
+    assert(user.emails.front() == "ana@example.org");
+
     // All or nothing
     const User before = user;
     for (const json& bad : {json::array(), json::array({5}), json::array({json{{"op", "move"}, {"path", "active"}}}),
@@ -125,10 +129,18 @@ void check_people() {
     assert(id_of({{"sub"}, {"ana@example.com"}}).empty() && id_of({{"sub"}, {"ana@example.com"}}, "account_1") == "account_1");
     assert(id_of({{"oid-2"}, {"ana@example.com"}}, "account_1") == "account_2" && id_of({{}, {""}}, "account_9").empty());
 
+    // User names count before email addresses, whatever comes first
+    users[0] = one;
+    users[0].emails = {"ben@example.com"};
+    assert(id_of({{"sub"}, {"ben@example.com"}}) == "account_2");
+
     // The address of somebody who left can go to a new account
     users[0] = one;
     users[0].active = false;
     users[1].emails = {"ana@example.com"};
+    assert(id_of({{"sub"}, {"ana@example.com"}}) == "account_1");  // Not while it is still the user name of the old one
+    users[0].user_name = "ana.old";
+    users[0].emails = {"ana@example.com"};
     assert(id_of({{"sub"}, {"ana@example.com"}}) == "account_2" && id_of({{"sub"}, {"ana@example.com"}}, "account_1") == "account_1");
 }
 

@@ -44,7 +44,7 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
       },
     }],
     [/\/api\/v1\/people$/, { people: [{
-      id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked: true, deactivated: true,
+      id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked: true, deactivated: true, reported: false,
       team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
     }] }],
     [/\/api\/v1\/me\/keys$/, {

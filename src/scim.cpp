@@ -92,6 +92,8 @@ std::string set(User& user, const std::string& name, const json& value) {
         else if (!read_emails(value, user.emails)) return "'emails' must be a list of up to 20 addresses";
         return {};
     }
+    // Only the main address matters, so changes of a private one are left out
+    if (name.find("type eq \"") != std::string::npos && name.find("type eq \"work\"") == std::string::npos) return {};
     if (name.rfind("emails[", 0) == 0 && name.size() > 7 && name.substr(name.size() - 7) == "].value") {
         if (value.is_null()) {
             if (!user.emails.empty()) user.emails.erase(user.emails.begin());
@@ -156,22 +158,28 @@ const User* find_account(const std::vector<User>& users, const Identifiers& pers
         return !user.external_id.empty() &&
                std::find(person.permanent.begin(), person.permanent.end(), user.external_id) != person.permanent.end();
     };
-    const auto has_name = [&](const User& user) {
-        return std::any_of(person.names.begin(), person.names.end(), [&](const std::string& name) {
-            return !name.empty() && (same_name(name, user.user_name) ||
-                                     std::any_of(user.emails.begin(), user.emails.end(), [&](const auto& email) { return same_name(name, email); }));
-        });
+    const auto is_name = [&](const std::string& text) {
+        return !text.empty() && std::any_of(person.names.begin(), person.names.end(), [&](const auto& name) { return same_name(name, text); });
     };
     const User* by_id = nullptr;
     const User* by_link = nullptr;
     const User* by_name = nullptr;
+    const User* by_email = nullptr;
     for (const auto& user : users) {
         // Of several, one that is active: an address can go to a new account when somebody leaves
         if (has_id(user) && (!by_id || (user.active && !by_id->active))) by_id = &user;
         if (!linked.empty() && user.id == linked) by_link = &user;
-        if (has_name(user) && (!by_name || (user.active && !by_name->active))) by_name = &user;
+        if (is_name(user.user_name) && (!by_name || (user.active && !by_name->active))) by_name = &user;
+        if (std::any_of(user.emails.begin(), user.emails.end(), is_name) && (!by_email || (user.active && !by_email->active))) by_email = &user;
     }
-    return by_id ? by_id : by_link ? by_link : by_name;
+    return by_id ? by_id : by_link ? by_link : by_name ? by_name : by_email;
+}
+
+size_t size_of(const User& user) {
+    size_t bytes = 500;  // Names of the fields, and the times
+    for (const auto* text : {&user.user_name, &user.external_id, &user.display_name, &user.full_name, &user.given_name, &user.family_name}) bytes += text->size();
+    for (const auto& email : user.emails) bytes += email.size() + 10;
+    return bytes;
 }
 
 std::string read_user(const json& body, User& user) {

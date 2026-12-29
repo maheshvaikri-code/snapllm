@@ -106,7 +106,7 @@ json to_json(const Content& content) {
         if (!person.team.empty()) people.back()["team"] = person.team;
         if (person.confirmed) people.back()["confirmed"] = true;
         if (!person.provider_ids.empty()) people.back()["provider_ids"] = person.provider_ids;
-        if (!person.user_name.empty()) people.back()["user_name"] = person.user_name;
+        if (!person.provider_names.empty()) people.back()["provider_names"] = person.provider_names;
         if (!person.account.empty()) people.back()["account"] = person.account;
         if (person.deactivated) people.back()["deactivated"] = true;
     }
@@ -385,6 +385,10 @@ bool same_rules(const Settings& a, const Settings& b) {
            });
 }
 
+void forget_sign_ins(Content& content) {
+    for (auto& person : content.people) person.confirmed = false;
+}
+
 Content read(const std::string& text, encryption::SecretBox& secrets) {
     const json file = json::parse(text, nullptr, false);
     try {
@@ -421,7 +425,8 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
                                       item.at("email").get<std::string>(), role_from(item),
                                       item.at("last_sign_in").get<int64_t>(), item.at("blocked").get<bool>(),
                                       item.value("team", ""), item.value("confirmed", false),
-                                      item.value("provider_ids", std::vector<std::string>()), item.value("user_name", ""),
+                                      item.value("provider_ids", std::vector<std::string>()),
+                                      item.value("provider_names", std::vector<std::string>()),
                                       item.value("account", ""), item.value("deactivated", false)});
         }
         if (version == kVersion) {

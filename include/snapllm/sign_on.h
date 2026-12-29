@@ -117,6 +117,8 @@ private:
     mutable std::mutex mutex_;
     Content content_;
     uint64_t revision_ = 0;             ///< Changes with the settings
+    uint64_t account_changes_ = 0;
+    std::unordered_map<std::string, uint64_t> access_ended_;  ///< At which change of an account, per person
     std::string problem_;               ///< Why the file could not be read. It is then not overwritten
     std::optional<Provider> provider_;
     std::unordered_map<std::string, Session> sessions_;  ///< By the hash of the cookie

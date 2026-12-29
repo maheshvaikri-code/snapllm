@@ -58,6 +58,7 @@ json person_json(const sign_on::Person& person, const UsageStore& usage, const A
             {"last_sign_in", person.last_sign_in},
             {"blocked", person.blocked},
             {"deactivated", person.deactivated},
+            {"reported", !person.account.empty()},
             {"team", person.team.empty() ? json(nullptr) : json(keys.team_name_of(person.team))},
             {"tokens_this_month", month.tokens()},
             {"cost_this_month", month.cost}};
