@@ -2356,7 +2356,8 @@ def check_traces(binary, home):
         last = "%032x" % next(numbers)
         call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"}, traceparent=f"00-{last}-00000000000000aa-01")
         server.stop()
-        check(tool.trace(last, 1)[0], "sent before the end")
+        if os.name != "nt":  # There, the test can only end the process at once
+            check(tool.trace(last, 1)[0], "sent before the end")
         server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
         check(state()["enabled"] and state()["headers"] == ["X-Key"] and not state()["headers_unreadable"], "after a restart", state())
         tool.stop()
