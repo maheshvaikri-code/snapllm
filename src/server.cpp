@@ -2622,6 +2622,12 @@ json unused_settings(const json& body) {
     return unused;
 }
 
+/// For replies without a stream. Whoever closes the connection does not wait any more.
+bool still_wanted(const httplib::Request& req, ChatStats& stats) {
+    if (req.is_connection_closed()) stats.client_left = true;
+    return !stats.client_left;
+}
+
 /// A failed reply counts for limits if a part of it was written or has to be paid.
 bool counts_for_limits(const ChatStats& stats) {
     return stats.error.empty() || stats.cost > 0.0 || stats.generated_tokens > 0;
@@ -3156,13 +3162,13 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     if (is_done) text += utf8.finish();
                     if (!has_tools) {
                         result += stop_filter.push(text, is_done);
-                        return !stop_filter.complete();
+                        return still_wanted(req, stats) && !stop_filter.complete();
                     }
                     text = think_filter.push(text);
                     if (is_done) text += think_filter.finish();
                     add_parts(stop_filter.push(parser.push(text)));
                     if (is_done) add_parts(stop_filter.push(parser.finish(), true));
-                    return !parser.complete() && !stop_filter.complete() &&
+                    return still_wanted(req, stats) && !parser.complete() && !stop_filter.complete() &&
                            !(one_call && !tool_calls.empty());
                 },
                 options, stats, current_model);
@@ -3457,7 +3463,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             ResponsesWriter writer(*asked, get_timestamp(), new_id, {});
             ChatStats stats;
             std::string model;
-            const json reply = run(writer, [] { return true; }, stats, model);
+            const json reply = run(writer, [&req] { return !req.is_connection_closed(); }, stats, model);
             if (!stats.error.empty()) {
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
                            stats.error_status);
@@ -4132,7 +4138,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     if (is_done) text += think_filter.push(utf8.finish()) + think_filter.finish();
                     add_parts(stop_filter.push(parser.push(text)));
                     if (is_done) add_parts(stop_filter.push(parser.finish(), true));
-                    return !parser.complete() && !stop_filter.complete();
+                    return still_wanted(req, stats) && !parser.complete() && !stop_filter.complete();
                 },
                 options, stats, current_model);
             if (!stats.error.empty()) {

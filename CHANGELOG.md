@@ -12,6 +12,7 @@
   could make only one. Image models now need their memory until you unload them.
 - The list of models no longer waits until a picture is finished.
 - A picture made with a random seed now says which one it was. A size that the model cannot do is an error 400.
+- Chats without `stream` end when the client closes the connection. They kept the model busy until they were complete.
 - Replies of connected servers that break off count toward token limits, also without `stream` and in `/v1/messages`.
 - Errors in a stream of `/v1/chat/completions` have a `code`, like other errors.
 - Add `/v1/completions`, which code editors use to suggest what comes next. With `suffix`, a code model

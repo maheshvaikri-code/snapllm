@@ -2560,12 +2560,18 @@ def check_completions(binary, home):
         check(ask("one", "near/cut")[0] == 502 and "error" in ask("one", "near/cut", stream=True)[1], "a reply that breaks off")
         after = used()
         check(after["requests"] == before["requests"] + 2 and after["output_tokens"] > before["output_tokens"], "it counts for limits", (before, after))
-        quick = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
-        quick.request("POST", path, json.dumps({"model": "near/endless", "prompt": "x", "max_tokens": 4000}),
-                      {"Authorization": "Bearer " + ADMIN, "Content-Type": "application/json"})
-        time.sleep(0.5)
-        quick.close()
-        check(other.cancelled.wait(10), "a request that nobody waits for ends")
+        chat = {"messages": [{"role": "user", "content": "x"}], "max_tokens": 4000}
+        for target, body in ((path, {"prompt": "x", "max_tokens": 4000}), ("/v1/chat/completions", chat), ("/v1/messages", chat),
+                             ("/v1/chat/completions", {**chat, "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}]}),
+                             ("/v1/responses", {"input": "x"})):
+            other.cancelled.clear()
+            quick = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+            quick.request("POST", target, json.dumps({"model": "near/endless", **body}),
+                          {"Authorization": "Bearer " + ADMIN, "Content-Type": "application/json"})
+            time.sleep(0.3)
+            check(not other.cancelled.is_set(), "it runs while someone waits", target)
+            quick.close()
+            check(other.cancelled.wait(10), "a request that nobody waits for ends", target)
         call("/api/v1/routes", {"name": "code", "models": ["plain", "near/org/chat"]})
         check(ask("one", "code", suffix="two")[1].get("model") == "near/org/chat", "a route goes on to a model that can")
         call("/api/v1/servers", {"name": "far", "url": second.url, "api_key": OtherServer.KEY})
