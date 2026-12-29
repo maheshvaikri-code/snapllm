@@ -718,6 +718,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         const auto network = parse_network(text);
         if (!network) throw std::invalid_argument("Trusted proxies must be addresses such as 127.0.0.1 or 10.0.0.0/8, not '" + text + "'");
         trusted_proxies_.push_back(*network);
+        if (network->bits < 128) {
+            LogLine() << "[Server] Every computer in the trusted network " << network->text()
+                      << " can claim to be any address. It should only have proxies." << std::endl;
+        }
     }
     const char* network_guard = std::getenv("SNAPLLM_NETWORK_GUARD");
     if (!security::is_loopback_host(config_.host) &&
@@ -2185,36 +2189,35 @@ std::string audit_role(const json& body, const ApiKeyStore& keys) {
     return text;
 }
 
-/// When and from where a key works.
-std::string audit_access(const json& body) {
+/// When and from where a key works after a change, read from the reply: a request can ask for
+/// something else, and could have a secret in a wrong field.
+std::string audit_access(const json& body, const json& reply, bool renewed) {
     std::string text;
-    if (!body.is_object()) return text;
-    if (body.contains("expires_at")) {
-        const json& end = body["expires_at"];
-        const std::time_t time = end.is_number_integer() ? static_cast<std::time_t>(end.get<int64_t>()) : 0;
+    if (!body.is_object() || !reply.is_object() || !reply.contains("key")) return text;
+    const json& key = reply["key"];
+    const auto date = [](const json& value) -> std::string {
+        const auto time = static_cast<std::time_t>(value.get<int64_t>());
         std::tm parts{};
 #ifdef _WIN32
-        const bool valid = time > 0 && gmtime_s(&parts, &time) == 0;
+        const bool valid = gmtime_s(&parts, &time) == 0;
 #else
-        const bool valid = time > 0 && gmtime_r(&time, &parts) != nullptr;
+        const bool valid = gmtime_r(&time, &parts) != nullptr;
 #endif
-        char date[40]{};
-        if (valid && std::strftime(date, sizeof(date), ", expires %Y-%m-%d %H:%M UTC", &parts) > 0) text += date;
-        else text += ", never expires";
+        char shown[40]{};
+        return valid && std::strftime(shown, sizeof(shown), "%Y-%m-%d %H:%M UTC", &parts) > 0 ? shown : value.dump();
+    };
+    if (body.contains("expires_at")) {
+        text += key["expires_at"].is_null() ? ", never expires" : ", expires " + date(key["expires_at"]);
     }
-    if (body.contains("allowed_networks") && body["allowed_networks"].is_array()) {
-        text += body["allowed_networks"].empty() ? ", from everywhere" : ", from";
+    if (body.contains("allowed_networks")) {
+        const json& networks = key["allowed_networks"];
         constexpr size_t kMaxShown = 5;
-        size_t count = 0;
-        for (const auto& network : body["allowed_networks"]) {
-            if (network.is_string() && count++ < kMaxShown) text += " " + network.get<std::string>().substr(0, 45);
-        }
-        if (count > kMaxShown) text += " and " + std::to_string(count - kMaxShown) + " more";
+        text += networks.empty() ? ", from everywhere" : ", from";
+        for (size_t i = 0; i < std::min(networks.size(), kMaxShown); ++i) text += " " + networks[i].get<std::string>();
+        if (networks.size() > kMaxShown) text += " and " + std::to_string(networks.size() - kMaxShown) + " more";
     }
-    if (body.contains("keep_old_seconds") && body["keep_old_seconds"].is_number()) {
-        text += ", old key works for " + body["keep_old_seconds"].dump() + " s";
-    }
-    if (body.value("stop_old_key", json()) == json(true)) text += ", old key stopped";
+    if (renewed) text += key["old_key"].is_null() ? ", old key ended" : ", old key works until " + date(key["old_key"]["works_until"]);
+    else if (body.value("stop_old_key", json()) == json(true)) text += ", old key stopped";
     return text;
 }
 
@@ -2330,7 +2333,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
     for (const char* field : {"name", "model_id", "model", "context_id"}) {
         if (!body.contains(field) || !body[field].is_string()) continue;
         std::string target = body[field].get<std::string>();
-        if (action == "key.create") target += audit_role(body, keys) + audit_access(body);
+        if (action == "key.create") target += audit_role(body, keys);
         if (action == "team.create") target += audit_limits(body);
         if (action == "webhook.create") target += audit_webhook(body);
         if (action == "tool_server.save") target += audit_tool_server(body);
@@ -2361,8 +2364,12 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target.erase(part, req.method == "POST" ? std::string::npos : std::string("/documents").size());
             }
         }
+        if (action == "key.create") {
+            target += audit_access(json::parse(req.body, nullptr, false), json::parse(res.body, nullptr, false), false);
+        }
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
             if (const auto part = target.find('/'); part != std::string::npos) {
+                if (target.substr(part) != "/renew") return;  // There is no such request
                 target.erase(part);
                 action = "key.renew";
             }
@@ -2370,7 +2377,8 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
             if (name != target) target += " " + name;
             if (req.method == "POST") {
                 const json body = json::parse(req.body, nullptr, false);
-                target += audit_role(body, *api_keys_) + audit_access(body);
+                if (action != "key.renew") target += audit_role(body, *api_keys_);
+                target += audit_access(body, json::parse(res.body, nullptr, false), action == "key.renew");
             }
         }
         if (path == "/api/v1/teams/" && target.rfind("team_", 0) == 0) {

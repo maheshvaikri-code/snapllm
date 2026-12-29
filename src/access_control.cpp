@@ -107,7 +107,10 @@ json to_json(const ApiKey& key) {
     };
     add_shared_limits(item, key.limits);
     if (!key.limits.team.empty()) item["team"] = key.limits.team;
-    if (key.access.expires_at != 0) item["expires_at"] = key.access.expires_at;
+    if (key.access.expires_at != 0) {
+        item["expires_at"] = key.access.expires_at;
+        item["end_chosen_at"] = key.end_chosen_at;
+    }
     if (!key.access.networks.empty()) item["networks"] = key.access.networks;
     if (key.renewed_at != 0) item["renewed_at"] = key.renewed_at;
     if (!key.old_hash.empty()) {
@@ -154,6 +157,7 @@ ApiKey key_from_json(const json& item) {
         return value.get<int64_t>();
     };
     if (item.contains("expires_at")) key.access.expires_at = time(item["expires_at"]);
+    if (item.contains("end_chosen_at")) key.end_chosen_at = time(item["end_chosen_at"]);
     if (item.contains("renewed_at")) key.renewed_at = time(item["renewed_at"]);
     if (item.contains("networks")) {
         key.access.networks = item["networks"].get<std::vector<std::string>>();
@@ -441,6 +445,7 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
     key.created_at = now();
     key.limits = limits;
     key.access = std::move(checked);
+    key.end_chosen_at = key.created_at;
 
     auto keys = keys_;
     keys.push_back(key);
@@ -469,6 +474,9 @@ bool ApiKeyStore::update(const std::string& id, const std::string& name, bool en
     if (error.empty()) error = check_access(checked, key->access.expires_at);
     if (!error.empty()) return false;
     checked.old_until = std::min(checked.old_until, key->access.old_until);
+    // More time for the key must not revive an old secret that ended with it
+    if (key->expired(now())) checked.old_until = 0;
+    if (checked.expires_at != key->access.expires_at) key->end_chosen_at = now();
     key->name = name;
     key->enabled = enabled;
     key->limits = limits;
@@ -494,7 +502,8 @@ std::pair<ApiKey, std::string> ApiKeyStore::renew(const std::string& id, int64_t
     const int64_t time = now();
     ApiKeyAccess access = key->access;
     // A secret that has expired must not work again because of a new one
-    access.old_until = key->expired(time) ? time : time + keep_old_seconds;
+    // 0 and not the present time, so that a clock that is set back does not revive it
+    access.old_until = key->expired(time) || keep_old_seconds == 0 ? 0 : time + keep_old_seconds;
     if (access.expires_at != 0) access.old_until = std::min(access.old_until, access.expires_at);
     if (expires_at) access.expires_at = *expires_at;
     error = check_access(access, key->access.expires_at);
@@ -509,6 +518,7 @@ std::pair<ApiKey, std::string> ApiKeyStore::renew(const std::string& id, int64_t
     key->hash = hash_of(secret);
     key->hint = secret.substr(secret.size() - kHintLength);
     key->renewed_at = time;
+    if (access.expires_at != key->access.expires_at) key->end_chosen_at = time;
     key->access = std::move(access);
     const ApiKey renewed = *key;
     if (!save(std::move(keys), teams_, error)) return {};

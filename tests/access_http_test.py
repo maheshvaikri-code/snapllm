@@ -209,7 +209,8 @@ def check_key_access(binary, home):
         for bad in ({"expires_at": now - 5}, {"expires_at": 0}, {"expires_at": "tomorrow"}, {"expires_at": 1.5}, {"expires_at": -1},
                     {"expires_at": 2 ** 63}, {"expires_at": 2 ** 64 - 1}, {"expires_at": now * 1000}, {"expires_at": True},
                     {"allowed_networks": "10.0.0.0/8"}, {"allowed_networks": ["example.com"]}, {"allowed_networks": [5]},
-                    {"allowed_networks": ["::1"] * 101}, {"stop_old_key": "yes"}):
+                    {"allowed_networks": ["::1"] * 101}, {"stop_old_key": "yes"}, {"expires": now + 99}, {"allowed_network": ["::1"]},
+                    {"keep_old_seconds": 5}, {"allowed_networks": ["snapllm_pasted-by-mistake"]}):
             check(call("POST", keys, {"name": "Bad", **bad}, ADMIN)[0] == 400, "a wrong end or address", bad)
         for field in ({"expires_at": now + 99}, {"allowed_networks": ["::1"]}):
             check(call("POST", "/api/v1/teams", {"name": "T", **field}, ADMIN)[0] == 400, "teams have no end or addresses", field)
@@ -248,6 +249,7 @@ def check_key_access(binary, home):
         stopped = call("POST", bot, {"stop_old_key": True}, ADMIN)[1]
         check(stopped["key"]["old_key"] is None and call("GET", "/v1/models", key=second)[0] == 401 and
               call("GET", "/v1/models", key=third)[0] == 200, "the old one can be stopped earlier", stopped)
+        check(call("POST", bot, stopped["key"], ADMIN)[0] == 200, "a key can be sent back as it was received")
         check(call("POST", bot + "/renew", {}, third)[0] == 403 and call("POST", bot + "/renew", {})[0] == 401, "only admins renew")
         check(call("POST", keys + "/key_x/renew", {}, ADMIN)[0] == 404 and call("POST", bot + "/other", {}, ADMIN)[0] == 404, "unknown")
 
@@ -262,12 +264,15 @@ def check_key_access(binary, home):
         call("POST", path, {"allowed_networks": ["10.0.0.0/8", "::/0"]}, ADMIN)
         status, reply, _ = call("GET", "/v1/models", key=secret)
         check(status == 403 and reply["error"]["type"] == "permission_error" and "127.0.0.1" in reply["error"]["message"], "another address", reply)
+        check("pasted-by-mistake" not in json.dumps(call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]), "no wrong fields in the audit log")
         entries = [e for e in call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]["entries"]]
         log = [(e["action"], e["target"]) for e in entries]
         for entry in (("access.ended_key", made["key"]["id"] + " Bot"),
-                      ("key.renew", made["key"]["id"] + " Robot, old key works for 60 s"),
+                      ("key.renew", made["key"]["id"] + " Robot, never expires, old key ended"),
+                      ("key.renew", made["key"]["id"] + " Robot, old key works until " +
+                       time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(old["works_until"]))),
                       ("key.update", made["key"]["id"] + " Robot, old key stopped"),
-                      ("key.create", "Tied, from 127.1.2.3/8"),
+                      ("key.create", "Tied, from 127.0.0.0/8"),
                       ("access.key_from_wrong_address", tied["key"]["id"] + " Tied")):
             check(entry in log, "audit log of key access", (entry, log))
         check(sum(e["action"] == "access.ended_key" and e["target"].endswith("Bot") for e in entries) == 1, "reported once", log)

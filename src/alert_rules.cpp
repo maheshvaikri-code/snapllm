@@ -204,7 +204,7 @@ void Watch::look_at_keys(const std::vector<KeyEnd>& keys, int64_t time, std::set
         const std::string name = "The API key '" + clean(key.name) + "' ";
         found.push_back(make(left <= 0 ? "key.expired" : "key.expiring", "limits", time,
                              left <= 0 ? name + "has expired. Programs that use it are refused."
-                                       : name + "expires in less than " + (days == 1 ? "a day" : std::to_string(days) + " days") + ". Renew it, or give it more time.",
+                                       : name + "expires in less than " + (days == 1 ? "a day" : std::to_string(days) + " days") + ". Give it more time, or renew it with a new end.",
                              {{"id", key.id}, {"name", key.name}, {"expires_at", key.expires_at}}));
     }
     if (found.size() > kMaxLimitAlerts) {
@@ -227,7 +227,7 @@ std::optional<Alert> Watch::wrong_keys(const std::string& address, Moment time) 
 Alert Watch::wrong_place(const std::string& id, const std::string& name, const std::string& address, int64_t time) {
     return make("access.key_from_wrong_address", "security", time,
                 "The API key '" + clean(name) + "' was refused, because it may not be used from the address " + clean(address) +
-                    ". If you do not know this address, renew the key.",
+                    ". If you do not know this address, renew the key and stop the old one.",
                 {{"id", id}, {"name", name}, {"address", address}});
 }
 

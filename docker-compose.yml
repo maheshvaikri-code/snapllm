@@ -21,6 +21,8 @@ services:
       # Gives a generated key to whoever can connect. Remove this line before you change
       # the port mapping above or put a proxy in front.
       SNAPLLM_SHARE_LOCAL_KEY: "1"
+      # Addresses of your reverse proxies, whose X-Forwarded-For header is believed
+      SNAPLLM_TRUSTED_PROXIES: "${SNAPLLM_TRUSTED_PROXIES:-}"
       SNAPLLM_MODELS_PATH: "/models"
       SNAPLLM_WORKSPACE_ROOT: "/workspace"
     init: true

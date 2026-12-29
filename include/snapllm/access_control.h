@@ -77,6 +77,7 @@ struct ApiKey {
     bool deleted = false;              ///< Kept so that past usage has a name
     ApiKeyLimits limits;
     ApiKeyAccess access{};
+    int64_t end_chosen_at = 0;         ///< When `expires_at` was last changed
     int64_t renewed_at = 0;            ///< 0 if it never was
     std::string old_hint{};            ///< Of the secret before the last renewal, and its hash
     std::string old_hash{};

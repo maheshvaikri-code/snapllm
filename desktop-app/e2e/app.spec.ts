@@ -483,6 +483,8 @@ test('a key expires, is tied to addresses and gets renewed', async ({ page }) =>
   // Renewal
   await page.getByRole('button', { name: 'Renew Bot' }).click();
   await expect(page.getByLabel('Expires')).toHaveValue('90');
+  await expect(page.getByRole('button', { name: 'Renew key' })).toBeDisabled();  // What happens to the old key is a decision
+  await page.getByLabel('Old key').selectOption('Keep it for 1 day');
   await shot('renew');
   await page.getByRole('button', { name: 'Renew key' }).click();
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_renewed');
@@ -500,7 +502,7 @@ test('a key expires, is tied to addresses and gets renewed', async ({ page }) =>
   await expect(page.getByLabel('Expires')).toHaveValue('keep');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect('expires_at' in sent).toBe(false);
+  expect('expires_at' in sent || 'allowed_networks' in sent).toBe(false);
   await page.getByRole('button', { name: 'Edit Old job' }).click();
   await expect(page.getByText(/renew the key to use it again/)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();

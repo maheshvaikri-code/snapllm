@@ -38,7 +38,7 @@ void check_key_ends() {
     assert(look(0).empty() && look(83 * kDay - 1).empty());
     const auto week = watch.look({{}, {}, 0, keys}, 80, after(83 * kDay));
     assert(types(week) == Types{"key.expiring"} && week[0].topic == "limits" && week[0].data["expires_at"] == kNow + 90 * kDay);
-    assert(week[0].message == "The API key 'Bot' expires in less than 7 days. Renew it, or give it more time.");
+    assert(week[0].message == "The API key 'Bot' expires in less than 7 days. Give it more time, or renew it with a new end.");
     assert(look(84 * kDay).empty());
     const auto day = watch.look({{}, {}, 0, keys}, 80, after(89 * kDay));
     assert(types(day) == Types{"key.expiring"} && day[0].message.find("less than a day") != std::string::npos);

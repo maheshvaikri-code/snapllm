@@ -74,7 +74,7 @@ struct Level {
 struct KeyEnd {
     std::string id;
     std::string name;
-    int64_t since = 0;                          ///< When it got its present secret
+    int64_t since = 0;                          ///< When this end was chosen
     int64_t expires_at = 0;
 };
 

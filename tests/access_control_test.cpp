@@ -533,6 +533,21 @@ void check_key_access(const fs::path& root) {
     expect(store.find(sixth) && store.get(key.id)->access.expires_at == 0, "no end any more");
     now += 10;
     expect(store.find(last) && !store.find(sixth), "the old secret ends when it would have expired");
+
+    // More time for an expired key does not revive its old secret
+    const auto newest = store.renew(key.id, 1000, now + 10, error).second;
+    expect(store.find(last) && store.get(key.id)->end_chosen_at == now, "both work again");
+    now += 10;
+    expect(!store.find(last) && !store.find(newest) &&
+               store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{now + 500, {}, store.get(key.id)->access.old_until}) &&
+               store.find(newest) && !store.find(last), "only the present one gets more time");
+    const auto chosen = now;
+    now += 5;
+    const auto after = store.renew(key.id, 0, std::nullopt, error).second;
+    expect(ApiKeyStore(path, clock).get(key.id)->end_chosen_at == chosen, "the same end was not chosen again");
+    now -= 100;
+    expect(store.find(after) && !store.find(newest), "a clock that is set back does not revive the old secret");
+    now += 100;
     expect(store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{}) && version() == " 1", "without limits, earlier programs can read it");
 
     // Networks

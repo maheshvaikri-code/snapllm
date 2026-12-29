@@ -48,7 +48,7 @@ SnapLLM is local-first and listens on loopback by default.
   settings, keys and connected servers. An admin key can do everything the server's own
   admin key can.
 - Named API keys can end at a time you choose, and can be tied to addresses or networks. If a key may have leaked, renew
-  it: the old secret ends at once, and its limits and usage stay. SnapLLM believes `X-Forwarded-For` only from proxies
+  it and stop the old secret at once; its limits and usage stay. SnapLLM believes `X-Forwarded-For` only from proxies
   that you name with `SNAPLLM_TRUSTED_PROXIES`, and refuses keys that are tied to addresses if another proxy hides the
   client. The admin key has no end and works from everywhere, so use named keys for everything else.
 - With single sign-on, the login provider decides who somebody is, and an admin decides who

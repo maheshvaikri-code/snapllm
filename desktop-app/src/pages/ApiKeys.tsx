@@ -222,7 +222,7 @@ export default function ApiKeys() {
         <p className="text-surface-600 dark:text-surface-400">
           Apps that use this key stop working at once, and it cannot be restored. Its past usage
           stays on the Usage page. To pause a key, turn it off instead. If somebody else may
-          have it, renew it.
+          have it, renew it and stop the old key.
         </p>
         {remove.error && <Alert variant="error" className="mt-4">{handleApiError(remove.error)}</Alert>}
       </Modal>
@@ -241,9 +241,8 @@ const usesModels = (role: Role) => role === 'user' || role === 'operator';
 // Create and edit
 // ----------------------------------------------------------------------------
 
-/** A key that has expired, or never expires, starts with a new choice */
-const expiryDraft = (key: NamedApiKey | null, otherwise: ExpiryDraft['choice']): ExpiryDraft =>
-  ({ choice: key?.expires_at && !key.expired ? 'keep' : otherwise, date: '' });
+/** What nobody changes here is not sent, since somebody else may have changed it meanwhile */
+const expiryDraft = (key: NamedApiKey | null): ExpiryDraft => ({ choice: key && !key.expired ? 'keep' : 'never', date: '' });
 
 function KeyForm({ apiKey, address, onClose, onSaved }: {
   apiKey: NamedApiKey | null;
@@ -259,9 +258,12 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
   const [team, setTeam] = useState(apiKey?.team ?? null);
   const [now] = useState(() => Math.floor(Date.now() / 1000));
   const expired = apiKey?.expired === true;
-  const [expiry, setExpiry] = useState(() => expiryDraft(apiKey, 'never'));
+  const [expiry, setExpiry] = useState(() => expiryDraft(apiKey));
   const [everywhere, setEverywhere] = useState(!apiKey?.allowed_networks?.length);
   const [networks, setNetworks] = useState(apiKey?.allowed_networks?.join('\n') ?? '');
+
+  const chosenNetworks = everywhere ? [] : networksOf(networks);
+  const networksChanged = !apiKey || chosenNetworks.join() !== (apiKey.allowed_networks ?? []).join();
 
   const save = useMutation({
     mutationFn: async () => {
@@ -270,7 +272,7 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
         role,
         team,
         ...(limited ? limitsOf(draft) : NO_LIMITS),
-        allowed_networks: everywhere ? [] : networksOf(networks),
+        ...(networksChanged ? { allowed_networks: chosenNetworks } : {}),
         // An expired key gets a new end by renewing it, so that nobody revives an old one by accident
         ...(expired ? {} : { expires_at: expiryOf(expiry, now) }),
       };
@@ -336,7 +338,7 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
 
         {expired
           ? <Alert>This key has expired. Close this window and renew the key to use it again.</Alert>
-          : <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey?.expires_at} now={now} />}
+          : <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey ? apiKey.expires_at ?? null : undefined} now={now} />}
 
         <fieldset className="space-y-2">
           <legend className="label">Works from</legend>
@@ -391,10 +393,10 @@ function RenewDialog({ apiKey, onClose, onRenewed }: {
   onRenewed: (secret: string) => void;
 }) {
   const [now] = useState(() => Math.floor(Date.now() / 1000));
-  const [keepOld, setKeepOld] = useState('86400');
+  const [keepOld, setKeepOld] = useState('');
   // With only a few days left, the same end would hardly help
   const soon = !!apiKey.expires_at && expiresSoon(apiKey.expires_at, now);
-  const [expiry, setExpiry] = useState<ExpiryDraft>(() => (soon ? { choice: '90', date: '' } : expiryDraft(apiKey, 'never')));
+  const [expiry, setExpiry] = useState<ExpiryDraft>(() => (soon ? { choice: '90', date: '' } : expiryDraft(apiKey)));
   const renew = useMutation({
     mutationFn: () => renewApiKey(apiKey.id, {
       keep_old_seconds: apiKey.expired ? 0 : Number(keepOld),
@@ -411,7 +413,7 @@ function RenewDialog({ apiKey, onClose, onRenewed }: {
       footer={(
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => renew.mutate()} disabled={!isExpiryValid(expiry, now)} isLoading={renew.isPending}>Renew key</Button>
+          <Button onClick={() => renew.mutate()} disabled={!isExpiryValid(expiry, now) || (!apiKey.expired && !keepOld)} isLoading={renew.isPending}>Renew key</Button>
         </>
       )}
     >
@@ -422,17 +424,18 @@ function RenewDialog({ apiKey, onClose, onRenewed }: {
             <Select
               label="Old key"
               options={OLD_KEY_TIMES}
+              placeholder="Choose…"
               value={keepOld}
               onChange={(event) => setKeepOld(event.target.value)}
-              hint={keepOld === '0'
-                ? 'Right if somebody else may have it. Apps stop working until they get the new key.'
+              hint={!keepOld ? 'Stop it now if somebody else may have it.' : keepOld === '0'
+                ? 'Apps stop working until they get the new key.'
                 : 'Both keys work during this time, so that you can change your apps without a break.'}
             />
           )}
         {apiKey.old_key && (
           <Alert variant="warning">The key before this one (…{apiKey.old_key.hint}) stops working now.</Alert>
         )}
-        <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey.expired ? null : apiKey.expires_at} now={now} />
+        <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey.expired ? undefined : apiKey.expires_at ?? null} now={now} />
         {renew.error && <Alert variant="error">{handleApiError(renew.error)}</Alert>}
       </div>
     </Modal>

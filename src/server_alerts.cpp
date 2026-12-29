@@ -94,7 +94,7 @@ alerts::Situation SnapLLMServer::alert_situation() const {
     };
     for (const auto& key : api_keys_->list()) {
         if (key.enabled && key.access.expires_at != 0) {
-            now.keys.push_back({key.id, key.name, std::max(key.created_at, key.renewed_at), key.access.expires_at});
+            now.keys.push_back({key.id, key.name, key.end_chosen_at, key.access.expires_at});
         }
         if (key.enabled && key.limits.role != Role::Admin) add_key("api_key", key.id, key.name, key.limits);
     }

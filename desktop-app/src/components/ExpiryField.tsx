@@ -6,14 +6,14 @@ import { Input, Select } from './ui';
 export default function ExpiryField({ draft, onChange, current, now }: {
   draft: ExpiryDraft;
   onChange: (draft: ExpiryDraft) => void;
-  /** The end that the key has now, unless it has passed */
+  /** The end that the key has now, null for none. Left out for a new key, or one that has expired */
   current?: number | null;
   now: number;
 }) {
   const day = (time: number) => new Date(time * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const options: Array<{ value: ExpiryChoice; label: string }> = [
-    ...(current ? [{ value: 'keep' as const, label: `On ${day(current)}, as now` }] : []),
-    { value: 'never', label: 'Never' },
+    ...(current === undefined ? [] : [{ value: 'keep' as const, label: current ? `On ${day(current)}, as now` : 'Never, as now' }]),
+    ...(current === null ? [] : [{ value: 'never' as const, label: 'Never' }]),
     { value: '7', label: 'In 7 days' },
     { value: '30', label: 'In 30 days' },
     { value: '90', label: 'In 90 days' },

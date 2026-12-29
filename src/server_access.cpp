@@ -62,6 +62,16 @@ bool read_amount(const json& body, const char* field, double maximum, double& va
 
 /// When and from where a key works. Fields that are left out stay as they are.
 static bool read_key_access(const json& body, ApiKeyAccess& access, std::string& error) {
+    // A misspelt limit would otherwise be a key without it. Fields of the reply may be sent back
+    static constexpr std::string_view kKnown[] = {
+        "name", "enabled", "role", "team", "allowed_models", "requests_per_minute", "tokens_per_day", "tokens_per_month",
+        "allow_cloud", "cost_per_month", "tool_servers", "expires_at", "allowed_networks", "stop_old_key",
+        "id", "hint", "created_at", "last_used_at", "today", "this_month", "expired", "renewed_at", "old_key"};
+    for (const auto& item : body.items()) {
+        if (std::find(std::begin(kKnown), std::end(kKnown), item.key()) != std::end(kKnown)) continue;
+        error = "Unknown field '" + item.key().substr(0, 100) + "'";
+        return false;
+    }
     if (body.contains("expires_at")) {
         const json& end = body["expires_at"];
         const bool in_range = end.is_number_integer() && !(end.is_number_unsigned() &&
@@ -393,8 +403,10 @@ void SnapLLMServer::handle_key_renew(const httplib::Request& req, httplib::Respo
     std::string error;
     uint64_t keep_old = 0;
     if (!read_limit(body, "keep_old_seconds", ApiKeyStore::kMaxOldSeconds, keep_old, error)) return send_error(res, error);
+    json limits = body;
+    limits.erase("keep_old_seconds");
     ApiKeyAccess access;
-    if (!read_key_access(body, access, error)) return send_error(res, error);
+    if (!read_key_access(limits, access, error)) return send_error(res, error);
     const auto [key, secret] = api_keys_->renew(id, static_cast<int64_t>(keep_old),
         body.contains("expires_at") ? std::optional<int64_t>(access.expires_at) : std::nullopt, error);
     if (secret.empty()) return send_error(res, error);
