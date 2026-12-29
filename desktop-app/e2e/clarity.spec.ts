@@ -337,12 +337,14 @@ test('pictures are sent with a chat, and only to a model that can see', async ({
   const shown = page.getByRole('img', { name: 'Picture 1 of this message' });
   expect(await shown.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1536, 512]);
 
+  const menu = page.getByRole('navigation', { name: 'Pages' });
   // Another page and back: sent pictures and those for the next message are still there
   await files.setInputFiles([{ name: 'red.webp', mimeType: 'image/webp', buffer: Buffer.from(picture, 'base64') }]);
   await expect(page.getByRole('img', { name: 'Picture 1', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Models', exact: true }).click();
+  await menu.getByRole('link', { name: 'Models', exact: true }).click();
   await expect(page).toHaveURL(/models/);
-  await page.getByRole('link', { name: 'Chat', exact: true }).click();
+  await expect(page.getByLabel('Ready to use').getByRole('link', { name: 'Chat' })).toBeVisible();
+  await menu.getByRole('link', { name: 'Chat', exact: true }).click();
   await expect(shown).toBeVisible();
   await page.getByRole('button', { name: 'Remove picture 1' }).click();
 
