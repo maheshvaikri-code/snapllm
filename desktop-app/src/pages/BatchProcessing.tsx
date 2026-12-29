@@ -6,6 +6,7 @@
 import { useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Check, Copy, Download, Play, Plus, Trash2, Upload } from 'lucide-react';
+import BackgroundBatches from '../components/BackgroundBatches';
 import NeedsModel from '../components/NeedsModel';
 import { useModels } from '../hooks/useApi';
 import { generateBatch, handleApiError } from '../lib/api';
@@ -95,7 +96,7 @@ export default function BatchProcessing() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Batch Processing</h1>
-          <p className="text-surface-500">Send up to {MOST_PROMPTS} prompts at once and collect the answers.</p>
+          <p className="text-surface-500">Send up to {MOST_PROMPTS} prompts at once and collect the answers. For more, <a href="#large-files" className="text-brand-600 dark:text-brand-400 underline">use a file</a>.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <input
@@ -194,6 +195,8 @@ export default function BatchProcessing() {
           </span>
         )}
       </div>
+
+      <BackgroundBatches />
     </div>
   );
 }

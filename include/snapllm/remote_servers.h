@@ -24,9 +24,12 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace httplib { class Client; }
 
 namespace snapllm {
 
@@ -64,6 +67,9 @@ public:
     ~RemoteServers();
     RemoteServers(const RemoteServers&) = delete;
     RemoteServers& operator=(const RemoteServers&) = delete;
+
+    /// Ends all connections, for the end of the program. A request that only just begins does not notice it.
+    void cancel();
 
     /// False if this program was built without OpenSSL.
     static bool https_supported();
@@ -156,10 +162,10 @@ private:
     static Failure failure_of(const Reply& reply);
     void fail(const Target& target, const Failure& failure, ChatStats& stats);
     std::string via(const ChatOptions& options) const;
-    static Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
+    Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
                       const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
                       int read_seconds, const std::function<bool(const char*, size_t)>& receive,
-                      const char* cache_wish = "", const std::string& content_type = "application/json");
+                      const char* cache_wish = "", const std::string& content_type = "application/json") const;
 
     bool write(std::vector<Slot> slots, std::string& error);
     RemoteServerStatus ask(const RemoteServer& server) const;
@@ -180,6 +186,8 @@ private:
     std::string problem_;               ///< Why the file could not be read. It is then not overwritten
     std::atomic<bool> cloud_allowed_{false};
     bool check_now_ = false;
+    mutable std::mutex connections_mutex_;
+    mutable std::set<httplib::Client*> connections_;
     bool stopping_ = false;
     std::condition_variable wake_;
     std::thread monitor_;

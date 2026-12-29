@@ -477,6 +477,26 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/files',
+      description: 'Upload a file for a batch, with one request on each line. GET lists your files, and GET /v1/files/{id}/content downloads one.',
+      responseBody: JSON.stringify({ id: 'file-0123456789abcdef01234567', object: 'file', bytes: 2048, created_at: 1790000000, expires_at: 1792592000, filename: 'questions.jsonl', purpose: 'batch', status: 'processed' }, null, 2),
+      curlExample: `curl ${serverUrl}/v1/files \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -F purpose=batch -F file=@questions.jsonl`,
+    },
+    {
+      method: 'POST',
+      path: '/v1/batches',
+      description: 'Answer all requests of a file in the background. GET /v1/batches/{id} shows how far it is, waiting_for says why it does not go on, and POST /v1/batches/{id}/cancel stops it.',
+      requestBody: JSON.stringify({ input_file_id: 'file-0123456789abcdef01234567', endpoint: '/v1/chat/completions', completion_window: '24h' }, null, 2),
+      responseBody: JSON.stringify({ id: 'batch_0123456789abcdef01234567', object: 'batch', status: 'in_progress', request_counts: { total: 1000, completed: 0, failed: 0 }, waiting_for: null }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/batches \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"input_file_id": "file-0123456789abcdef01234567", "endpoint": "/v1/chat/completions", "completion_window": "24h"}'`,
+    },
+    {
+      method: 'POST',
       path: '/mcp',
       description: 'Tools of connected servers, for programs that speak the Model Context Protocol. The API key needs tool_servers in its limits.',
       requestBody: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, 2),

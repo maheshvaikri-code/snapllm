@@ -70,6 +70,7 @@ export type SettingsFormState = {
   cache_precision: CachePrecision;
   chat_context_size: string;
   parallel_chats: string;
+  batch_parallel: string;
   chat_memory: string;
   context_compaction: boolean;
   guess_ahead: boolean;
@@ -133,6 +134,7 @@ export const mapConfigToForm = (response: ConfigResponse): SettingsFormState => 
     cache_precision: config.cache_precision ?? 'fp8',
     chat_context_size: String(config.chat_context_size ?? 8192),
     parallel_chats: String(config.parallel_chats ?? 4),
+    batch_parallel: String(config.batch_parallel ?? 2),
     chat_memory: String(config.chat_memory ?? 1),
     context_compaction: config.context_compaction ?? true,
     guess_ahead: config.guess_ahead ?? true,
@@ -220,6 +222,11 @@ const validateForm = (values: SettingsFormState): SettingsErrors => {
     errors.parallel_chats = 'Chats at the same time must be between 1 and 16.';
   }
 
+  const batchParallel = parseInteger(values.batch_parallel);
+  if (batchParallel === null || batchParallel < 1 || batchParallel > 32) {
+    errors.batch_parallel = 'Background requests must be between 1 and 32.';
+  }
+
   const chatMemory = parseInteger(values.chat_memory);
   if (chatMemory === null || chatMemory < 1 || chatMemory > 16) {
     errors.chat_memory = 'Chat memory must be between 1 and 16 conversations.';
@@ -276,6 +283,7 @@ export const buildConfigUpdatePayload = (
       cache_precision: formState.cache_precision,
       chat_context_size: Number(formState.chat_context_size),
       parallel_chats: Number(formState.parallel_chats),
+      batch_parallel: Number(formState.batch_parallel),
       chat_memory: Number(formState.chat_memory),
       context_compaction: formState.context_compaction,
       guess_ahead: formState.guess_ahead,
@@ -909,6 +917,16 @@ export default function SettingsPage() {
                   onChange={(event) => updateField('parallel_chats', event.target.value)}
                   error={errors.parallel_chats}
                   hint="Per model. More chats are answered together; each one is a little slower."
+                />
+                <Input
+                  label="Background Requests at the Same Time"
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={formState?.batch_parallel || ''}
+                  onChange={(event) => updateField('batch_parallel', event.target.value)}
+                  error={errors.batch_parallel}
+                  hint="For large files on the Batch page. Raise it when connected servers answer them. On this computer, one of the chats at the same time stays free."
                 />
                 <Input
                   label="Chat Memory (full conversations)"

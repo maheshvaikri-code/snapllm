@@ -64,6 +64,7 @@
 #include "access_control.h"
 #include "metrics.h"
 #include "audit_log.h"
+#include "batches.h"
 #include "model_manager.h"
 #include "document_store.h"
 #include "model_routes.h"
@@ -128,6 +129,7 @@ struct ServerConfig {
     int chat_context_size = 8192;            ///< Tokens a conversation may use
     bool cloud_providers = false;            ///< Chats may go to providers on the internet
     int parallel_chats = 4;                  ///< Chats with a model that are answered at the same time
+    int batch_parallel = 2;                  ///< Requests of batches that are answered at the same time
     int chat_memory = 1;                     ///< Conversations of full size that fit into memory
     bool context_compaction = true;          ///< Summarise older messages of long chats
     int compaction_percent = 75;             ///< Context use that triggers compaction
@@ -255,6 +257,7 @@ private:
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     std::unique_ptr<traces::Exporter> traces_;
+    std::unique_ptr<batches::Queue> batches_;  // Its threads use the ones above
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -274,6 +277,8 @@ private:
     // Requests wait within the configured request budget; overload is rejected
     // after the bounded HTTP queue is full.
     InferenceGate inference_gate_;
+    std::atomic<size_t> batches_waiting_{0};  ///< Of the waiting requests, those of batches
+    std::atomic<size_t> batches_here_{0};     ///< Requests of batches with a model on this computer
     /// Chats name their model as `group`, because they are computed together.
     bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {});
     void release_inference_gate(const std::string& group = {});
@@ -400,6 +405,8 @@ private:
     bool authorize_request(const httplib::Request& req, httplib::Response& res,
                            bool require_authentication);
     bool dispatch_post(const httplib::Request& req, httplib::Response& res);
+    /// The part for models and contexts.
+    bool dispatch_model_request(const httplib::Request& req, httplib::Response& res);
     /// Who sent the request, judged by its key.
     Caller identify(const httplib::Request& req) const;
     /// The person that the session cookie belongs to.
@@ -448,6 +455,28 @@ private:
     void handle_tool_server_check(const httplib::Request& req, httplib::Response& res, const std::string& name);
     void handle_tool_server_choose(const httplib::Request& req, httplib::Response& res, const std::string& name);
     void handle_tool_server_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
+
+    // Batches (server_batches.cpp)
+    void start_batches();
+    /// Whom a batch belongs to, with the rights of this moment. Nothing if there is nobody any more.
+    std::optional<Caller> owner_of(const batches::Batch& batch, std::string& paused) const;
+    batches::Answer answer_in_background(const batches::Batch& batch, const std::string& body, const std::function<bool()>& wanted);
+    /// Whether a request for this model would leave the local models to people.
+    bool may_begin(const batches::Batch& batch, const std::string& model);
+    /// Sends an error and returns false while batches cannot be used.
+    bool batches_ready(httplib::Response& res);
+    /// Handles a request that did not come over the network, with everything that belongs to one.
+    void handle_for(const Caller& caller, const httplib::Request& req, httplib::Response& res);
+    void handle_file_add(const httplib::Request& req, httplib::Response& res);
+    void handle_files_list(const httplib::Request& req, httplib::Response& res);
+    void handle_file_get(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_file_content(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_file_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_batch_create(const httplib::Request& req, httplib::Response& res);
+    void handle_batches_list(const httplib::Request& req, httplib::Response& res);
+    void handle_batch_get(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_batch_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_batch_cancel(const httplib::Request& req, httplib::Response& res, const std::string& id);
 
     // Guardrails (server_guardrails.cpp)
     /// Where a model runs, according to its name.

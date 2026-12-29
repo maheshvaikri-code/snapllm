@@ -101,6 +101,10 @@ require human approval before consequential, external, privileged, destructive,
 or paid actions. Never dispatch generated names or arguments directly to a
 shell, SQL interpreter, filesystem primitive, or network client.
 
+Files and answers of [batches](DEVELOPER_GUIDE.md#batches) are encrypted in the workspace and can be read only with the
+key that uploaded them, not by admins. The rights and limits of that key are checked again for each request.
+Answers come from a model: treat them, and tables made of them, as untrusted.
+
 The chat page asks a person before each call of a tool. Programs that use `/mcp` or `/api/v1/tools/call`
 decide themselves, so give their API keys only the tool servers that they need. See
 [Tools from MCP Servers](DEVELOPER_GUIDE.md#tools-from-mcp-servers).

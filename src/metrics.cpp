@@ -9,7 +9,7 @@ namespace {
 
 constexpr std::string_view kEndpoints[] = {
     "/", "/api", "/health", "/v1/health", "/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/images/generations", "/v1/messages",
-    "/v1/rerank", "/v2/rerank", "/v1/audio/transcriptions", "/v1/audio/speech",
+    "/v1/rerank", "/v2/rerank", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/files", "/v1/batches",
     "/api/v1/alerts", "/api/v1/traces", "/api/v1/traces/test", "/api/v1/alerts/webhooks", "/api/v1/guardrails", "/api/v1/guardrails/test", "/api/v1/saved-replies", "/api/v1/audit", "/api/v1/auth/bootstrap", "/api/v1/auth/callback", "/api/v1/auth/key",
     "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/methods", "/api/v1/backup", "/api/v1/backup/check",
     "/api/v1/backup/restore", "/api/v1/collections", "/api/v1/config", "/api/v1/config/recommendations", "/api/v1/contexts",
@@ -23,7 +23,7 @@ constexpr std::string_view kEndpoints[] = {
 /// These are followed by a name.
 constexpr std::string_view kNamed[] = {"/api/v1/alerts/webhooks/", "/api/v1/collections/", "/api/v1/contexts/", "/api/v1/images/", "/api/v1/keys/", "/api/v1/models/",
                                        "/api/v1/people/",
-                                       "/api/v1/routes/", "/api/v1/servers/", "/api/v1/teams/", "/api/v1/tool-servers/", "/api/v1/videos/"};
+                                       "/api/v1/routes/", "/api/v1/servers/", "/api/v1/teams/", "/api/v1/tool-servers/", "/api/v1/videos/", "/v1/files/", "/v1/batches/"};
 
 bool starts_with(std::string_view text, std::string_view start) { return text.substr(0, start.size()) == start; }
 

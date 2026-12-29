@@ -193,13 +193,16 @@ def source_problems():
         routes.add((method.upper(), plain or re.sub(r"\(\[\^/\]\+(\\\.png)?\)|\(\.\+\)", "{}", pattern)))
     routes.discard(("GET", "/(.*)"))  # Pages of the web UI
     start = server.index("bool SnapLLMServer::dispatch_post")
-    posts = server[start:server.index("\n}\n", start)]
+    # The part for models is a function of its own
+    end = server.index("\n}\n", server.index("bool SnapLLMServer::dispatch_model_request", start))
+    posts = server[start:end]
     routes |= {("POST", path) for path in re.findall(r'path == "([^"]+)"', posts)}
     prefixes = set(re.findall(r'path\.rfind\("([^"]+)", 0\)', posts))
     endings = {"/api/v1/contexts/": ["{}/" + action for action in re.findall(r'action == "(\w+)"', posts)],
                "/api/v1/collections/": ["{}", "{}/documents", "{}/search"],
                "/api/v1/alerts/webhooks/": ["{}", "{}/test"],
                "/api/v1/servers/": ["{}/check"],
+               "/v1/batches/": ["{}/cancel"],
                "/api/v1/tool-servers/": ["{}/check", "{}/tools"]}
     for prefix in prefixes:
         routes |= {("POST", prefix + ending) for ending in endings.get(prefix, ["{}"])}

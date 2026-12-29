@@ -62,6 +62,8 @@ flowchart LR
     prom["Prometheus"] --> access
 
     subgraph snap["SnapLLM"]
+        batch["Batches<br/>large files, chats go first"] --> routes
+        access --> batch
         access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
         access --> records["Usage, audit log, metrics"]
         routes --> guard["Guardrails<br/>mask or refuse secrets"]
@@ -112,6 +114,7 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **Tools for models** (new) | Connect MCP servers for files, calendars or databases. In Chat you allow each call; programs such as Claude Code use one address for all tools. [Details](DEVELOPER_GUIDE.md#tools-from-mcp-servers) |
+| **Large files in the background** (new) | Up to 50,000 requests in one file, answered while nobody chats, also after a restart. Works like the Batch API of OpenAI, with local models, connected servers and allowed providers. [Details](DEVELOPER_GUIDE.md#batches) |
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
@@ -166,12 +169,14 @@ until an admin allows them.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
 - Connected servers answer chats, also with pictures, compute embeddings, rank texts, and handle speech. Creating
-  pictures, batches and contexts use local models.
+  pictures, the prompt list on the Batch page (not its large files) and contexts use local models.
 - Pictures in chats were tested with SmolVLM on a Mac and with simulated servers, not yet on NVIDIA GPUs. A local
   vision model answers one chat at a time and reads the whole chat again for each message. Guardrails cannot check
   what a picture shows.
 - Speech was tested on a Mac and with simulated servers, not yet on NVIDIA GPUs. Cloud providers are not used for
   it, because SnapLLM could not count their costs. Guardrails cannot check what is said in a recording.
+- Batches were tested with a local model, simulated servers and the OpenAI SDK for Python, not yet with a paid provider.
+  They run on your own computer and get no discount from a provider. They are not part of a backup.
 - Tools were tested with the official MCP reference server and client, not yet with Claude Code. Tool servers must
   use HTTP; signing in to them with OAuth is not supported. SnapLLM cannot check what a tool really does.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
@@ -261,6 +266,30 @@ sequenceDiagram
 ```
 
 An admin connects tools on the page **Tools**.
+
+### A large file in the background
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Snap as SnapLLM
+    participant Disk as Encrypted files
+    participant Model
+
+    You->>Snap: File with 1,000 questions
+    Snap->>Disk: Save the requests
+    Snap-->>You: Started. You can close the page
+    loop Each question, while no chat waits for a model
+        Snap->>Snap: Check key, team, limits, budgets and guardrails
+        Snap->>Model: Question
+        Model-->>Snap: Answer
+        Snap->>Disk: Save the answer at once
+    end
+    You->>Snap: Download the table
+```
+
+If a limit is reached or a model is not loaded, the file waits and says why. After a restart it goes on
+where it was.
 
 ### A suggestion in an editor
 
@@ -536,6 +565,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   9.1 s in 4.2 s.
 - **Questions about pictures** (29 December, middle of 5 runs): with SmolVLM 500M (Q8_0), the first word came after
   0.10 s for a picture of 640 × 420 pixels, and after 0.33 s for one of 1536 × 1024. Larger vision models take longer.
+- **Batches** (29 December, one run): 40 questions with answers of 60 tokens and Qwen3 0.6B (Q8_0) took 15.6 s one
+  after another (154 tokens/s), 8.7 s with two at once, which is the default (275 tokens/s), and 5.4 s with four
+  (441 tokens/s; one place stays free for chats). A short chat took 0.15 to 0.23 s while a batch ran with two at once, instead of 0.13 s.
 - **Tools** (29 December, middle of 100 calls): using a tool that returns its text took 1.1 ms with the official MCP
   reference server on the same computer, for both together.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
@@ -953,6 +985,18 @@ A key has a role: user, viewer, operator or admin; see
 | POST | `/api/v1/generate` | Text generation |
 | POST | `/api/v1/generate/batch` | Batch generation |
 
+#### Batches
+
+Many requests in one file, answered in the background; see [Batches](DEVELOPER_GUIDE.md#batches).
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/v1/files` | List your files, or upload one |
+| GET, DELETE | `/v1/files/{id}` | Show or delete a file; `/content` at the end downloads it |
+| GET, POST | `/v1/batches` | List your batches, or start one |
+| GET, DELETE | `/v1/batches/{id}` | How far a batch is, or delete one that has ended |
+| POST | `/v1/batches/{id}/cancel` | Stop a batch |
+
 #### Vision (Multimodal)
 
 | Method | Endpoint | Description |
@@ -1183,6 +1227,9 @@ flowchart TB
     http --> admin["Administration<br/>settings, keys, sign-on, routes, servers, backup"]
     http --> choose["Model choice<br/>routes, load, budgets,<br/>who can see pictures"]
     http --> tools["Tools<br/>permission, guardrails,<br/>has it changed?"]
+    http --> queue["Batch queue<br/>rights checked again<br/>for each request"]
+    queue --> choose
+    queue --> work
     tools --> mcp["Client for MCP servers<br/>a session for each key"]
     choose --> remote["Remote servers<br/>health checks, pauses, retries"]
     choose --> slots["Inference slots<br/>one kind of work at a time by default"]
@@ -1194,7 +1241,7 @@ flowchart TB
     media --> llama
     media --> sd["stable-diffusion.cpp"]
     admin --> files[("Config folder<br/>keys, sign-on, routes, servers, usage, audit log")]
-    docs --> work[("Workspace<br/>saved documents")]
+    docs --> work[("Workspace<br/>saved documents, batches<br/>(encrypted)")]
 ```
 
 ### vPID (Virtual Processing-In-Disk)

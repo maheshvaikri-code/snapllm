@@ -424,6 +424,7 @@ static json build_persisted_config(const ServerConfig& config) {
             {"cache_precision", cache_precision_name(config.cache_precision)},
             {"chat_context_size", config.chat_context_size},
             {"parallel_chats", config.parallel_chats},
+            {"batch_parallel", config.batch_parallel},
             {"chat_memory", config.chat_memory},
             {"context_compaction", config.context_compaction},
             {"guess_ahead", config.guess_ahead},
@@ -472,6 +473,7 @@ static json editable_config_json(const ServerConfig& config) {
         {"max_concurrent_requests", config.max_concurrent_requests},
         {"max_active_inferences", config.max_active_inferences},
         {"parallel_chats", config.parallel_chats},
+        {"batch_parallel", config.batch_parallel},
         {"chat_memory", config.chat_memory},
         {"max_models", config.max_models},
         {"default_ram_budget_mb", config.default_ram_budget_mb},
@@ -855,6 +857,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     traces_ = std::make_unique<traces::Exporter>(access_dir / "traces.json",
         json{{"service.name", "snapllm"}, {"service.version", SNAPLLM_VERSION}, {"service.instance.id", instance_id_}}, *secrets_);
     traces_->start();
+    batches_ = std::make_unique<batches::Queue>(fs::path(config_.workspace_root) / "batches", *document_keys_);
 
     setup_middleware();
     setup_routes();
@@ -863,12 +866,17 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
 SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
+    batches_->stop();
     alerts_->stop();
     traces_->stop();
 #ifdef SNAPLLM_HAS_MULTIMODAL
     get_multimodal_bridge()->unload();  // At the end of the program the graphics library may be gone first
 #endif
 }
+
+/// While this thread works on a request of a batch
+static thread_local const Caller* background_caller = nullptr;
+static thread_local const httplib::Request* background_request = nullptr;
 
 // ============================================================================
 // Inference Gate: HTTP-level concurrency control
@@ -877,7 +885,11 @@ SnapLLMServer::~SnapLLMServer() {
 // ============================================================================
 
 bool SnapLLMServer::acquire_inference_gate(int timeout_ms, const std::string& group) {
-    return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    if (!background_caller) return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    ++batches_waiting_;                // People do not wait for each other because of these
+    const bool acquired = inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    --batches_waiting_;
+    return acquired;
 }
 
 void SnapLLMServer::release_inference_gate(const std::string& group) {
@@ -1278,7 +1290,8 @@ void SnapLLMServer::run_with_fallback(
     };
     /// Nobody waits for the reply, so no other model has to do the work, or gets to see the request.
     const auto client_left = [&] {
-        if (stats.error_status != 499 && (!attempt.wanted || attempt.wanted())) return false;
+        const bool wanted = background_request ? !background_request->is_connection_closed() : !attempt.wanted || attempt.wanted();
+        if (stats.error_status != 499 && wanted) return false;
         stats.error = "The client has gone";
         stats.error_status = 499;
         return true;
@@ -1303,6 +1316,7 @@ void SnapLLMServer::run_with_fallback(
     }
     // Something may have been restarting, or busy for a moment
     if (!again.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
+        if (client_left()) return;
         std::this_thread::sleep_for(std::chrono::seconds(1));
         for (const auto& name : again) {
             if (client_left()) return;
@@ -1528,8 +1542,14 @@ bool SnapLLMServer::start() {
     }
 
     running_ = true;
-    bool result = svr_->listen(config_.host.c_str(), config_.port);
+    bool result = svr_->bind_to_port(config_.host, config_.port);
+    if (result) {
+        start_batches();
+        result = svr_->listen_after_bind();
+    }
     running_ = false;
+    // Nobody else uses other servers any more, so the requests of batches need not wait for them
+    batches_->stop([this] { remote_->cancel(); });
 
     if (!result) {
         std::cerr << "[SnapLLM Server] Failed to start server on "
@@ -1544,6 +1564,7 @@ void SnapLLMServer::stop() {
     alerts_->cancel();                 // A test could wait for a webhook
     traces_->cancel();
     tools_->cancel();
+    batches_->cancel_running();
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -1607,7 +1628,34 @@ void SnapLLMServer::setup_middleware() {
     });
 }
 
+void SnapLLMServer::handle_for(const Caller& caller, const httplib::Request& req, httplib::Response& res) {
+    struct Background {
+        Background(const Caller& caller, const httplib::Request& req) {
+            background_caller = &caller;
+            background_request = &req;
+        }
+        ~Background() {
+            background_caller = nullptr;
+            background_request = nullptr;
+        }
+    } background(caller, req);
+    current_key_id = caller.key_id;
+    traces::active().reset();
+    res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
+    begin_trace(req, res, caller);
+    try {
+        if (!dispatch_model_request(req, res)) send_error(res, "Not found: " + req.path, "not_found", 404);
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+    if (res.status < 0) res.status = 200;
+    recorder_.request(req.method, req.path, res.status);
+    count_model_failure(res.status);
+    end_trace(res);
+}
+
 Caller SnapLLMServer::identify(const httplib::Request& req) const {
+    if (background_caller) return *background_caller;
     const std::string authorization = req.get_header_value("Authorization");
     const std::string x_api_key = req.get_header_value("X-API-Key");
     // A browser adds the cookie by itself, so a key that was sent on purpose counts first
@@ -1898,7 +1946,27 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         return true;
     }
 
-    // Chat and messages POST routes
+    if (path == "/v1/files") {
+        handle_file_add(req, res);
+        return true;
+    }
+    if (path == "/v1/batches") {
+        handle_batch_create(req, res);
+        return true;
+    }
+    if (path.rfind("/v1/batches/", 0) == 0) {
+        const std::string rest = path.substr(std::string("/v1/batches/").size());
+        const size_t slash = rest.find('/');
+        if (slash == std::string::npos || rest.substr(slash) != "/cancel") return false;
+        handle_batch_cancel(req, res, rest.substr(0, slash));
+        return true;
+    }
+
+    return dispatch_model_request(req, res);
+}
+
+bool SnapLLMServer::dispatch_model_request(const httplib::Request& req, httplib::Response& res) {
+    const std::string& path = req.path;
     if (path == "/v1/chat/completions") {
         handle_chat_completions(req, res);
         return true;
@@ -2522,6 +2590,34 @@ void SnapLLMServer::setup_routes() {
     svr_->Get(R"(/api/v1/collections/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_collection_get(req, res, req.matches[1]);
+    });
+    svr_->Get("/v1/files", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_files_list(req, res);
+    });
+    svr_->Get(R"(/v1/files/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_file_get(req, res, req.matches[1]);
+    });
+    svr_->Get(R"(/v1/files/([^/]+)/content)", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_file_content(req, res, req.matches[1]);
+    });
+    svr_->Delete(R"(/v1/files/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_file_delete(req, res, req.matches[1]);
+    });
+    svr_->Get("/v1/batches", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_batches_list(req, res);
+    });
+    svr_->Get(R"(/v1/batches/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_batch_get(req, res, req.matches[1]);
+    });
+    svr_->Delete(R"(/v1/batches/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_batch_delete(req, res, req.matches[1]);
     });
     svr_->Get("/api/v1/tools", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -4594,6 +4690,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         }
         if (!update_int("chat_context_size", updated.chat_context_size, 2048, 32768)) return;
         if (!update_int("parallel_chats", updated.parallel_chats, 1, 16)) return;
+        if (!update_int("batch_parallel", updated.batch_parallel, 1, 32)) return;
         if (!update_int("chat_memory", updated.chat_memory, 1, 16)) return;
         if (!update_bool("context_compaction", updated.context_compaction)) return;
         if (!update_bool("guess_ahead", updated.guess_ahead)) return;
@@ -4668,6 +4765,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             config_.cache_precision = updated.cache_precision;
             config_.chat_context_size = updated.chat_context_size;
             config_.parallel_chats = updated.parallel_chats;
+            config_.batch_parallel = updated.batch_parallel;
             config_.chat_memory = updated.chat_memory;
             config_.context_compaction = updated.context_compaction;
             config_.guess_ahead = updated.guess_ahead;
@@ -4686,6 +4784,7 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
             if (bridge) bridge->set_max_concurrent_inferences(slots);
         }
         apply_chat_limits(updated.parallel_chats, updated.chat_memory);
+        batches_->set_parallel(static_cast<size_t>(updated.batch_parallel));
         remote_->set_cloud_allowed(updated.cloud_providers);
         configure_saved_replies(updated);
         if (bridge) bridge->set_cache_precision(updated.cache_precision);

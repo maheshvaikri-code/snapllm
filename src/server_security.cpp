@@ -9,8 +9,17 @@
 #include <random>
 #include <system_error>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -420,6 +429,38 @@ bool write_private_file(const std::filesystem::path& path, std::string_view cont
     if (!written) std::filesystem::remove(temporary, error);
     return written;
 }
+
+#ifdef _WIN32
+FileLock::~FileLock() {
+    if (handle_) ::CloseHandle(handle_);
+}
+
+FileLock::State FileLock::take(const std::filesystem::path& path) {
+    if (handle_) return State::Taken;
+    // Nobody else can open it until it is closed
+    const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return ::GetLastError() == ERROR_SHARING_VIOLATION ? State::Busy : State::Failed;
+    handle_ = handle;
+    return State::Taken;
+}
+#else
+FileLock::~FileLock() {
+    if (file_ >= 0) ::close(file_);
+}
+
+FileLock::State FileLock::take(const std::filesystem::path& path) {
+    if (file_ >= 0) return State::Taken;
+    const int file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (file < 0) return State::Failed;
+    if (::flock(file, LOCK_EX | LOCK_NB) != 0) {
+        const bool busy = errno == EWOULDBLOCK;
+        ::close(file);
+        return busy ? State::Busy : State::Failed;
+    }
+    file_ = file;
+    return State::Taken;
+}
+#endif
 
 bool append_private_file(const std::filesystem::path& path, std::string_view contents) {
     std::error_code error;
