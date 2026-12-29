@@ -1656,6 +1656,41 @@ export const deleteWebhook = async (id: string): Promise<void> => {
   await api.delete(`/alerts/webhooks/${encodeURIComponent(id)}`);
 };
 
+export interface TraceSettings {
+  enabled?: boolean;
+  url?: string;
+  /** How many of 100 requests are recorded */
+  percent?: number;
+  /** Replaces all of them */
+  headers?: Record<string, string>;
+}
+
+export interface TraceState {
+  enabled: boolean;
+  url: string;
+  percent: number;
+  /** Names only */
+  headers: string[];
+  /** They cannot be decrypted, so they are needed again */
+  headers_unreadable: boolean;
+  sends_to: string | null;
+  last_success: number | null;
+  problem: string | null;
+  waiting: number;
+  sent: number;
+  dropped: number;
+  https_supported: boolean;
+}
+
+export const getTraces = async (): Promise<TraceState> => (await api.get('/traces')).data;
+
+export const saveTraces = async (settings: TraceSettings): Promise<void> => {
+  await api.post('/traces', settings);
+};
+
+/** Returns why the test did not arrive, or null. */
+export const testTraces = async (): Promise<string | null> => (await api.post('/traces/test', {}, { timeout: 40000 })).data.problem;
+
 export const listTeams = async (): Promise<Team[]> => (await api.get('/teams')).data.teams;
 
 export const createTeam = async (settings: TeamSettings): Promise<Team> => (await api.post('/teams', settings)).data.team;
@@ -1849,7 +1884,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces';
 
 export interface BackupContent {
   created_at: number;

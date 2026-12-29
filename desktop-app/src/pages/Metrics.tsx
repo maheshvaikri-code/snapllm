@@ -8,9 +8,11 @@ import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import ModelTable from '../components/ModelTable';
 import Stat from '../components/Stat';
+import TracesCard from '../components/TracesCard';
 import { useModels } from '../hooks/useApi';
 import { getServerMetrics, handleApiError } from '../lib/api';
 import { duration } from '../lib/format';
+import { useMe } from '../lib/roles';
 import { Alert, Button, Card, EmptyState, Spinner } from '../components/ui';
 
 const share = (part: number, whole: number): string => {
@@ -26,6 +28,7 @@ export default function Metrics() {
     queryKey: ['server-metrics'], queryFn: getServerMetrics, refetchInterval: 5000, retry: false,
   });
   const { data: models } = useModels();
+  const role = useMe()?.role;
 
   const download = () => {
     const rows = (data?.models ?? []).map((model) => [
@@ -95,6 +98,8 @@ export default function Metrics() {
           </p>
         </>
       )}
+
+      {role === 'admin' && <TracesCard />}
     </div>
   );
 }

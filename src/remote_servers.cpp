@@ -1,6 +1,8 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/remote_servers.h"
+
+#include "snapllm/traces.h"
 #include "snapllm/log_line.h"
 
 #include "snapllm/embedding_request.h"
@@ -309,6 +311,7 @@ RemoteServers::Reply RemoteServers::send(
     request.headers = {{"Accept", "application/json, text/event-stream"},
                        {"User-Agent", "SnapLLM"}};
     if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
+    if (const auto parent = traces::outgoing_parent(); !server.cloud && !parent.empty()) request.set_header("traceparent", parent);
     if (!server.cloud && *cache_wish) request.set_header("Cache-Control", cache_wish);  // It may be another SnapLLM
     if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
     if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers

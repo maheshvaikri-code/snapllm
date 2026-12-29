@@ -1,14 +1,10 @@
-#include "http_library.h"  // First: it sets up the Windows socket headers
-
 #include "snapllm/alerts.h"
-#include "snapllm/log_line.h"
 
-#include "snapllm/remote_address.h"
+#include "snapllm/log_line.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
 
 #include <algorithm>
-#include <atomic>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -20,8 +16,6 @@ namespace {
 using json = nlohmann::json;
 
 constexpr auto kLookEvery = std::chrono::seconds(30);
-constexpr auto kLongest = std::chrono::seconds(15);     // For one request
-constexpr auto kLongestLookup = std::chrono::seconds(5);
 constexpr int64_t kForgetAfter = 24 * 3600;
 
 int64_t unix_time() {
@@ -31,54 +25,6 @@ int64_t unix_time() {
 Moment now() {
     return {unix_time(), std::chrono::duration_cast<std::chrono::seconds>(
                              std::chrono::steady_clock::now().time_since_epoch()).count()};
-}
-
-/// Like resolve_allowed, which can take minutes and cannot be ended early. A lookup that takes
-/// too long goes on alone and is forgotten.
-std::optional<std::string> resolve_soon(const ServerUrl& url, const std::function<bool()>& stopped, std::string& error) {
-    struct Lookup {
-        std::mutex mutex;
-        std::condition_variable done;
-        bool finished = false;
-        std::optional<std::string> address;
-        std::string error;
-    };
-    static std::atomic<int> running{0};
-    constexpr int kMaxRunning = 8;
-    error = "The name of the server could not be looked up in time";
-    if (running.fetch_add(1) >= kMaxRunning) {
-        running.fetch_sub(1);
-        return std::nullopt;
-    }
-    const auto lookup = std::make_shared<Lookup>();
-    try {
-        std::thread([lookup, url] {
-            std::string problem;
-            std::optional<std::string> address;
-            try {
-                address = resolve_allowed(url, true, problem);
-            } catch (const std::exception& failure) {
-                problem = failure.what();
-            }
-            running.fetch_sub(1);
-            std::lock_guard<std::mutex> lock(lookup->mutex);
-            lookup->address = std::move(address);
-            lookup->error = std::move(problem);
-            lookup->finished = true;
-            lookup->done.notify_all();
-        }).detach();
-    } catch (const std::system_error&) {
-        running.fetch_sub(1);
-        return std::nullopt;
-    }
-    const auto end = std::chrono::steady_clock::now() + kLongestLookup;
-    std::unique_lock<std::mutex> lock(lookup->mutex);
-    while (!lookup->finished) {
-        if (stopped() || std::chrono::steady_clock::now() >= end) return std::nullopt;
-        lookup->done.wait_for(lock, std::chrono::milliseconds(100));
-    }
-    error = lookup->error;
-    return lookup->address;
 }
 
 std::chrono::seconds pause_after(int failures) {
@@ -94,11 +40,6 @@ std::optional<std::string> read_file(const std::filesystem::path& path) {
 }
 
 }  // namespace
-
-struct Alerts::Sender {
-    httplib::Client client;
-    explicit Sender(const std::string& origin) : client(origin) {}
-};
 
 Alerts::Alerts(std::filesystem::path path, std::filesystem::path state, encryption::SecretBox& secrets)
     : path_(std::move(path)), state_path_(std::move(state)), secrets_(secrets) {
@@ -136,11 +77,7 @@ void Alerts::start(std::function<Situation()> look) {
     sender_ = std::thread([this] { send_loop(); });
 }
 
-void Alerts::cancel() {
-    std::lock_guard<std::mutex> lock(senders_mutex_);
-    senders_stopped_ = true;
-    for (auto* sender : senders_) sender->client.stop();
-}
+void Alerts::cancel() { posts_.cancel(); }
 
 void Alerts::stop() {
     {
@@ -149,14 +86,7 @@ void Alerts::stop() {
     }
     looking_.notify_all();
     sending_.notify_all();
-    while (true) {
-        cancel();  // Again, because a request that only just begins does not notice it
-        {
-            std::lock_guard<std::mutex> lock(senders_mutex_);
-            if (senders_.empty()) break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
+    posts_.stop();
     if (looker_.joinable()) looker_.join();
     if (sender_.joinable()) sender_.join();
 }
@@ -345,68 +275,19 @@ void Alerts::look_loop() {
 
 Alerts::Outcome Alerts::send(const Webhook& webhook, const Alert& alert) {
     if (webhook.url.empty()) return {"The address cannot be decrypted. Enter it again", false};
-    std::string problem;
-    const auto address = split_address(webhook.url, problem);
-    const auto server = address ? parse_server_url(address->origin, problem) : std::nullopt;
-    if (!server) return {problem, false};
-#ifndef SNAPLLM_HAS_HTTPS
-    if (server->https) return {"This build of SnapLLM cannot use https:// addresses", false};
-#endif
-    // Connects to the address that was checked, and does not follow redirects
-    const auto ip = resolve_soon(*server, [this] {
-        std::lock_guard<std::mutex> lock(senders_mutex_);
-        return senders_stopped_;
-    }, problem);
-    if (!ip) return {problem, true};
-
     const std::string body = body_of(webhook, alert);
-    const int64_t time = unix_time();
-    httplib::Request request;
-    request.method = "POST";
-    request.path = address->path;
-    request.body = body;
-    request.set_header("Content-Type", "application/json");
-    request.set_header("User-Agent", "SnapLLM");
+    OutgoingPosts::Headers headers;
     if (webhook.format == "json") {
         if (webhook.secret.empty()) return {"The signing secret cannot be decrypted. Create a new one", false};
-        request.set_header("webhook-id", alert.id);
-        request.set_header("webhook-timestamp", std::to_string(time));
-        request.set_header("webhook-signature", signature(webhook.secret, alert.id, time, body));
+        const int64_t time = unix_time();
+        headers = {{"webhook-id", alert.id}, {"webhook-timestamp", std::to_string(time)},
+                   {"webhook-signature", signature(webhook.secret, alert.id, time, body)}};
     }
-    int status = 0;
-    request.response_handler = [&](const httplib::Response& response) {
-        status = response.status;
-        return false;           // The rest of the answer is not needed, however long it is
-    };
-    request.content_receiver = [](const char*, size_t, size_t, size_t) { return false; };
-
-    Sender sender(server->origin());
-    sender.client.set_direct_hostname_addr_map({{server->host, *ip}});
-    sender.client.set_follow_location(false);
-    sender.client.set_path_encode(false);                   // The address stays exactly as it was entered
-    sender.client.set_connection_timeout(5);
-    sender.client.set_read_timeout(10);
-    sender.client.set_write_timeout(10);
-    sender.client.set_max_timeout(kLongest);
-    {
-        std::lock_guard<std::mutex> lock(senders_mutex_);
-        if (senders_stopped_) return {"The server is stopping", true};
-        senders_.push_back(&sender);
-    }
-    struct Registered {                                     // Also if something throws
-        Alerts& owner;
-        Sender* sender;
-        ~Registered() {
-            std::lock_guard<std::mutex> lock(owner.senders_mutex_);
-            owner.senders_.erase(std::find(owner.senders_.begin(), owner.senders_.end(), sender));
-        }
-    } registered{*this, &sender};
-    request.start_time_ = std::chrono::steady_clock::now();  // The library needs it for the longest time
-    const auto result = sender.client.send(request);
-    if (status == 0) return {"No connection to " + server->host + ": " + httplib::to_string(result.error()), true};
-    if (status >= 200 && status < 300) return {};
-    return {server->host + " answered with status " + std::to_string(status),
-            status == 408 || status == 429 || status >= 500};
+    const auto reply = posts_.post(webhook.url, headers, body);
+    if (reply.status == 0) return {reply.problem, reply.try_again};
+    if (reply.status >= 200 && reply.status < 300) return {};
+    return {reply.server + " answered with status " + std::to_string(reply.status),
+            reply.status == 408 || reply.status == 429 || reply.status >= 500};
 }
 
 std::string Alerts::test(const Webhook& webhook) {

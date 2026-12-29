@@ -20,6 +20,7 @@ const ACTIONS: Record<string, string> = {
   'guardrails.save': 'Changed guardrails',
   'saved_replies.clear': 'Deleted saved answers',
   'alerts.save': 'Changed when limits are reported',
+  'traces.save': 'Changed where traces are sent',
   'webhook.create': 'Added a webhook',
   'webhook.update': 'Changed a webhook',
   'webhook.delete': 'Deleted a webhook',
