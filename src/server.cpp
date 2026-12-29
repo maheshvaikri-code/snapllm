@@ -21,6 +21,7 @@
 #endif
 
 #include "snapllm/server.h"
+#include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/reply_parser.h"
@@ -1634,6 +1635,10 @@ bool SnapLLMServer::authorize_request(
 
 bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response& res) {
     if (!authorize_request(req, res, true)) {
+        return true;
+    }
+    if (is_nested_too_deeply(req.body)) {   // Before anything reads it
+        send_error(res, "The request has more than " + std::to_string(kMaxJsonLevels) + " levels of lists and objects");
         return true;
     }
     const std::string& path = req.path;

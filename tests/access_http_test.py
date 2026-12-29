@@ -401,6 +401,14 @@ class OtherServer:
                 if model == "slow":
                     owner.started.set()
                     owner.go_on.wait(30)
+                if model == "junk" and body["messages"][0]["content"] == "nested":
+                    data = b'data: {"choices":[{"index":0,"delta":{"tool_calls":' + b"[" * 200000 + b"]" * 200000 + b"}}]}\n\n"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if model == "junk":
                     return self.answer(200, {"hello": ["world"]})
                 self.send_response(200)
@@ -458,6 +466,20 @@ class OtherServer:
     def stop(self):
         self.http.shutdown()
         self.http.server_close()
+
+
+def nested_requests():
+    """Small requests with 200,000 levels of lists or objects, in the places that are copied."""
+    levels = 200000
+    for value in ("[" * levels + "]" * levels, '{"a":' * levels + "1" + "}" * levels):
+        message = '{"role":"user","content":"x"}'
+        yield "/v1/chat/completions", f'{{"model":"gpu/org/chat","messages":[{message}],"tools":{value}}}'
+        yield "/v1/chat/completions", f'{{"model":"gpu/org/chat","messages":{value}}}'
+        yield "/v1/messages", f'{{"model":"gpu/org/chat","max_tokens":5,"messages":[{{"role":"user","content":{value}}}]}}'
+        yield "/v1/responses", f'{{"model":"gpu/org/chat","input":{value}}}'
+
+
+NESTED = list(nested_requests())
 
 
 def check_servers(server):
@@ -577,6 +599,21 @@ def check_servers(server):
     status, reply, _ = call("POST", "/api/v1/generate", {"model": "gpu/org/chat", "prompt": "Hi"}, ADMIN)
     check(status == 422 and "other servers" in reply["error"]["message"], "generate runs only here", reply)
     check(chat("")[0] == 422, "a chat without a model never leaves this computer")
+
+    # Nested so deeply that copying it would use up the stack
+    for stream in (False, True):
+        status, reply, _ = call("POST", "/v1/chat/completions", {"model": "gpu/junk", "stream": stream, "messages": [
+            {"role": "user", "content": "nested"}]}, ADMIN)
+        check(call("GET", "/health")[0] == 200, "a reply with many brackets", (status, reply))
+    for path_, body in NESTED:
+        request = urllib.request.Request(f"http://127.0.0.1:{server.port}{path_}", body.encode(),
+                                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        try:
+            status, reply = opener.open(request, timeout=30).status, ""
+        except urllib.error.HTTPError as error:
+            status, reply = error.code, error.read().decode()
+        check(status == 400 and "levels" in reply, "a request with many brackets", (path_, status, reply))
+    check(call("GET", "/health")[0] == 200, "still running")
 
     # Routes use them like loaded models
     call("POST", "/api/v1/routes", {"name": "team", "models": ["gpu/busy", "gpu/org/chat"]}, ADMIN)
