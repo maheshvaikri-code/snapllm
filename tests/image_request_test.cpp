@@ -1,7 +1,8 @@
 #include "snapllm/image_request.h"
 
 #ifdef SNAPLLM_TEST_IMAGE_LIBRARY
-#include "util.h"  // Of stable-diffusion.cpp
+#include "ggml_extend.hpp"  // Of stable-diffusion.cpp
+#include "util.h"
 #include <thread>
 #endif
 
@@ -28,6 +29,30 @@ ImageRequest read(json body, bool expected = true) {
     return request;
 }
 }  // namespace
+
+#ifdef SNAPLLM_TEST_IMAGE_LIBRARY
+/// Needs more memory than any computer has.
+struct HugeRunner : GGMLRunner {
+    using GGMLRunner::GGMLRunner;
+    std::string get_desc() override { return "huge"; }
+    void run() {
+        compute([&] {
+            ggml_cgraph* graph = ggml_new_graph(compute_ctx);
+            ggml_tensor* zeros = ggml_new_tensor_1d(compute_ctx, GGML_TYPE_F32, int64_t{1} << 48);
+            ggml_build_forward_expand(graph, ggml_sqr(compute_ctx, zeros));
+            return graph;
+        }, 1);
+    }
+};
+
+#ifdef __SANITIZE_ADDRESS__
+extern "C" const char* __asan_default_options() { return "allocator_may_return_null=1"; }
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char* __asan_default_options() { return "allocator_may_return_null=1"; }
+#endif
+#endif
+#endif
 
 int main() {
     const auto simple = read(json::object());
@@ -73,6 +98,24 @@ int main() {
         check(parse_prompt_attention("(a:.)").size() == 1, "a weight that is not a number");
         check(parse_prompt_attention("(a:" + std::string(500, '9') + ")").size() == 1, "a weight that is too large");
     }).join();
+
+    // The library and this file must agree on the fields of a tensor
+    check(ggml_tensor_overhead() >= sizeof(ggml_tensor), "size of a tensor");
+
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    {
+        HugeRunner runner(backend);
+        for (int i = 0; i < 2; ++i) {  // It can be used again after an error
+            bool refused = false;
+            try {
+                runner.run();
+            } catch (const std::exception&) {
+                refused = true;
+            }
+            check(refused, "too little memory is an error");
+        }
+    }
+    ggml_backend_free(backend);
 #endif
 
     std::cout << (failures ? "Image request tests failed" : "All image request tests passed") << std::endl;

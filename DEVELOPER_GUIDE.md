@@ -1952,8 +1952,11 @@ open("lighthouse.png", "wb").write(base64.b64decode(reply.data[0].b64_json))
   pictures of a request count on from it.
 - Not supported: `stream`, transparent backgrounds, WebP, and changing existing pictures.
 - When the client closes the connection, the picture that is being made is still finished, and the next ones are not started.
+- Limits for API keys count a request with several pictures as one request.
+- If there is not enough memory for a size, the reply is an error 500 that says so.
 
-A prompt can have at most 8,000 bytes. `<lora:name:1>` in a prompt is normal text.
+A prompt can have at most 8,000 bytes. Only its first 1,200 tokens (often about 5,000 characters) are used, and each
+`BREAK` fills up a block of 75 tokens. `<lora:name:1>` in a prompt is normal text.
 
 ### Generate Image
 

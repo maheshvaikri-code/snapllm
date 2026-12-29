@@ -2975,7 +2975,10 @@ def check_images(server):
     if status == 501:
         return  # This build has no image models
     check(status == 400 and "No diffusion model loaded" in reply["error"]["message"], "no image model", reply)
-    check(ask(old, prompt="A cat")[0] == 400, "no image model, first endpoint")
+    for seed in (None, -5, 3, 2**64 - 1):
+        status, reply = ask(old, prompt="A cat", seed=seed)
+        check(status == 400 and "No diffusion model loaded" in reply["error"]["message"], "first endpoint", (seed, reply))
+    check("'seed'" in ask(old, prompt="A cat", seed=1.5)[1]["error"]["message"], "a seed that is not whole")
     check(ask(path, prompt="A cat", model="nobody")[0] == 404, "unknown image model")
     for bad in ({}, {"prompt": 5}, {"prompt": "x", "n": 11}, {"prompt": "x", "size": "big"}, {"prompt": "x", "stream": True},
                 {"prompt": "x", "output_format": "webp"}, {"prompt": "x" * 8001}):

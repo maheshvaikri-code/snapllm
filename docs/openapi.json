@@ -4898,7 +4898,7 @@
             "maximum": 30,
             "default": 7
           },
-          "seed": {"type": "integer", "description": "-1 chooses one", "default": -1}
+          "seed": {"type": ["integer", "null"], "description": "-1 chooses one", "default": -1}
         }
       },
       "GeneratedImage": {

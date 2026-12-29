@@ -5841,8 +5841,10 @@ std::optional<SnapLLMServer::Pictures> SnapLLMServer::make_pictures(
         const GenerationResult result = bridge->generate_image(pictures.model, params);
         if (!result.success) {
             if (i > 0) finish();
-            if (params.size.width % 64 != 0 || params.size.height % 64 != 0) {
-                send_error(res, "This model needs a width and height that are multiples of 64");
+            if (result.wrong_size) {
+                send_error(res, result.error_message);
+            } else if (!bridge->get_model_info(pictures.model)) {  // Someone has unloaded it meanwhile
+                send_error(res, "Diffusion model not loaded: " + pictures.model, "model_not_found", 404);
             } else {
                 send_error(res, result.error_message, "generation_failed", 500);
             }
@@ -5953,7 +5955,16 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
             send_error(res, "Image dimensions exceed the pixel limit");
             return;
         }
-        request.seed = std::clamp<int64_t>(body.value("seed", int64_t{-1}), -1, ImageRequest::kMaxSeed);
+        if (const auto seed = body.find("seed"); seed != body.end() && !seed->is_null()) {
+            if (!seed->is_number_integer()) {
+                send_error(res, "'seed' must be an integer");
+                return;
+            }
+            // Unsigned ones could be too large for the other type
+            request.seed = seed->is_number_unsigned()
+                ? static_cast<int64_t>(std::min<uint64_t>(seed->get<uint64_t>(), ImageRequest::kMaxSeed))
+                : std::max<int64_t>(seed->get<int64_t>(), -1);
+        }
 
         const auto pictures = make_pictures(request, req, caller, res);
         if (!pictures) return;

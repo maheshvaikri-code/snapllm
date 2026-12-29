@@ -158,6 +158,8 @@ bool DiffusionBridge::load_flux_model(
 ) {
     std::lock_guard<std::mutex> lock(work_mutex_);
 
+    if (model_contexts_.count(model_name) > 0) return true;
+
     std::cout << "[DiffusionBridge] Loading FLUX model: " << model_name << std::endl;
 
     // Initialize context parameters for FLUX
@@ -197,9 +199,10 @@ bool DiffusionBridge::load_flux_model(
 bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
     std::lock_guard<std::mutex> lock(work_mutex_);
 
-    // Immediate debug output
-    std::cout << "[DiffusionBridge] >>> load_multifile_model ENTRY <<<" << std::endl;
-    std::cout.flush();
+    if (model_contexts_.count(params.model_name) > 0) {
+        std::cout << "[DiffusionBridge] Model '" << params.model_name << "' already loaded" << std::endl;
+        return true;
+    }
 
     std::cout << "[DiffusionBridge] Loading multi-file model: " << params.model_name << std::endl;
     std::cout << "[DiffusionBridge] Diffusion model: " << params.diffusion_model_path << std::endl;
@@ -268,7 +271,6 @@ bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
         std::cout << "[DiffusionBridge] ENABLING VRAM OPTIMIZATION: keep_clip_on_cpu=true, keep_vae_on_cpu=true" << std::endl;
         ctx_params.keep_clip_on_cpu = true;  // Keeps T5/CLIP encoder on CPU (~7GB savings)
         ctx_params.keep_vae_on_cpu = true;   // Keeps VAE on CPU (~1GB savings)
-        // Note: offload_params_to_cpu causes tensor layout issues, so we don't use it
         ctx_params.offload_params_to_cpu = false;
     } else {
         ctx_params.offload_params_to_cpu = params.offload_to_cpu;
@@ -350,6 +352,13 @@ GenerationResult DiffusionBridge::generate_image(
 
     sd_ctx_t* ctx = ctx_it->second;
 
+    const int multiple = sd_get_size_multiple(ctx);
+    if (params.size.width % multiple != 0 || params.size.height % multiple != 0) {
+        result.wrong_size = true;
+        result.error_message = "This model needs a width and height that are multiples of " + std::to_string(multiple);
+        return result;
+    }
+
     std::cout << "\n[DiffusionBridge] Generating image..." << std::endl;
     std::cout << "[DiffusionBridge] Prompt bytes: " << params.prompt.size() << std::endl;
     std::cout << "[DiffusionBridge] Size: " << params.size.width << "x" << params.size.height << std::endl;
@@ -377,18 +386,13 @@ GenerationResult DiffusionBridge::generate_image(
     auto start_time = std::chrono::high_resolution_clock::now();
 
     // Generate image (call C API with global namespace)
-    sd_image_t* images = nullptr;
-    try {
-        images = ::generate_image(ctx, &gen_params);
-    } catch (const std::exception& error) {  // For example a text that its search patterns cannot handle
-        std::cerr << "[DiffusionBridge] " << error.what() << std::endl;
-    }
+    sd_image_t* images = ::generate_image(ctx, &gen_params);
 
     auto end_time = std::chrono::high_resolution_clock::now();
     result.generation_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
 
     if (!images) {
-        result.error_message = "Image generation failed";
+        result.error_message = "The image could not be made. There may not be enough memory; try a smaller size";
         return result;
     }
 
