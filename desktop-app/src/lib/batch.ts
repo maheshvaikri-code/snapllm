@@ -44,3 +44,87 @@ export const parseBatchFile = (text: string): BatchEntry[] => {
   if (entries.length > MOST_PROMPTS) throw new Error(`The file has ${entries.length} prompts; at most ${MOST_PROMPTS} can run together.`);
   return entries;
 };
+
+// Large files, answered in the background
+
+export const MOST_REQUESTS = 50_000;
+export const MOST_FILE_BYTES = 30 * 1024 * 1024;
+
+export interface RequestFile {
+  /** How many requests it has */
+  count: number;
+  /** Questions only. They still need a model */
+  plain: boolean;
+  endpoint: string;
+}
+
+const linesOf = (text: string) => text.replace(/^\uFEFF/, '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
+/** A file has a question on each line, or a whole request as JSON as for the OpenAI API. */
+export const readRequestFile = (text: string): RequestFile => {
+  const lines = linesOf(text);
+  if (lines.length === 0) throw new Error('The file is empty.');
+  if (lines.length > MOST_REQUESTS) {
+    throw new Error(`The file has ${lines.length.toLocaleString('en-US')} lines. At most ${MOST_REQUESTS.toLocaleString('en-US')} fit into one.`);
+  }
+  let first: { custom_id?: unknown; url?: unknown } | null = null;
+  try {
+    first = JSON.parse(lines[0]);
+  } catch {
+    // A question
+  }
+  const isRequest = typeof first === 'object' && first !== null && 'custom_id' in first && typeof first.url === 'string';
+  return { count: lines.length, plain: !isRequest, endpoint: isRequest ? first!.url as string : '/v1/chat/completions' };
+};
+
+export const toRequests = (text: string, model: string, instruction: string, maxTokens: number): string =>
+  linesOf(text).map((question, index) => JSON.stringify({
+    custom_id: `line-${index + 1}`, method: 'POST', url: '/v1/chat/completions',
+    body: {
+      model, max_tokens: maxTokens,
+      messages: [...(instruction.trim() ? [{ role: 'system', content: instruction.trim() }] : []), { role: 'user', content: question }],
+    },
+  })).join('\n');
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('') : '';
+
+/** The text of an answer of any endpoint, or everything if it is something else, such as vectors. */
+const answerOf = (body: any): string => {
+  const choice = body?.choices?.[0];
+  if (choice) return textOf(choice.message?.content ?? choice.text);
+  if (Array.isArray(body?.output)) return body.output.map((item: any) => textOf(item?.content)).join('');
+  if (body?.type === 'message') return textOf(body.content);
+  return JSON.stringify(body);
+};
+
+const questionOf = (body: any): string => {
+  const asked = body?.messages ?? body?.input;
+  if (Array.isArray(asked)) {
+    const last = [...asked].reverse().find((item) => item?.role === 'user');
+    return last ? textOf(last.content) : asked.filter((item) => typeof item === 'string').join('\n');
+  }
+  return textOf(asked ?? body?.prompt ?? body?.query);
+};
+
+/** Spreadsheets run texts that begin like this as formulas. */
+const cell = (value: string): string => `"${(/^[=+\-@\t\r]/.test(value) && !/^-?[\d.,]+$/.test(value) ? `'${value}` : value).replace(/"/g, '""')}"`;
+
+/** A table for spreadsheets. The requests may be missing if their file was deleted. */
+export const toCsv = (requests: string, answers: string, errors: string): string => {
+  const questions = new Map(linesOf(requests).map((line, index) => {
+    const request = JSON.parse(line);
+    return [request.custom_id as string, { index, text: questionOf(request.body) }] as const;
+  }));
+  const rows = linesOf(`${answers}\n${errors}`).map((line) => {
+    const { custom_id: id, response, error } = JSON.parse(line);
+    const good = response && response.status_code < 300;
+    const problem = good ? '' : error?.message ?? response?.body?.error?.message ?? 'No answer';
+    return { id: id as string, answer: good ? answerOf(response.body) : '', problem: String(problem) };
+  });
+  rows.sort((a, b) => (questions.get(a.id)?.index ?? 0) - (questions.get(b.id)?.index ?? 0));
+  // The first characters tell Excel that it is UTF-8
+  return `\uFEFFid,question,answer,problem\r\n${rows.map((row) =>
+    [row.id, questions.get(row.id)?.text ?? '', row.answer, row.problem].map(cell).join(',')).join('\r\n')}\r\n`;
+};

@@ -627,6 +627,7 @@ int main(int argc, char** argv) {
     CachePrecision cache_precision = CachePrecision::FP8;
     int chat_context_size = 8192;
     int parallel_chats = 4;
+    int batch_parallel = 2;
     int chat_memory = 1;
     bool context_compaction = true;
     bool guess_ahead = true;
@@ -752,6 +753,10 @@ int main(int argc, char** argv) {
         if (try_get_int(persisted_config, "runtime", "parallel_chats", config_parallel) &&
             config_parallel >= 1 && config_parallel <= 16) {
             parallel_chats = config_parallel;
+        }
+        int config_batch = batch_parallel;
+        if (try_get_int(persisted_config, "runtime", "batch_parallel", config_batch) && config_batch >= 1 && config_batch <= 32) {
+            batch_parallel = config_batch;
         }
         // Before there was this setting, each inference slot had memory of its own
         int config_memory = max_active_inferences;
@@ -1153,6 +1158,7 @@ int main(int argc, char** argv) {
         config.cache_precision = cache_precision;
         config.chat_context_size = chat_context_size;
         config.parallel_chats = parallel_chats;
+        config.batch_parallel = batch_parallel;
         config.chat_memory = chat_memory;
         config.context_compaction = context_compaction;
         config.guess_ahead = guess_ahead;

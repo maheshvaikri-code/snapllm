@@ -527,6 +527,10 @@ class OtherServer:
         class Listener(http.server.ThreadingHTTPServer):
             request_queue_size = 128  # The default of 5 refuses some of many chats at once
 
+            def handle_error(self, request, client_address):
+                if not isinstance(sys.exc_info()[1], ConnectionError):  # SnapLLM may stop waiting
+                    super().handle_error(request, client_address)
+
         self.http = Listener(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
@@ -3056,6 +3060,199 @@ def check_tool_servers(binary, home):
         endless.stop()
 
 
+def check_batches(binary, home, model=None):
+    """Many requests in a file: whose they are, what stops them, and what a restart leaves."""
+    folder = home / "batching"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    near, cloud = OtherServer(), OtherServer()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    chats, price = "/v1/chat/completions", {"input_price": 1, "output_price": 1}
+
+    def call(target, body=None, key=ADMIN, method=None, more=None):
+        return server.call(method or ("GET" if body is None else "POST"), target, body, key, more=more)[:2]
+
+    def line(name, model="near/org/chat", text="Say hello.", url=chats, **body):
+        content = {"messages": [{"role": "user", "content": text}]} if url == chats else {"input": text}
+        return json.dumps({"custom_id": name, "method": "POST", "url": url, "body": {"model": model, **content, **body}})
+
+    def upload(*lines, key=ADMIN, purpose="batch"):
+        return server.form("/v1/files", [("purpose", purpose)], "\n".join(lines).encode(), key, "in.jsonl")[:2]
+
+    def start(*lines, key=ADMIN, url=chats, more=None, **fields):
+        status, file = upload(*lines, key=key)
+        check(status == 200, "upload", file)
+        status, batch = call("/v1/batches", {"input_file_id": file["id"], "endpoint": url, "completion_window": "24h", **fields}, key, more=more)
+        check(status == 200, "start a batch", batch)
+        return batch
+
+    def until(batch, ready, key=ADMIN, seconds=30):
+        end = time.time() + seconds
+        while True:
+            state = call("/v1/batches/" + batch["id"], key=key)[1]
+            if ready(state) or time.time() > end:
+                check(ready(state), "the batch gets there", state)
+                return state
+            time.sleep(0.05)
+
+    def ended(state):
+        return state["status"] in ("completed", "cancelled", "expired", "failed")
+
+    def lines(file, key=ADMIN):
+        if file is None:
+            return {}
+        status, content = call(f"/v1/files/{file}/content", key=key)
+        check(status == 200, "download", content)
+        items = [content] if isinstance(content, dict) else [json.loads(row) for row in content.splitlines()]
+        return {item["custom_id"]: item for item in items}
+
+    def results(batch, key=ADMIN):
+        state = until(batch, ended, key)
+        return state, lines(state["output_file_id"], key), lines(state["error_file_id"], key)
+
+    try:
+        call("/api/v1/config", {"cloud_providers": True})
+        call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY})
+        call("/api/v1/servers", {"name": "cloud", "url": cloud.url, "api_key": OtherServer.KEY, "cloud": True,
+                                 "cloud_models": [{"name": "org/chat", **price}]})
+        made = {name: call("/api/v1/keys", {"name": name, **limits})[1] for name, limits in
+                {"Ann": {"requests_per_minute": 0}, "Ben": {}, "Vera": {"role": "viewer"},
+                 "Few": {"requests_per_minute": 2}, "Strict": {"allowed_models": ["other"]}}.items()}
+        keys = {name: reply["api_key"] for name, reply in made.items()}
+        ann, ben = keys["Ann"], keys["Ben"]
+
+        for method, target in (("GET", "/v1/files"), ("GET", "/v1/batches"), ("POST", "/v1/batches"), ("GET", "/v1/files/x/content")):
+            sent = {} if method == "POST" else None
+            check(call(target, sent, None, method)[0] == 401 and call(target, sent, keys["Vera"], method)[0] == 403, "who may", target)
+        check(upload("x", key=None)[0] == 401 and upload("x", key=keys["Vera"])[0] == 403, "who may upload")
+        check(upload("x", purpose="fine-tune")[0] == 400 and upload("")[0] == 400, "bad uploads")
+        check(server.form("/v1/files", [("purpose", "batch")])[0] == 400, "no file")
+        file = upload(line("a"))[1]["id"]
+        good = {"input_file_id": file, "endpoint": chats, "completion_window": "24h"}
+        for bad in ({"input_file_id": 5}, {"endpoint": "/api/v1/config"}, {"endpoint": None}, {"completion_window": "1h"},
+                    {"metadata": {"a": 1}}, {"metadata": {"a" * 65: "x"}}, {"metadata": []}, {"metadata": {str(i): "" for i in range(17)}}):
+            check(call("/v1/batches", {**good, **bad})[0] == 400, "bad batch", bad)
+        check(call("/v1/batches", {**good, "input_file_id": "file-" + "0" * 24})[0] == 404, "unknown file")
+        for bad in ("limit=0", "limit=x", "limit=-1", "after=x"):
+            check(call("/v1/files?" + bad)[0] == 400 and call("/v1/batches?" + bad)[0] == 400, "bad page", bad)
+
+        # Answers, in the order of the file
+        batch = start(line("first"), line("bad", "near/bad"), line("last", max_tokens=3), key=ann, metadata={"for": "report"})
+        check(batch["request_counts"]["total"] == 3 and batch["metadata"] == {"for": "report"}, "a new batch", batch)
+        state, answers, errors = results(batch, ann)
+        check(state["status"] == "completed" and state["request_counts"] == {"total": 3, "completed": 2, "failed": 1} and
+              state["completed_at"] >= state["created_at"] and state["waiting_for"] is None, "completed", state)
+        reply = answers["last"]["response"]
+        check(list(answers) == ["first", "last"] and reply["status_code"] == 200 and reply["request_id"].startswith("req_") and
+              reply["body"]["choices"][0]["message"]["content"] == "Hello \u00fc" and reply["body"]["choices"][0]["finish_reason"] == "length",
+              "the answers", answers)
+        check(errors["bad"]["response"]["status_code"] == 400 and errors["bad"]["error"] is None, "the error", errors)
+        usage = [row for row in call("/api/v1/usage")[1]["rows"] if row["key_id"] == made["Ann"]["key"]["id"]]
+        check(sum(row["requests"] for row in usage) == 2, "it counts for its owner", usage)
+
+        # Files and batches of others
+        output = state["output_file_id"]
+        for target in (f"/v1/files/{output}", f"/v1/files/{output}/content", f"/v1/batches/{batch['id']}"):
+            check(call(target, key=ben)[0] == 404, "not for others", target)
+        check(call(f"/v1/files/{output}", key=ben, method="DELETE")[0] == 404 and call(f"/v1/files/{output}/content")[0] == 404,
+              "an admin cannot read them either")
+        check(call(f"/v1/batches/{batch['id']}/cancel", {}, ben)[0] == 404 and call(f"/v1/batches/{batch['id']}/cancel", {}, ann)[0] == 409, "cancel")
+        check(call("/v1/batches", key=ben)[1]["data"] == [] and call("/v1/files", key=ben)[1]["data"] == [], "own lists")
+        check(call("/v1/batches", {**good, "input_file_id": output}, ben)[0] == 404, "a batch with the file of somebody else")
+        check(call("/v1/batches?all=true", key=ann)[0] == 403, "only admins see all")
+        listed = call("/v1/batches?all=true")[1]["data"]
+        check([one["owner"]["name"] for one in listed] == ["Ann"] and not listed[0]["owner"]["is_me"], "the list of an admin", listed)
+        page = call("/v1/files?limit=2", key=ann)[1]
+        rest = call(f"/v1/files?after={page['last_id']}", key=ann)[1]
+        check(len(page["data"]) == 2 and page["has_more"] and len(rest["data"]) == 1 and not rest["has_more"], "pages", (page, rest))
+        check(len(call("/v1/files?purpose=batch", key=ann)[1]["data"]) == 1, "by purpose")
+        check(call(f"/v1/files/{output}", key=ann)[1]["bytes"] > 0 and call(f"/v1/files/{output}", key=ann, method="DELETE")[0] == 200 and
+              call(f"/v1/files/{output}", key=ann)[0] == 404, "delete")
+
+        # Wrong lines, other endpoints, and models this key may not use
+        state = start(line("a"), "oops", line("a"), line("s", stream=True))
+        check(state["status"] == "failed" and [item["line"] for item in state["errors"]["data"]] == [2, 3, 4], "wrong lines", state)
+        state, answers, _ = results(start(line("e", url="/v1/embeddings", text=["a", "bc"]), url="/v1/embeddings"))
+        check(len(answers["e"]["response"]["body"]["data"]) == 2, "embeddings", answers)
+        _, _, errors = results(start(line("a"), key=keys["Strict"]), keys["Strict"])
+        check(errors["a"]["response"]["status_code"] == 403, "not allowed", errors)
+        cloud_chat = line("a", "cloud/org/chat")
+        check(results(start(cloud_chat))[1]["a"]["response"]["status_code"] == 200 and len(cloud.requests) == 1, "a provider")
+        for key, more in ((ADMIN, {"X-SnapLLM-Local-Only": "1"}), (ann, None)):
+            _, answers, errors = results(start(cloud_chat, key=key, more=more), key)
+            check(not answers and errors["a"]["response"]["status_code"] in (403, 422) and len(cloud.requests) == 1, "stays here", errors)
+        call("/api/v1/guardrails", {"applies_to": "all", "rules": {"cards": "block"}})
+        near.requests.clear()
+        _, answers, errors = results(start(line("card", text="4111 1111 1111 1111"), line("fine")))
+        check(list(answers) == ["fine"] and errors["card"]["response"]["status_code"] == 400 and len(near.requests) == 1, "guardrails", errors)
+        call("/api/v1/guardrails", {"applies_to": "all", "rules": {"cards": "off"}})
+
+        # Limits and models that are missing only make it wait
+        few = start(*(line(str(i)) for i in range(3)), key=keys["Few"])
+        state = until(few, lambda state: state["waiting_for"], keys["Few"])
+        check(state["request_counts"]["completed"] == 2 and "minute" in state["waiting_for"], "waits for its limit", state)
+        check(call(f"/v1/batches/{few['id']}/cancel", {})[1]["status"] in ("cancelling", "cancelled"), "an admin cancels it")
+        state, answers, errors = results(few, keys["Few"])
+        check(state["status"] == "cancelled" and len(answers) == 2 and errors["2"]["error"]["code"] == "batch_cancelled", "what is left", errors)
+        waiting = start(line("missing", "small"), line("here"))
+        state = until(waiting, lambda state: state["waiting_for"] and state["request_counts"]["completed"])
+        check("small" in state["waiting_for"], "waits for a model", state)
+        if model:
+            local = folder / "workspace" / "models" / "small.gguf"
+            shutil.copyfile(model, local)
+            check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load it")
+            state, answers, _ = results(waiting)
+            check(answers["missing"]["response"]["body"]["usage"]["completion_tokens"] > 0, "a local model", answers)
+
+        # A key that is switched off, and one that is deleted
+        call("/api/v1/keys/" + made["Ben"]["key"]["id"], {"enabled": False})
+        check(call("/v1/batches", key=ben)[0] == 401, "switched off")
+        call("/api/v1/keys/" + made["Ben"]["key"]["id"], {"enabled": True})
+        slow = start(line("s", "near/slow"), *(line(str(i)) for i in range(5)), key=ben)
+        check(near.started.wait(10), "a slow request")
+        call("/api/v1/keys/" + made["Ben"]["key"]["id"], method="DELETE")
+        near.go_on.set()
+        state = until(slow, ended)
+        check(state["status"] in ("cancelled", "completed"), "without its owner", state)
+        near.go_on.clear()
+        near.started.clear()
+
+        # SnapLLM stops in the middle, also during a request
+        near.requests.clear()
+        batch = start(*(line(str(i)) for i in range(4)), line("s", "near/slow"))
+        until(batch, lambda state: state["request_counts"]["completed"] == 4)
+        check(near.started.wait(10), "the slow one runs")
+        begin = time.time()
+        server.stop()
+        check(time.time() - begin < 18, "it stops soon", time.time() - begin)
+        near.go_on.set()
+        stored = b"".join(p.read_bytes() for p in (folder / "workspace" / "batches").iterdir())
+        check(b"Say hello" not in stored and b"in.jsonl" not in stored and b"near" not in stored, "encrypted")
+        if os.name != "nt":
+            for path in (folder / "workspace" / "batches").iterdir():
+                check(path.stat().st_mode & 0o077 == 0, "private batch file", path)
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        state, answers, _ = results(batch)
+        check(state["status"] == "completed" and len(answers) == 5, "it goes on after a restart", state)
+        sent = [body["model"] for body, _ in near.requests]
+        check(sent.count("org/chat") == 4 and sent.count("slow") == 2, "only the interrupted one is sent again", sent)
+
+        # Cancelling ends a request that runs
+        batch = start(line("e", "near/endless"))
+        until(batch, lambda state: near.requests[-1][0]["model"] == "endless")
+        call(f"/v1/batches/{batch['id']}/cancel", {})
+        check(results(batch)[0]["status"] == "cancelled" and near.cancelled.wait(10), "the request ends, too")
+        check(call("/api/v1/config", {"batch_parallel": 0})[0] == 400 and call("/api/v1/config", {"batch_parallel": 5})[0] == 200 and
+              '"batch_parallel": 5' in json.dumps(call("/api/v1/config")[1]), "the setting")
+        text = call("/api/v1/metrics")[1]
+        check('"/v1/batches/{name}"' in text and '"/v1/files"' in text, "metrics")
+    finally:
+        near.go_on.set()
+        server.stop()
+        near.stop()
+        cloud.stop()
+
+
 def check_guardrails(binary, home):
     """What a provider, a server in the network and nobody gets of a request with secrets."""
     folder = home / "guarding"
@@ -4120,6 +4317,7 @@ def main():
         check_tool_servers(binary, home)
         check_saved_replies(binary, home, model)
         check_pictures(binary, home, model)
+        check_batches(binary, home, model)
         check_completions(binary, home)
         other_home = home / "servers"
         other_home.mkdir()

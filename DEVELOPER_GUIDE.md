@@ -34,6 +34,7 @@ Complete API reference and integration guide for developers.
 - [OpenAI-Compatible API](#openai-compatible-api)
 - [Pictures in Chats](#pictures-in-chats)
 - [Tools from MCP Servers](#tools-from-mcp-servers)
+- [Batches](#batches)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
 - [Document Search](#document-search)
@@ -70,6 +71,7 @@ http://localhost:6930
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
 | **Tools** | `/mcp` - Tools of connected MCP servers, with permissions for each key |
+| **Batches** | `/v1/files` and `/v1/batches` - Many requests in one file, answered in the background |
 | **Extended Thinking** | Step-by-step reasoning before response |
 | **Streaming** | Server-Sent Events (SSE) for real-time responses |
 | **Context Caching** | vPID L2 KV cache persistence with indexed lookup |
@@ -85,6 +87,7 @@ http://localhost:6930
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
 | OpenAI | `/v1/responses` | openai-python, openai-node |
 | OpenAI | `/v1/embeddings` | openai-python, openai-node |
+| OpenAI | `/v1/files`, `/v1/batches` | openai-python, openai-node |
 | OpenAI | `/v1/audio/transcriptions`, `/v1/audio/speech` | openai-python, openai-node |
 | Cohere, Jina | `/v1/rerank`, `/v2/rerank` | cohere-python, LiteLLM |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
@@ -833,6 +836,7 @@ this:
 | Setting | Default | Meaning |
 |---|---|---|
 | `parallel_chats` | 4 | Chats with a model that are answered at the same time, 1 to 16 |
+| `batch_parallel` | 2 | Requests of [batches](#batches) that are answered at the same time, 1 to 32 |
 | `chat_memory` | 1 | Conversations of full size (`chat_context_size`) that fit into memory, 1 to 16 |
 
 All conversations with a model share this memory. A chat needs room for its prompt and
@@ -1310,6 +1314,67 @@ and 2025-06-18 of the protocol, without sessions and streams. `GET /api/v1/tools
 - A call that failed is not repeated, because the tool may already have done something.
 - The settings are in `tool_servers.json` next to the config file, and in [backups](#backup-and-restore).
 - We tested with the official reference server and the official TypeScript client, not yet with Claude Code or paid services.
+
+## Batches
+
+A batch answers many requests from one file in the background, in the format of the
+[Batch API of OpenAI](https://platform.openai.com/docs/guides/batch). In the web UI, use **Batch Processing > Large files
+in the background**: choose a text file with one question on each line, and download the answers as a table later.
+
+Programs upload a file with one request on each line:
+
+```json
+{"custom_id": "q-1", "method": "POST", "url": "/v1/chat/completions", "body": {"model": "llama3", "messages": [{"role": "user", "content": "What is the capital of Austria?"}]}}
+{"custom_id": "q-2", "method": "POST", "url": "/v1/chat/completions", "body": {"model": "fast", "messages": [{"role": "user", "content": "What is 2 + 2?"}]}}
+```
+
+```bash
+curl http://localhost:6930/v1/files -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -F purpose=batch -F file=@questions.jsonl
+curl http://localhost:6930/v1/batches -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"input_file_id": "file-...", "endpoint": "/v1/chat/completions", "completion_window": "24h"}'
+curl http://localhost:6930/v1/batches/batch_... -H "Authorization: Bearer $SNAPLLM_API_KEY"
+curl http://localhost:6930/v1/files/file-.../content -H "Authorization: Bearer $SNAPLLM_API_KEY"   # output_file_id
+```
+
+`endpoint` is one of `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/messages` and
+`/v1/rerank`, and all requests of a file use the same one. `output_file_id` has the answers and `error_file_id` what
+did not work, both in the order of the requests. Models, routes and connected servers work as in other requests.
+
+### When Requests Are Sent
+
+- **Chats go first.** A batch starts no new request while another request waits for a local model. One that already runs is
+  finished, so a chat with a different model can wait for it.
+- **Two requests at the same time** by default. Change this with *Background Requests at the Same Time* in Settings
+  (`batch_parallel`, 1 to 32). Batches take turns, so a large one does not hold up the others.
+- **The rights of this moment count.** Role, models, limits, budgets and guardrails are checked for each request, not only at
+  the start. If a limit is reached, the key is switched off or a model is not loaded, the batch waits, and
+  `waiting_for` says why. If the key is deleted, the batch ends.
+- **After errors:** status 429 and 503 wait and try again. For 502 and 504, there are three attempts. Other errors go
+  to the error file at once.
+- **After `completion_window`** (`24h`, or `7d`, which OpenAI does not have), requests without an answer get the error
+  `batch_expired`. Finished answers stay available.
+- **A restart** loses nothing: each answer is saved as soon as it is there. Requests that were running are sent
+  again. If SnapLLM ends without warning between an answer and saving it, that request is also computed and counted twice.
+
+### Limits and Privacy
+
+| | |
+|---|---|
+| Requests in a batch | 50,000 |
+| Size of a file | 32 MB |
+| Answers of a batch | 128 MB; later requests get the error `output_too_long` |
+| Files of a key | 500, with 1 GB in all |
+| Batches in progress for a key | 20 |
+| Kept | Files for 30 days, or until you delete them. The list of finished batches for 30 days |
+
+- Files, requests and answers are encrypted on disk, in `batches` in the workspace. They are not part of a backup.
+- Only the key or person that uploaded a file can read it. Admins see the batches of everybody with `?all=true`,
+  with their names and progress, and can stop them, but cannot read their files.
+- With the header `X-SnapLLM-Local-Only: 1` when the batch starts, none of its requests goes to a cloud provider.
+- `stream` cannot be used. The Files API has only the purpose `batch`.
+
+---
 
 ## Anthropic/Claude Code API
 
@@ -2618,6 +2683,8 @@ demote_context(context_id, "cold")
 | `/v1/embeddings` | POST | Texts as vectors (OpenAI) |
 | `/v1/rerank`, `/v2/rerank` | POST | Texts sorted by how well they answer a question (Cohere, Jina) |
 | `/v1/messages` | POST | Messages API (Anthropic) |
+| `/v1/files` | GET, POST | List or upload files for batches; `/v1/files/{id}` and `/content` for one |
+| `/v1/batches` | GET, POST | List or start batches; `/v1/batches/{id}` and `/cancel` for one |
 | `/api/v1/models` | GET | List models (extended) |
 | `/api/v1/models/load` | POST | Load a model |
 | `/api/v1/models/switch` | POST | Switch active model |

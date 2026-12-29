@@ -1330,6 +1330,7 @@ export interface ConfigValues {
   cache_precision?: CachePrecision;
   chat_context_size?: number;
   parallel_chats?: number;
+  batch_parallel?: number;
   cloud_providers?: boolean;
   chat_memory?: number;
   context_compaction?: boolean;
@@ -1382,6 +1383,7 @@ export interface ConfigUpdateRequest {
     cache_precision?: CachePrecision;
     chat_context_size?: number;
     parallel_chats?: number;
+    batch_parallel?: number;
     cloud_providers?: boolean;
     chat_memory?: number;
     context_compaction?: boolean;
@@ -2004,6 +2006,48 @@ export interface ToolServer {
   error: string | null;
   tools: OfferedTool[];
 }
+
+// ============================================================================
+// Batches: many requests in a file, answered in the background
+// ============================================================================
+
+export interface BatchJob {
+  id: string;
+  endpoint: string;
+  status: 'failed' | 'in_progress' | 'finalizing' | 'completed' | 'expired' | 'cancelling' | 'cancelled';
+  input_file_id: string;
+  output_file_id: string | null;
+  error_file_id: string | null;
+  created_at: number;
+  expires_at: number;
+  request_counts: { total: number; completed: number; failed: number };
+  metadata: Record<string, string> | null;
+  errors: { data: Array<{ message: string; line: number | null }> } | null;
+  /** Why it does not go on now */
+  waiting_for: string | null;
+  owner?: { id: string; name: string; is_me: boolean };
+}
+
+const atRoot = { baseURL: API_TRANSPORT_BASE_URL };
+
+export const startBatch = async (requests: Blob, name: string, endpoint: string, window: string): Promise<BatchJob> => {
+  const form = new FormData();
+  form.append('purpose', 'batch');
+  form.append('file', requests, name);
+  const file: { id: string } = await (await postRaw('/v1/files', form, {})).json();
+  return (await api.post('/v1/batches', {
+    input_file_id: file.id, endpoint, completion_window: window, metadata: { name: name.slice(0, 100) },
+  }, atRoot)).data;
+};
+
+export const listBatches = async (all: boolean): Promise<BatchJob[]> =>
+  (await api.get('/v1/batches', { ...atRoot, params: { limit: 100, ...(all ? { all: true } : {}) } })).data.data;
+
+export const cancelBatch = async (id: string): Promise<BatchJob> =>
+  (await api.post(`/v1/batches/${encodeURIComponent(id)}/cancel`, {}, atRoot)).data;
+
+export const getFileText = async (id: string): Promise<string> =>
+  (await api.get<Blob>(`/v1/files/${encodeURIComponent(id)}/content`, { ...atRoot, responseType: 'blob' })).data.text();
 
 /** Tools that may be used with the current key */
 export const listTools = async (): Promise<Tool[]> => (await api.get('/tools')).data.tools;

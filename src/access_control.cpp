@@ -229,6 +229,10 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (uses_models && (path == "/api/v1/collections" || starts_with(path, kCollections))) {
         return method == "GET" || method == "HEAD" || method == "POST" || method == "DELETE";
     }
+    // The server also checks whose files and batches they are
+    if (uses_models && (path == "/v1/files" || starts_with(path, "/v1/files/") || path == "/v1/batches" || starts_with(path, "/v1/batches/"))) {
+        return method == "GET" || method == "HEAD" || method == "POST" || method == "DELETE";
+    }
     if (uses_models && ((method == "GET" && path == "/api/v1/tools") ||
                         (method == "POST" && (path == "/api/v1/tools/call" || path == "/mcp")))) return true;
     if (method == "GET" || method == "HEAD") {

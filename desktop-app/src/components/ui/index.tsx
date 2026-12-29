@@ -371,7 +371,7 @@ Select.displayName = 'Select';
 // Badge Component
 // ----------------------------------------------------------------------------
 
-type BadgeVariant = 'default' | 'brand' | 'success' | 'warning' | 'error' | 'info';
+export type BadgeVariant = 'default' | 'brand' | 'success' | 'warning' | 'error' | 'info';
 type BadgeSize = 'sm' | 'md';
 
 const BADGE_VARIANTS: Record<BadgeVariant, string> = {

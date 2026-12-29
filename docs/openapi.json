@@ -17,6 +17,7 @@
     {"name": "Documents", "description": "Search your documents and ask about them"},
     {"name": "Images", "description": "Create and describe images"},
     {"name": "Speech", "description": "Turn speech into text, and text into speech"},
+    {"name": "Batches", "description": "Many requests in one file, answered in the background"},
     {"name": "Models", "description": "Load and unload models"},
     {"name": "Contexts", "description": "Documents that a model has read"},
     {"name": "Routes", "description": "Names that stand for several models"},
@@ -445,6 +446,273 @@
             "description": "Connected servers lead back to this one",
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
           },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "tags": ["Batches"],
+        "operationId": "uploadFile",
+        "summary": "Upload a file with many requests",
+        "description": "One request on each line, as JSON with `custom_id`, `method` (`POST`), `url` and `body`. At most 50,000 requests and 32 MB. Files are encrypted on disk, only their owner can read them, and they are deleted after 30 days.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file", "purpose"],
+                "properties": {"file": {"type": "string", "description": "The file"}, "purpose": {"const": "batch"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored file",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/File"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "413": {"$ref": "#/components/responses/413"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"},
+          "507": {
+            "description": "There is no more room for files",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      },
+      "get": {
+        "tags": ["Batches"],
+        "operationId": "listFiles",
+        "summary": "List your files, newest first",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "query",
+            "description": "Only files with this purpose",
+            "schema": {"enum": ["batch", "batch_output"]}
+          },
+          {"name": "limit", "in": "query", "description": "How many", "schema": {"type": "integer", "minimum": 1, "maximum": 500}},
+          {"name": "after", "in": "query", "description": "Continue after the file with this id", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["object", "data", "first_id", "last_id", "has_more"],
+                  "properties": {
+                    "object": {"const": "list"},
+                    "data": {"type": "array", "items": {"$ref": "#/components/schemas/File"}},
+                    "first_id": {"type": ["string", "null"]},
+                    "last_id": {"type": ["string", "null"]},
+                    "has_more": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/files/{id}": {
+      "get": {
+        "tags": ["Batches"],
+        "operationId": "getFile",
+        "summary": "Show one of your files",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "Id of the file", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The file", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/File"}}}},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Batches"],
+        "operationId": "deleteFile",
+        "summary": "Delete one of your files",
+        "description": "A batch that already started has its own copy of the requests and goes on.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "Id of the file", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "object", "deleted"],
+                  "properties": {"id": {"type": "string"}, "object": {"const": "file"}, "deleted": {"const": true}}
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/files/{id}/content": {
+      "get": {
+        "tags": ["Batches"],
+        "operationId": "getFileContent",
+        "summary": "Download one of your files",
+        "description": "Results have one line for each request, with its `custom_id`, `response` and `error`, in the order of the input file.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "Id of the file", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The content", "content": {"application/octet-stream": {"schema": {"type": "string"}}}},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/batches": {
+      "post": {
+        "tags": ["Batches"],
+        "operationId": "createBatch",
+        "summary": "Answer all requests of a file in the background",
+        "description": "Each request counts towards the limits and budgets of its owner when it is sent. If one of them is reached, or a model is not loaded, the batch waits. Chats of people go first. With the header `X-SnapLLM-Local-Only`, no request goes to a cloud provider.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/BatchCreation"},
+              "example": {
+                "input_file_id": "file-0123456789abcdef01234567",
+                "endpoint": "/v1/chat/completions",
+                "completion_window": "24h"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new batch",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Batch"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "get": {
+        "tags": ["Batches"],
+        "operationId": "listBatches",
+        "summary": "List your batches, newest first",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 20}
+          },
+          {"name": "after", "in": "query", "description": "Continue after the batch with this id", "schema": {"type": "string"}},
+          {
+            "name": "all",
+            "in": "query",
+            "description": "`true` lists the batches of everybody. Only for admins, who cannot read the files of others",
+            "schema": {"enum": ["true"]}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The batches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["object", "data", "first_id", "last_id", "has_more"],
+                  "properties": {
+                    "object": {"const": "list"},
+                    "data": {"type": "array", "items": {"$ref": "#/components/schemas/Batch"}},
+                    "first_id": {"type": ["string", "null"]},
+                    "last_id": {"type": ["string", "null"]},
+                    "has_more": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/batches/{id}": {
+      "get": {
+        "tags": ["Batches"],
+        "operationId": "getBatch",
+        "summary": "Show a batch and how far it is",
+        "description": "Admins can see the batches of everybody.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "Id of the batch", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The batch", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Batch"}}}},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/batches/{id}/cancel": {
+      "post": {
+        "tags": ["Batches"],
+        "operationId": "cancelBatch",
+        "summary": "Stop a batch",
+        "description": "What is already answered stays available. Admins can stop the batches of everybody.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "description": "Id of the batch", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The batch", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Batch"}}}},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -3542,6 +3810,115 @@
       }
     },
     "schemas": {
+      "File": {
+        "type": "object",
+        "required": ["id", "object", "bytes", "created_at", "expires_at", "filename", "purpose", "status"],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "file"},
+          "bytes": {"type": "integer"},
+          "created_at": {"type": "integer"},
+          "expires_at": {"type": "integer"},
+          "filename": {"type": "string"},
+          "purpose": {"enum": ["batch", "batch_output"]},
+          "status": {"const": "processed"}
+        }
+      },
+      "BatchCreation": {
+        "type": "object",
+        "required": ["input_file_id", "endpoint", "completion_window"],
+        "properties": {
+          "input_file_id": {"type": "string"},
+          "endpoint": {
+            "enum": ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages", "/v1/rerank"]
+          },
+          "completion_window": {"enum": ["24h", "7d"], "description": "Requests that are not answered by then get an error"},
+          "metadata": {
+            "type": ["object", "null"],
+            "description": "At most 16 texts, with names up to 64 and values up to 512 bytes",
+            "additionalProperties": {"type": "string"}
+          }
+        }
+      },
+      "Batch": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "endpoint",
+          "errors",
+          "input_file_id",
+          "completion_window",
+          "status",
+          "output_file_id",
+          "error_file_id",
+          "created_at",
+          "in_progress_at",
+          "expires_at",
+          "finalizing_at",
+          "completed_at",
+          "failed_at",
+          "expired_at",
+          "cancelling_at",
+          "cancelled_at",
+          "request_counts",
+          "metadata",
+          "waiting_for"
+        ],
+        "properties": {
+          "id": {"type": "string"},
+          "object": {"const": "batch"},
+          "endpoint": {"type": "string"},
+          "errors": {
+            "type": ["object", "null"],
+            "description": "Wrong lines of the input file",
+            "required": ["object", "data"],
+            "properties": {
+              "object": {"const": "list"},
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["code", "message", "param", "line"],
+                  "properties": {
+                    "code": {"type": "string"},
+                    "message": {"type": "string"},
+                    "param": {"type": "null"},
+                    "line": {"type": ["integer", "null"]}
+                  }
+                }
+              }
+            }
+          },
+          "input_file_id": {"type": "string"},
+          "completion_window": {"type": "string"},
+          "status": {"enum": ["failed", "in_progress", "finalizing", "completed", "expired", "cancelling", "cancelled"]},
+          "output_file_id": {"type": ["string", "null"]},
+          "error_file_id": {"type": ["string", "null"]},
+          "created_at": {"type": ["integer", "null"]},
+          "in_progress_at": {"type": ["integer", "null"]},
+          "expires_at": {"type": ["integer", "null"]},
+          "finalizing_at": {"type": ["integer", "null"]},
+          "completed_at": {"type": ["integer", "null"]},
+          "failed_at": {"type": ["integer", "null"]},
+          "expired_at": {"type": ["integer", "null"]},
+          "cancelling_at": {"type": ["integer", "null"]},
+          "cancelled_at": {"type": ["integer", "null"]},
+          "request_counts": {
+            "type": "object",
+            "required": ["total", "completed", "failed"],
+            "properties": {"total": {"type": "integer"}, "completed": {"type": "integer"}, "failed": {"type": "integer"}}
+          },
+          "metadata": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+          "waiting_for": {"type": ["string", "null"], "description": "Why it does not go on at the moment. Not in the OpenAI API"},
+          "owner": {
+            "type": "object",
+            "description": "Only with `all`",
+            "required": ["id", "name", "is_me"],
+            "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "is_me": {"type": "boolean"}}
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "required": ["error"],
@@ -6591,6 +6968,7 @@
           "max_concurrent_requests",
           "max_active_inferences",
           "parallel_chats",
+          "batch_parallel",
           "chat_memory",
           "max_models",
           "default_ram_budget_mb",
@@ -6631,6 +7009,7 @@
             "minimum": 1,
             "maximum": 16
           },
+          "batch_parallel": {"type": "integer", "description": "Requests of batches that are answered at the same time", "minimum": 1, "maximum": 32},
           "chat_memory": {
             "type": "integer",
             "description": "Conversations that stay in memory per model",
@@ -6704,6 +7083,7 @@
             "minimum": 1,
             "maximum": 16
           },
+          "batch_parallel": {"type": "integer", "description": "Requests of batches that are answered at the same time", "minimum": 1, "maximum": 32},
           "chat_memory": {
             "type": "integer",
             "description": "Conversations that stay in memory per model",
@@ -6776,6 +7156,7 @@
           "max_concurrent_requests",
           "max_active_inferences",
           "parallel_chats",
+          "batch_parallel",
           "chat_memory",
           "max_models",
           "default_ram_budget_mb",
@@ -6826,6 +7207,7 @@
             "minimum": 1,
             "maximum": 16
           },
+          "batch_parallel": {"type": "integer", "description": "Requests of batches that are answered at the same time", "minimum": 1, "maximum": 32},
           "chat_memory": {
             "type": "integer",
             "description": "Conversations that stay in memory per model",

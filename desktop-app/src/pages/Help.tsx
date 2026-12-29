@@ -77,6 +77,14 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/chat', label: 'Open Chat' },
       },
       {
+        title: 'Answer many questions at once',
+        lines: [
+          'Put one question on each line of a text file and choose it under Batch Processing, in "Large files in the background".',
+          'You can close the page. When it is done, download a table with all answers. If it waits, it says why.',
+        ],
+        link: { path: '/batch', label: 'Open Batch Processing' },
+      },
+      {
         title: 'Write down speech, or read texts aloud',
         lines: [
           'Record something or choose a sound file under Speech, and a model such as Qwen3 ASR writes it down, also as subtitles.',

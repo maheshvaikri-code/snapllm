@@ -61,6 +61,8 @@ set(SNAPLLM_SOURCES
     tool_messages.cpp           # Tools, tool calls and results in requests
     servers_file.cpp            # Stored settings of other servers
     mcp.cpp                     # Messages of the Model Context Protocol
+    batches.cpp                 # Files with requests that are answered in the background
+    server_batches.cpp          # Endpoints for them
     tool_servers_file.cpp       # Stored settings of tool servers
     tool_servers.cpp            # Servers whose tools models can use
     server_tools.cpp            # Endpoints for tools
@@ -393,6 +395,13 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security snapllm_encryption)
+    add_executable(snapllm_batches_test
+        ${CMAKE_SOURCE_DIR}/tests/batches_test.cpp
+        batches.cpp
+        document_keys.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_batches_test PRIVATE snapllm_server_security snapllm_encryption)
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
@@ -407,7 +416,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audio_request audit_log chat_pictures document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log batches chat_pictures document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
