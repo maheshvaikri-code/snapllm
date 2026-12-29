@@ -104,7 +104,10 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
     topics: [
       {
         title: 'Give access and set limits',
-        lines: ['An API key can have a role, limits per minute, day and month, a budget, and a list of models.'],
+        lines: [
+          'An API key can have a role, limits per minute, day and month, a budget, and a list of models.',
+          'It can also expire, or work only from some addresses. If somebody else may have it, renew it: the limits stay, and the old key ends.',
+        ],
         link: { path: '/keys', label: 'Open API Keys' },
       },
       {

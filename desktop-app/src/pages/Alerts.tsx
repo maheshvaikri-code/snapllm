@@ -22,10 +22,10 @@ const FORMATS: Array<{ value: WebhookFormat; label: string; hint: string }> = [
   { value: 'json', label: 'Your own program', hint: 'It gets signed JSON. The Developer Guide shows how to check the signature.' },
 ];
 const TOPICS: Array<{ value: AlertTopic; label: string; text: string }> = [
-  { value: 'limits', label: 'Limits and budgets', text: 'Nearly used, or reached' },
+  { value: 'limits', label: 'Limits and budgets', text: 'Nearly used or reached, and API keys that expire' },
   { value: 'servers', label: 'Connected servers', text: 'Do not answer, or answer again' },
   { value: 'errors', label: 'Failing models', text: 'Many failed requests in 10 minutes' },
-  { value: 'security', label: 'Wrong API keys', text: 'Many from one address' },
+  { value: 'security', label: 'Wrong API keys', text: 'Many from one address, or a key from an address that is not allowed' },
 ];
 const PERCENTS = [50, 60, 70, 80, 90, 95];
 

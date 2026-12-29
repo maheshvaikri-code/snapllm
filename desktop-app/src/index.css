@@ -327,11 +327,12 @@
 
   .modal-container {
     @apply fixed inset-0 z-50 overflow-y-auto;
-    @apply flex items-center justify-center p-4;
+    @apply flex p-4;
   }
 
+  /* Centred by its margin: with items-center, the top of a dialog that is taller than the window cannot be reached */
   .modal {
-    @apply relative w-full max-w-lg;
+    @apply relative w-full max-w-lg m-auto;
     @apply bg-white dark:bg-surface-900 rounded-2xl;
     @apply shadow-elevation-4;
     @apply animate-scale-in;

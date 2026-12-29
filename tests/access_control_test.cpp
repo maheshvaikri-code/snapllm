@@ -461,11 +461,114 @@ void check_teams(const fs::path& root) {
     }
 }
 
+void check_key_access(const fs::path& root) {
+    const auto path = root / "config" / "access.json";
+    std::time_t now = 1'800'000'000;
+    const auto clock = [&now] { return now; };
+    const auto version = [&] { const auto text = read(path); return text.substr(text.find("\"version\":") + 10, 2); };
+    using State = FoundKey::State;
+    std::string error;
+
+    ApiKeyStore store(path, clock);
+    const auto [plain, plain_secret] = store.create("Plain", {}, error);
+    expect(version() == " 1" && plain.created_at == now && !plain.expired(now + 1'000'000'000), "a key without an end");
+
+    // Expiry
+    for (const int64_t wrong : {int64_t{1}, static_cast<int64_t>(now), int64_t{-1}, ApiKeyStore::kLatestExpiry + 1}) {
+        expect(store.create("Wrong", {}, error, {wrong, {}, 0}).second.empty() && !error.empty(), "a wrong end is refused");
+    }
+    const auto [key, secret] = store.create("Bot", {}, error, {now + 100, {}, 0});
+    expect(!secret.empty() && version() == " 4", "earlier programs must not ignore the end");
+    now += 99;
+    expect(store.find(secret).has_value(), "it works until the end");
+    now += 1;
+    expect(!store.find(secret) && store.look_up(secret).state == State::Expired && store.look_up(secret).key.id == key.id,
+           "it has expired");
+    expect(ApiKeyStore(path, clock).look_up(secret).state == State::Expired, "also after a restart");
+    expect(store.update(key.id, "Robot", true, {}, error) && store.get(key.id)->access.expires_at == now &&
+               store.look_up(secret).state == State::Expired, "a new name does not revive it");
+    expect(store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{now, {}, 0}) &&
+               !store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{now - 1, {}, 0}), "another end must be in the future");
+    expect(store.update(key.id, "Robot", false, {}, error) && store.look_up(secret).state == State::Unknown,
+           "a key that is off tells nothing");
+    expect(store.update(key.id, "Robot", true, {}, error), "on again");
+
+    // Renewal of an expired key
+    expect(store.renew(key.id, 1000, std::nullopt, error).second.empty() && error.find("expired") != std::string::npos,
+           "an expired key needs a new end");
+    const auto [renewed, second] = store.renew(key.id, 1000, now + 5000, error);
+    expect(!second.empty() && second != secret && renewed.id == key.id && renewed.name == "Robot" && renewed.renewed_at == now &&
+               renewed.hint == second.substr(second.size() - 4) && renewed.old_hint == secret.substr(secret.size() - 4),
+           "a renewed key");
+    expect(store.find(second) && store.look_up(secret).state == State::Replaced, "the expired secret stays unusable");
+
+    // Renewal with a time for both
+    const auto third = store.renew(key.id, 1000, std::nullopt, error).second;
+    expect(store.find(third) && store.find(second) && store.get(key.id)->old_works(now) &&
+               store.get(key.id)->access.expires_at == now + 5000, "both work, and the end stays");
+    expect(read(path).find(second.substr(8)) == std::string::npos && read(path).find(third.substr(8)) == std::string::npos,
+           "secrets are not stored");
+    now += 999;
+    expect(ApiKeyStore(path, clock).find(second).has_value(), "the old one works for the chosen time, also after a restart");
+    now += 1;
+    expect(store.find(third) && store.look_up(second).state == State::Replaced, "then it ends");
+    const auto fourth = store.renew(key.id, 0, std::nullopt, error).second;
+    expect(store.find(fourth) && !store.find(third), "without more time it ends at once");
+    const auto fifth = store.renew(key.id, 1000, std::nullopt, error).second;
+    const auto sixth = store.renew(key.id, 1000, std::nullopt, error).second;
+    expect(store.find(sixth) && store.find(fifth) && store.look_up(fourth).state == State::Unknown, "only one old secret");
+    ApiKeyAccess access = store.get(key.id)->access;
+    access.old_until += 9999;
+    expect(store.update(key.id, "Robot", true, {}, error, access) && store.get(key.id)->access.old_until == now + 1000,
+           "the old secret cannot get more time");
+    access.old_until = 0;
+    expect(store.update(key.id, "Robot", true, {}, error, access) && !store.find(fifth) && store.find(sixth), "but less");
+    expect(store.renew(key.id, -1, std::nullopt, error).second.empty() &&
+               store.renew(key.id, ApiKeyStore::kMaxOldSeconds + 1, std::nullopt, error).second.empty() &&
+               store.renew("key_none", 0, std::nullopt, error).second.empty() && store.find(sixth), "wrong renewals change nothing");
+
+    // The old secret does not outlive its own end
+    expect(store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{now + 10, {}, 0}), "a near end");
+    const auto last = store.renew(key.id, 1000, 0, error).second;
+    expect(store.find(sixth) && store.get(key.id)->access.expires_at == 0, "no end any more");
+    now += 10;
+    expect(store.find(last) && !store.find(sixth), "the old secret ends when it would have expired");
+    expect(store.update(key.id, "Robot", true, {}, error, ApiKeyAccess{}) && version() == " 1", "without limits, earlier programs can read it");
+
+    // Networks
+    expect(store.update(plain.id, "Plain", true, {}, error, ApiKeyAccess{0, {"10.1.2.3/8", " 10.0.0.0/8", "::1"}, 0}) && version() == " 4" &&
+               store.get(plain.id)->access.networks == std::vector<std::string>{"10.0.0.0/8", "::1"}, "networks in their usual form");
+    expect(store.update(plain.id, "Plain", true, {}, error) && store.get(plain.id)->access.networks.size() == 2, "other changes keep them");
+    for (const char* wrong : {"", "example.com", "10.0.0.0/40"}) {
+        expect(!store.update(plain.id, "Plain", true, {}, error, ApiKeyAccess{0, {"::1", wrong}, 0}), "a wrong network is refused");
+    }
+    expect(!store.update(plain.id, "Plain", true, {}, error, ApiKeyAccess{0, std::vector<std::string>(101, "::1"), 0}), "too many");
+    expect(store.renew(plain.id, 60, std::nullopt, error).first.access.networks.size() == 2, "a renewal keeps the networks");
+    expect(ApiKeyStore(path, clock).get(plain.id)->access.networks.size() == 2, "they are saved");
+    expect(store.remove(plain.id, error) && !store.find(plain_secret) && store.look_up(plain_secret).state == State::Unknown,
+           "deleting ends the old secret as well");
+
+    // A file that cannot be understood must not lift a limit
+    expect(store.create("Tied", {}, error, {now + 100, {"10.0.0.0/8"}, 0}).second.size() > 0, "a key with both");
+    const std::string good = read(path);
+    for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+             {"\"10.0.0.0/8\"", "\"everywhere\""}, {"\"10.0.0.0/8\"", ""}, {"\"expires_at\": ", "\"expires_at\": -"},
+             {"\"version\": 4", "\"version\": 5"}}) {
+        std::string text = good;
+        const size_t place = text.find(from);
+        expect(place != std::string::npos, "the file has " + from);
+        if (place != std::string::npos) text.replace(place, from.size(), to);
+        std::ofstream(root / "wrong_access.json", std::ios::trunc) << text;
+        expect(ApiKeyStore(root / "wrong_access.json", clock).damaged(), "not guessed: " + to);
+    }
+}
+
 int main() {
     const auto root = fs::temp_directory_path() / ("snapllm-access-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     check_keys(root);
+    check_key_access(root);
     check_usage(root);
     check_roles(root);
     check_teams(root);

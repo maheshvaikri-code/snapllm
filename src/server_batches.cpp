@@ -159,6 +159,7 @@ std::optional<Caller> SnapLLMServer::owner_of(const Batch& batch, std::string& p
         caller.limits.team = person->team;
     } else if (const auto key = api_keys_->get(batch.owner)) {
         if (!key->enabled) paused = "The API key is switched off";
+        else if (key->expired(api_keys_->now())) paused = "The API key has expired";
         caller.role = key->limits.role;
         if (caller.role != Role::Admin) caller.limits = key->limits;
         caller.limits.team = key->limits.team;

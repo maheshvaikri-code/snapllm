@@ -203,6 +203,7 @@ def source_problems():
                "/api/v1/alerts/webhooks/": ["{}", "{}/test"],
                "/api/v1/servers/": ["{}/check"],
                "/v1/batches/": ["{}/cancel"],
+               "/api/v1/keys/": ["{}", "{}/renew"],
                "/api/v1/tool-servers/": ["{}/check", "{}/tools"]}
     for prefix in prefixes:
         routes |= {("POST", prefix + ending) for ending in endings.get(prefix, ["{}"])}

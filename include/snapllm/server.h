@@ -62,6 +62,7 @@
 #pragma once
 
 #include "access_control.h"
+#include "client_address.h"
 #include "metrics.h"
 #include "audit_log.h"
 #include "batches.h"
@@ -116,6 +117,7 @@ struct ServerConfig {
     bool cors_enabled = true;                ///< Enable strict allowlisted CORS for browser access
     std::string api_key = "";                ///< Runtime API key; never returned by normal config
     std::vector<std::string> allowed_origins; ///< Exact additional browser origins
+    std::vector<std::string> trusted_proxies; ///< Networks whose X-Forwarded-For header is believed
     size_t max_payload_bytes = 32 * 1024 * 1024; ///< Maximum HTTP request body (32 MiB)
     int timeout_seconds = 600;               ///< Request timeout
     int max_concurrent_requests = 8;         ///< HTTP worker count; inference is GPU-gated with bounded backpressure
@@ -249,6 +251,9 @@ private:
     /// Programs can use tools very often, which must not push out the entries about changes
     std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    std::vector<Network> trusted_proxies_;
+    std::mutex refused_keys_mutex_;
+    std::map<std::string, std::chrono::steady_clock::time_point> refused_keys_;  ///< Last report, per key and reason
     WrongKeyCounter busy_tools_;        ///< Calls that were refused because there were too many
     std::unique_ptr<guardrails::Guardrails> guardrails_;
     std::unique_ptr<ToolServers> tools_;
@@ -409,6 +414,10 @@ private:
     bool dispatch_model_request(const httplib::Request& req, httplib::Response& res);
     /// Who sent the request, judged by its key.
     Caller identify(const httplib::Request& req) const;
+    /// Where the request comes from, also behind trusted proxies.
+    ClientAddress client_of(const httplib::Request& req) const;
+    /// Tells admins that a key was used after its end, or where it is not allowed.
+    void report_refused_key(const Caller& caller, const httplib::Request& req, const std::string& request_id);
     /// The person that the session cookie belongs to.
     std::optional<Caller> signed_in(const httplib::Request& req) const;
     /// Of an API key or a person.
@@ -423,6 +432,7 @@ private:
     void handle_keys_list(const httplib::Request& req, httplib::Response& res);
     void handle_key_create(const httplib::Request& req, httplib::Response& res);
     void handle_key_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);
     void handle_audit(const httplib::Request& req, httplib::Response& res);

@@ -12,6 +12,13 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- Add an end and addresses for API keys. A key can expire, and can be tied to addresses or networks. Renewing a key gives
+  it a new secret, and the old one can work for some more time, so that apps change without a break. Alerts tell
+  before a key ends, and when one is used from another address. Earlier versions of SnapLLM do not read the key file
+  as long as a key has such a limit, because they would ignore it.
+- Add `--trusted-proxy` and `SNAPLLM_TRUSTED_PROXIES`. Behind a reverse proxy, the audit log and the limit for wrong keys
+  then use the address of the client.
+- The top of dialogs that are taller than the window can be reached.
 - Add batches. `/v1/files` and `/v1/batches` answer up to 50,000 requests from one file in the background, in the format
   of OpenAI, with local models, routes, connected servers and allowed providers. The page Batch Processing takes a text
   file with one question on each line and returns a table. Chats go first, limits and budgets count for each

@@ -26,6 +26,7 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
       keys: [{
         id: 'k1', name: 'My app', hint: 'cdef', role: 'user', enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
         requests_per_minute: 5, tokens_per_day: 1000, tokens_per_month: 0, today: { ...none, total_tokens: 900 }, this_month: none,
+        expires_at: 2, expired: true, allowed_networks: ['10.0.0.0/8'], old_key: { hint: 'aaaa', works_until: 4e9 },
       }],
     }],
     [/\/api\/v1\/guardrails$/, {
@@ -94,7 +95,7 @@ for (const theme of ['light', 'dark'] as const) {
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
-    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/tools', /Connect tools/], ['/models', /Load Model/],
+    ['/keys', /New key/], ['/keys', /Renew My app/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/tools', /Connect tools/], ['/models', /Load Model/],
     ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];

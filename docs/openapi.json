@@ -2285,7 +2285,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "keys", "key_required", "server_date"],
+                  "required": ["status", "keys", "key_required", "your_address", "server_date"],
                   "properties": {
                     "status": {"const": "success"},
                     "keys": {"type": "array", "items": {"$ref": "#/components/schemas/ApiKey"}},
@@ -2293,6 +2293,7 @@
                       "type": "boolean",
                       "description": "False: programs on this computer need no key"
                     },
+                    "your_address": {"type": ["string", "null"], "description": "Where this request comes from; null if a proxy that is not trusted hides it"},
                     "server_date": {"type": "string", "format": "date"}
                   }
                 }
@@ -2316,7 +2317,7 @@
           "content": {
             "application/json": {
               "schema": {"allOf": [{"$ref": "#/components/schemas/KeySettings"}, {"required": ["name"]}]},
-              "example": {"name": "Ana", "tokens_per_day": 100000}
+              "example": {"name": "Ana", "tokens_per_day": 100000, "expires_at": 4070908800, "allowed_networks": ["10.0.0.0/8"]}
             }
           }
         },
@@ -2401,6 +2402,56 @@
                   "type": "object",
                   "required": ["status", "id"],
                   "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/keys/{id}/renew": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "renewKey",
+        "summary": "Give an API key a new secret",
+        "description": "Name, limits and usage stay. The present secret can work for some more time, so that programs can change without a break. One from an earlier renewal ends now. A key that has expired needs a new `expires_at`, and its old secret stays unusable.",
+        "x-roles": ["admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keep_old_seconds": {"type": ["integer", "null"], "description": "How long the present secret still works. 0, also if it is left out, ends it now", "minimum": 0, "maximum": 2592000},
+                  "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the key ends; null means never. Without this field the end stays as it is", "minimum": 1, "maximum": 253402300799}
+                }
+              },
+              "example": {"keep_old_seconds": 86400}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key", "key"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "api_key": {"type": "string", "description": "The new secret. It is shown only this once."},
+                    "key": {"$ref": "#/components/schemas/ApiKey"}
+                  }
                 }
               }
             }
@@ -3073,14 +3124,15 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "id", "name", "signed_in", "team", "role"],
+                  "required": ["status", "id", "name", "signed_in", "team", "role", "expires_at"],
                   "properties": {
                     "status": {"const": "success"},
                     "id": {"type": "string"},
                     "name": {"type": "string"},
                     "signed_in": {"type": "boolean"},
                     "team": {"type": ["string", "null"], "description": "Name of the team"},
-                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]}
+                    "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
+                    "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the API key ends"}
                   }
                 }
               }
@@ -6394,6 +6446,9 @@
         "properties": {
           "name": {"type": "string", "minLength": 1, "maxLength": 100},
           "enabled": {"type": "boolean"},
+          "expires_at": {"type": ["integer", "null"], "description": "Unix time in the future at which the key ends; null means never", "minimum": 1, "maximum": 253402300799},
+          "allowed_networks": {"type": "array", "items": {"type": "string", "maxLength": 100}, "maxItems": 100, "description": "Addresses and networks such as `192.168.1.20` or `10.0.0.0/8` from which the key works. Empty means everywhere"},
+          "stop_old_key": {"type": "boolean", "description": "True ends the secret from before the last renewal now"},
           "role": {
             "type": "string",
             "description": "What the key may do. `user`: use models. `viewer`: see states and usage. `operator`: use, load and unload models, and change routes. `admin`: everything.",
@@ -6456,7 +6511,12 @@
           "tokens_per_month",
           "tool_servers",
           "allow_cloud",
-          "cost_per_month"
+          "cost_per_month",
+          "expires_at",
+          "expired",
+          "allowed_networks",
+          "renewed_at",
+          "old_key"
         ],
         "properties": {
           "id": {"type": "string"},
@@ -6464,6 +6524,16 @@
           "hint": {"type": "string", "description": "The last characters of the key"},
           "created_at": {"type": "integer", "description": "Unix time"},
           "enabled": {"type": "boolean"},
+          "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the key ends"},
+          "expired": {"type": "boolean"},
+          "allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "From where the key works. Empty means everywhere"},
+          "renewed_at": {"type": ["integer", "null"], "description": "Unix time"},
+          "old_key": {
+            "type": ["object", "null"],
+            "description": "The secret from before the last renewal, while it still works",
+            "required": ["hint", "works_until"],
+            "properties": {"hint": {"type": "string"}, "works_until": {"type": "integer", "description": "Unix time"}}
+          },
           "last_used_at": {"type": ["integer", "null"], "description": "Unix time"},
           "today": {"$ref": "#/components/schemas/UsageAmount"},
           "this_month": {"$ref": "#/components/schemas/UsageAmount"},
@@ -6560,7 +6630,7 @@
           "id": {"type": "string"},
           "type": {
             "type": "string",
-            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys"]
+            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys", "access.key_from_wrong_address", "key.expiring", "key.expired", "key.more"]
           },
           "time": {"type": "integer", "description": "Unix time"},
           "message": {"type": "string"}

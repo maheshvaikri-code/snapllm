@@ -67,6 +67,8 @@ public:
     std::string test(const Webhook& webhook);
 
     void wrong_keys(const std::string& address);
+    /// The caller has to limit how often it reports this.
+    void key_from_wrong_place(const std::string& id, const std::string& name, const std::string& address);
     std::vector<Alert> recent() const;                  ///< Newest first
 
 private:

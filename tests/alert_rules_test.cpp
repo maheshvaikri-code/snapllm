@@ -30,6 +30,39 @@ std::vector<std::string> types(const std::vector<Alert>& alerts) {
 }
 using Types = std::vector<std::string>;
 
+void check_key_ends() {
+    Watch watch;
+    std::vector<KeyEnd> keys;
+    const auto look = [&](int64_t seconds) { return types(watch.look({{}, {}, 0, keys}, 80, after(seconds))); };
+    keys = {{"key_1", "Bot", kNow, kNow + 90 * kDay}};
+    assert(look(0).empty() && look(83 * kDay - 1).empty());
+    const auto week = watch.look({{}, {}, 0, keys}, 80, after(83 * kDay));
+    assert(types(week) == Types{"key.expiring"} && week[0].topic == "limits" && week[0].data["expires_at"] == kNow + 90 * kDay);
+    assert(week[0].message == "The API key 'Bot' expires in less than 7 days. Renew it, or give it more time.");
+    assert(look(84 * kDay).empty());
+    const auto day = watch.look({{}, {}, 0, keys}, 80, after(89 * kDay));
+    assert(types(day) == Types{"key.expiring"} && day[0].message.find("less than a day") != std::string::npos);
+    assert(look(90 * kDay - 1).empty() && look(90 * kDay) == Types{"key.expired"} && look(95 * kDay).empty());
+
+    // More time, and then its end again
+    keys[0].expires_at = kNow + 200 * kDay;
+    assert(look(95 * kDay).empty() && look(200 * kDay) == Types{"key.expired"} && look(200 * kDay).empty());
+
+    // Whoever makes a key for a short time knows its end
+    keys = {{"key_2", "Job", kNow, kNow + 2 * kDay}, {"key_3", "Week", kNow, kNow + 10 * kDay}};
+    assert(look(5 * kDay).empty() && look(9 * kDay) == Types{"key.expiring"} && look(11 * kDay) == Types{"key.expired"});
+
+    keys.clear();
+    for (size_t i = 0; i < kMaxLimitAlerts + 3; ++i) keys.push_back({"key_" + std::to_string(i) + "x", "K", kNow, kNow + 30 * kDay});
+    const auto many = watch.look({{}, {}, 0, keys}, 80, after(30 * kDay));
+    assert(many.size() == kMaxLimitAlerts + 1 && many.back().type == "key.more" && many.back().data["count"] == 3);
+    assert(look(30 * kDay).empty());
+
+    const auto place = Watch::wrong_place("key_1", "Bot\nline", "192.0.2.1", kNow);
+    assert(place.topic == "security" && place.data["address"] == "192.0.2.1" &&
+           place.message.find("'Bot line' was refused") != std::string::npos);
+}
+
 void check_limits() {
     Watch watch;
     const auto look = [&](std::vector<Level> levels) { return types(watch.look({std::move(levels), {}, 0}, 80, kMoment)); };
@@ -243,6 +276,7 @@ void check_file() {
 
 int main() {
     check_limits();
+    check_key_ends();
     check_servers();
     check_errors();
     check_webhooks();

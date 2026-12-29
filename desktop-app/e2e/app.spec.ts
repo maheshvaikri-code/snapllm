@@ -421,7 +421,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_secret_cdef');
   expect(sent).toEqual({
     name: 'Chatbot', role: 'user', allowed_models: ['demo'], requests_per_minute: 0, tokens_per_day: 1000, tokens_per_month: 0,
-    allow_cloud: true, tool_servers: [], cost_per_month: 7.5, team: 'team_1',
+    allow_cloud: true, tool_servers: [], cost_per_month: 7.5, team: 'team_1', allowed_networks: [], expires_at: null,
   });
   await page.keyboard.press('Escape');  // Must not hide a key that cannot be shown again
   await expect(page.getByLabel('API key', { exact: true })).toBeVisible();
@@ -437,6 +437,103 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   await page.getByRole('button', { name: 'Delete Chatbot' }).click();
   await page.getByRole('button', { name: 'Delete key' }).click();
   await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
+test('a key expires, is tied to addresses and gets renewed', async ({ page }) => {
+  const none = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0, cost: 0 };
+  const now = Math.floor(Date.now() / 1000);
+  const base = {
+    role: 'user', team: null, enabled: true, expired: false, created_at: 1, last_used_at: null, allowed_models: [], allowed_networks: [],
+    requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0, tool_servers: [],
+    today: none, this_month: none, expires_at: null, old_key: null,
+  };
+  const keys: Array<Record<string, unknown>> = [
+    { ...base, id: 'key_1', name: 'Bot', hint: 'aaaa', expires_at: now + 5 * 86400 + 60 },
+    { ...base, id: 'key_2', name: 'Old job', hint: 'bbbb', expires_at: now - 60, expired: true },
+  ];
+  let address: string | null = '192.168.1.7';
+  let sent: Record<string, unknown> = {};
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/teams', (route) => route.fulfill({ json: { teams: [] } }));
+  await page.route('**/api/v1/keys', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { keys, key_required: true, your_address: address, server_date: '2026-01-30' } });
+    }
+    sent = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: { api_key: 'snapllm_new', key: {} } });
+  });
+  await page.route('**/api/v1/keys/key_1', (route) => {
+    sent = route.request().postDataJSON();
+    if (sent.stop_old_key) keys[0].old_key = null;
+    return route.fulfill({ json: { key: keys[0] } });
+  });
+  await page.route('**/api/v1/keys/*/renew', (route) => {
+    sent = route.request().postDataJSON();
+    if (route.request().url().includes('key_1')) Object.assign(keys[0], { hint: 'cccc', old_key: { hint: 'aaaa', works_until: now + 86400 } });
+    return route.fulfill({ json: { api_key: 'snapllm_renewed', key: keys[0] } });
+  });
+  const shot = async (name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+
+  await page.goto('/keys');
+  const bot = page.getByTestId('key-Bot');
+  await expect(bot.getByText('Expires in 5 days')).toBeVisible();
+  await expect(page.getByTestId('key-Old job').getByText('Expired', { exact: true })).toBeVisible();
+  await shot('keys');
+
+  // Renewal
+  await page.getByRole('button', { name: 'Renew Bot' }).click();
+  await expect(page.getByLabel('Expires')).toHaveValue('90');
+  await shot('renew');
+  await page.getByRole('button', { name: 'Renew key' }).click();
+  await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_renewed');
+  expect(sent.keep_old_seconds).toBe(86400);
+  expect(Math.abs(Number(sent.expires_at) - now - 90 * 86400)).toBeLessThan(120);
+  await page.getByRole('button', { name: 'I have copied the key' }).click();
+  await expect(bot.getByText(/The old key …aaaa still works for/)).toBeVisible();
+  await shot('renewed');
+  await bot.getByRole('button', { name: 'Stop it now' }).click();
+  await expect(bot.getByText(/still works/)).toHaveCount(0);
+  expect(sent).toEqual({ stop_old_key: true });
+
+  // Changing other things keeps the end, and an expired key is only revived by a renewal
+  await page.getByRole('button', { name: 'Edit Bot' }).click();
+  await expect(page.getByLabel('Expires')).toHaveValue('keep');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect('expires_at' in sent).toBe(false);
+  await page.getByRole('button', { name: 'Edit Old job' }).click();
+  await expect(page.getByText(/renew the key to use it again/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Renew Old job' }).click();
+  await expect(page.getByText('The old key has expired and stays unusable.')).toBeVisible();
+  await expect(page.getByLabel('Old key')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // Addresses and a date
+  await page.getByRole('button', { name: 'New key' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Office');
+  const create = page.getByRole('button', { name: 'Create key' });
+  await page.getByLabel('Expires').selectOption('date');
+  await expect(create).toBeDisabled();
+  await page.getByLabel('Last day').fill('2020-01-01');
+  await expect(page.getByText('Choose today or a later day')).toBeVisible();
+  await page.getByLabel('Last day').fill('2040-01-31');
+  await page.getByLabel('Some addresses').check();
+  await expect(create).toBeDisabled();
+  await page.getByRole('button', { name: 'Add this computer (192.168.1.7)' }).click();
+  await page.getByLabel('Allowed addresses').fill('192.168.1.7\n10.0.0.0/8');
+  await shot('form');
+  await create.click();
+  await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_new');
+  expect(sent.allowed_networks).toEqual(['192.168.1.7', '10.0.0.0/8']);
+  expect(new Date(Number(sent.expires_at) * 1000).getFullYear()).toBe(2040);
+  await page.getByRole('button', { name: 'I have copied the key' }).click();
+
+  address = null;
+  await page.reload();
+  await page.getByRole('button', { name: 'New key' }).click();
+  await page.getByLabel('Some addresses').check();
+  await expect(page.getByText(/A proxy hides where requests come from/)).toBeVisible();
 });
 
 test('a team is created, paused and deleted', async ({ page }) => {
@@ -924,6 +1021,9 @@ test('a key gets a role, and limits only if they matter', async ({ page }) => {
   await page.getByRole('button', { name: 'New key' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Prometheus');
   await page.getByLabel('Tokens per day').fill('5');
+  const title = page.getByRole('heading', { name: 'New API key' });
+  await title.scrollIntoViewIfNeeded();
+  await expect(title).toBeInViewport({ ratio: 1 });  // Also in a dialog that is taller than the window
   await page.getByRole('radio', { name: /^Viewer/ }).check();
   await expect(page.getByLabel('Tokens per day')).toHaveCount(0);
   await expect(page.getByRole('switch', { name: 'Allow cloud providers' })).toHaveCount(0);

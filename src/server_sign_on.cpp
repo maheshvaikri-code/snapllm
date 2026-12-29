@@ -175,13 +175,13 @@ void SnapLLMServer::handle_sign_in_callback(const httplib::Request& req, httplib
     if (result.outcome == Outcome::SignedIn) {
         set_cookie(res, settings, kSessionCookie, result.session, int64_t{3600} * settings.session_hours, "Strict");
         audit_log_->add({{}, "sign_in", std::string("role ") + role_name(result.person.role), result.person.id,
-                         req.remote_addr, request_id, 200});
+                         client_of(req).text, request_id, 200});
         res.set_redirect("/");
         return;
     }
     std::cerr << "[Sign-on] " << request_id << ": " << result.error << std::endl;
     if (result.outcome == Outcome::NotAllowed || result.outcome == Outcome::Blocked) {
-        audit_log_->add({{}, "sign_in", result.person.label(), {}, req.remote_addr, request_id, 403});
+        audit_log_->add({{}, "sign_in", result.person.label(), {}, client_of(req).text, request_id, 403});
     }
     res.set_redirect(std::string("/?sign_in=") + outcome_word(result.outcome));
 }
