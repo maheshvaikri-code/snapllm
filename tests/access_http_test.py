@@ -303,9 +303,9 @@ def check_key_access(binary, home):
         check(server.call("GET", "/v1/models", key=secret)[0] == 200, "from everywhere again")
     finally:
         server.stop()
-    wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "example.com", "--workspace-root", str(folder / "workspace")],
+    wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
                            env=server.env, capture_output=True, text=True, timeout=60)
-    check(wrong.returncode != 0 and "example.com" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
+    check(wrong.returncode != 0 and "not-an-address" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
 
 
 def check_teams(server):
