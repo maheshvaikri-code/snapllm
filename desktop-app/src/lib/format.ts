@@ -33,7 +33,7 @@ export const megabytes = (value: number): string => {
 };
 
 const MODEL_TYPES: Record<string, string> = {
-  llm: 'Text', embedding: 'Embeddings', ranking: 'Ranking', diffusion: 'Images', vision: 'Vision',
+  llm: 'Text', embedding: 'Embeddings', ranking: 'Ranking', transcription: 'Speech to text', speech: 'Text to speech', diffusion: 'Images', vision: 'Vision',
 };
 
 export const modelType = (type: string | undefined): string => MODEL_TYPES[type ?? 'llm'] ?? 'Text';

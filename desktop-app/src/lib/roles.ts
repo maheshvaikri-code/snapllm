@@ -21,6 +21,7 @@ const PAGES: Record<string, Role[]> = {
   '/documents': ['user', 'operator'],
   '/images': ['user', 'operator'],
   '/vision': ['user', 'operator'],
+  '/speech': ['user', 'operator'],
   '/compare': ['user', 'operator'],
   '/playground': ['user', 'operator'],
   '/batch': ['user', 'operator'],

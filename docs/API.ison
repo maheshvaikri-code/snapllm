@@ -116,6 +116,8 @@ path method description
 /v1/models GET "List loaded models (OpenAI format)"
 /v1/chat/completions POST "Chat completion with streaming"
 /v1/images/generations POST "Create pictures with local image models, in the format of OpenAI" SNAPLLM_HAS_DIFFUSION
+/v1/audio/transcriptions POST "Write down a recording, in the format of OpenAI" SNAPLLM_HAS_MULTIMODAL
+/v1/audio/speech POST "Read a text aloud, in the format of OpenAI" SNAPLLM_HAS_MULTIMODAL
 /v1/completions POST "Go on with a text, or fill the gap before suffix, for code editors"
 
 endpoint.models.response

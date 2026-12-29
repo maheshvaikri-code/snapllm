@@ -12,6 +12,9 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- Add speech. `/v1/audio/transcriptions` writes down recordings, also as subtitles, and `/v1/audio/speech` reads texts
+  aloud, in the format of OpenAI. They use Qwen3-ASR, Soprano and Qwen3-TTS on this computer, or models of connected
+  servers. The new page Speech does both, and can record with the microphone.
 - Add traces. SnapLLM can tell Jaeger, Grafana and other tools with OpenTelemetry how long each request took,
   which models were tried and how many tokens they used, without prompts, replies and keys. This is off at first; set it
   up on the page Metrics.

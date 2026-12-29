@@ -20,6 +20,8 @@ import { Badge, Button, Card, EmptyState, SearchInput, Spinner } from '../compon
 // Models that are not for people to talk to
 const PURPOSE: Record<string, string> = {
   embedding: 'Finds passages in documents by meaning. It cannot chat.',
+  transcription: 'Writes down what somebody says. It cannot chat.',
+  speech: 'Reads texts aloud. It cannot chat.',
   ranking: 'For programs that sort texts by how well they answer a question. It cannot chat.',
 };
 
@@ -28,6 +30,8 @@ const USE: Record<string, { path: string; label: string }> = {
   embedding: { path: '/documents', label: 'Add documents' },
   diffusion: { path: '/images', label: 'Create images' },
   vision: { path: '/vision', label: 'Ask about images' },
+  transcription: { path: '/speech', label: 'Write down speech' },
+  speech: { path: '/speech', label: 'Read texts aloud' },
 };
 
 export default function Models() {

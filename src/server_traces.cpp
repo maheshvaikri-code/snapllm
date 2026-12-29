@@ -70,6 +70,8 @@ bool read_settings(const json& body, traces::Settings& settings, std::string& er
 
 const char* operation_of(std::string_view path) {
     if (path == "/v1/images/generations" || path == "/api/v1/diffusion/generate") return "image_generation";
+    if (path == "/v1/audio/transcriptions") return "transcription";
+    if (path == "/v1/audio/speech") return "speech";
     if (path == "/api/v1/generate" || path == "/api/v1/generate/batch") return "text_completion";
     return "chat";
 }

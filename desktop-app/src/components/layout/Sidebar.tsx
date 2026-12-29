@@ -29,7 +29,7 @@ import {
   Coins,
   Network,
   ScrollText,
-  Bell, LogIn, ShieldCheck, Users2,
+  AudioLines, Bell, LogIn, ShieldCheck, Users2,
   Waypoints,
 } from 'lucide-react';
 import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
@@ -52,6 +52,7 @@ const navigationGroups = [
       { path: '/documents', icon: FileSearch, label: 'Documents' },
       { path: '/images', icon: Image, label: 'Images' },
       { path: '/vision', icon: Eye, label: 'Vision' },
+      { path: '/speech', icon: AudioLines, label: 'Speech' },
       { path: '/contexts', icon: Layers, label: 'Contexts' },
       { path: '/batch', icon: ListChecks, label: 'Batch Processing' },
     ],

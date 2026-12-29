@@ -16,6 +16,7 @@
     {"name": "Chat", "description": "Use models"},
     {"name": "Documents", "description": "Search your documents and ask about them"},
     {"name": "Images", "description": "Create and describe images"},
+    {"name": "Speech", "description": "Turn speech into text, and text into speech"},
     {"name": "Models", "description": "Load and unload models"},
     {"name": "Contexts", "description": "Documents that a model has read"},
     {"name": "Routes", "description": "Names that stand for several models"},
@@ -357,6 +358,92 @@
           "429": {"$ref": "#/components/responses/429"},
           "501": {"$ref": "#/components/responses/501"},
           "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/audio/transcriptions": {
+      "post": {
+        "tags": ["Speech"],
+        "operationId": "createTranscription",
+        "summary": "Turn speech into text",
+        "description": "With Qwen3-ASR on this computer, which reads WAV, MP3 and FLAC of up to 60 minutes, or with a model on a connected server. Models of cloud providers are not used. The guardrails check the prompt, but cannot check what is said in a recording. Fields of OpenAI that are not listed here are ignored.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {"multipart/form-data": {"schema": {"$ref": "#/components/schemas/TranscriptionRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "What was said, in the format of `response_format`",
+            "headers": {
+              "X-SnapLLM-Model": {"description": "The model that did it", "schema": {"type": "string"}}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Transcription"}},
+              "text/plain": {"schema": {"type": "string"}},
+              "application/x-subrip": {"schema": {"type": "string"}},
+              "text/vtt": {"schema": {"type": "string"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/TranscriptionEvent"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/audio/speech": {
+      "post": {
+        "tags": ["Speech"],
+        "operationId": "createSpeech",
+        "summary": "Turn text into speech",
+        "description": "With Soprano (English) or Qwen3-TTS (ten languages) on this computer, or with a model on a connected server. Models of cloud providers are not used. Models on this computer make wav or pcm, and have one voice.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SpeechRequest"},
+              "example": {"model": "soprano", "input": "The train leaves at seven.", "response_format": "wav"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The sound. Connected servers can also send other types",
+            "headers": {
+              "X-SnapLLM-Model": {"description": "The model that did it", "schema": {"type": "string"}}
+            },
+            "content": {
+              "audio/wav": {"schema": {"type": "string", "format": "binary"}},
+              "audio/pcm": {"schema": {"type": "string", "format": "binary", "description": "16 bits, mono. The type says the rate, for example `audio/pcm;rate=24000`"}},
+              "audio/mpeg": {"schema": {"type": "string", "format": "binary"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -723,6 +810,8 @@
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
           "429": {"$ref": "#/components/responses/429"},
           "501": {"$ref": "#/components/responses/501"},
           "default": {"$ref": "#/components/responses/500"}
@@ -4577,7 +4666,7 @@
               "properties": {
                 "id": {"type": "string"},
                 "name": {"type": "string"},
-                "type": {"type": "string", "enum": ["llm", "embedding", "ranking", "diffusion", "vision"]},
+                "type": {"type": "string", "enum": ["llm", "embedding", "ranking", "transcription", "speech", "diffusion", "vision"]},
                 "active": {"type": "boolean", "description": "Answers if a request names no model"},
                 "throughput_toks": {"type": "number", "description": "Tokens per second of the last answer"},
                 "status": {"const": "loaded"},
@@ -4603,12 +4692,12 @@
           "path": {"type": "string", "description": "Same as `file_path`"},
           "model_type": {
             "type": "string",
-            "enum": ["auto", "llm", "text", "embedding", "diffusion", "sd", "vision", "vl", "video"],
+            "enum": ["auto", "llm", "text", "embedding", "diffusion", "sd", "vision", "vl", "transcription", "speech", "video"],
             "default": "auto"
           },
           "strategy": {"type": "string", "enum": ["auto", "cpu", "gpu"], "default": "auto"},
           "n_gpu_layers": {"type": "integer", "minimum": -1, "maximum": 999},
-          "mmproj_path": {"type": "string", "description": "Projector file of a vision model"},
+          "mmproj_path": {"type": "string", "description": "Second file (mmproj) of a vision or speech model"},
           "vision_projector": {"type": "string", "description": "Same as `mmproj_path`"},
           "use_gpu": {"type": "boolean", "description": "For vision models"},
           "vae_path": {"type": "string", "description": "For image models with several files"},
@@ -5002,6 +5091,108 @@
           "output_format": {"enum": ["png", "jpeg"]},
           "size": {"type": "string"},
           "seed": {"type": "integer", "description": "Of the first picture. The next ones count on from it"}
+        }
+      },
+      "TranscriptionRequest": {
+        "type": "object",
+        "required": ["file", "model"],
+        "properties": {
+          "file": {"type": "string", "format": "binary", "description": "The recording"},
+          "model": {"type": "string", "description": "A model that listens, or a route"},
+          "language": {"type": "string", "description": "What is spoken, such as `en`. Without it the model finds out"},
+          "prompt": {"type": "string", "description": "Names and words that can occur"},
+          "response_format": {"enum": ["json", "text", "srt", "vtt", "verbose_json"], "default": "json"},
+          "temperature": {"type": "string", "description": "From 0 to 1", "default": "0"},
+          "stream": {"enum": ["true", "false"], "description": "Sends the text while it is written. Only for json and text", "default": "false"},
+          "timestamp_granularities[]": {"const": "segment"}
+        }
+      },
+      "Transcription": {
+        "type": "object",
+        "required": ["text", "usage"],
+        "properties": {
+          "text": {"type": "string"},
+          "usage": {
+            "oneOf": [
+              {"$ref": "#/components/schemas/TranscriptionTokens"},
+              {
+                "type": "object",
+                "required": ["type", "seconds"],
+                "properties": {"type": {"const": "duration"}, "seconds": {"type": "integer"}}
+              }
+            ]
+          },
+          "task": {"const": "transcribe", "description": "This and the next ones only with verbose_json"},
+          "language": {"type": "string", "description": "Such as `english`, or empty if unknown"},
+          "duration": {"type": "number", "description": "Seconds"},
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "start", "end", "text"],
+              "properties": {
+                "id": {"type": "integer"},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "text": {"type": "string"}
+              }
+            }
+          }
+        }
+      },
+      "TranscriptionTokens": {
+        "type": "object",
+        "required": ["type", "input_tokens", "output_tokens", "total_tokens"],
+        "properties": {
+          "type": {"const": "tokens"},
+          "input_tokens": {"type": "integer"},
+          "output_tokens": {"type": "integer"},
+          "total_tokens": {"type": "integer"}
+        }
+      },
+      "TranscriptionEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "delta"],
+            "properties": {"type": {"const": "transcript.text.delta"}, "delta": {"type": "string"}}
+          },
+          {
+            "type": "object",
+            "required": ["type", "text", "model", "usage"],
+            "properties": {
+              "type": {"const": "transcript.text.done"},
+              "text": {"type": "string"},
+              "model": {"type": "string"},
+              "usage": {"$ref": "#/components/schemas/TranscriptionTokens"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "error"],
+            "properties": {
+              "type": {"const": "error"},
+              "error": {
+                "type": "object",
+                "required": ["message", "type", "code"],
+                "properties": {"message": {"type": "string"}, "type": {"type": "string"}, "code": {"type": "integer"}}
+              }
+            }
+          }
+        ]
+      },
+      "SpeechRequest": {
+        "type": "object",
+        "required": ["model", "input"],
+        "properties": {
+          "model": {"type": "string", "description": "A model that speaks, or a route"},
+          "input": {"type": "string", "description": "What to say", "minLength": 1, "maxLength": 4096},
+          "voice": {"description": "Only for connected servers. Models on this computer have one voice"},
+          "language": {"type": ["string", "null"], "description": "Such as `de`. Without it the letters decide, and those that several languages share count as English. Not in the API of OpenAI"},
+          "instructions": {"type": ["string", "null"], "description": "How to say it. Only for connected servers"},
+          "response_format": {"enum": ["wav", "pcm", "mp3", "opus", "aac", "flac", null], "description": "Models on this computer make wav and pcm. Without it they make wav"},
+          "speed": {"type": ["number", "null"], "description": "Only for connected servers", "minimum": 0.25, "maximum": 4, "default": 1},
+          "stream_format": {"enum": ["audio", null]}
         }
       },
       "ImageRequest": {

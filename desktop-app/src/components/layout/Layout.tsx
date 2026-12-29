@@ -49,6 +49,8 @@ export const Layout: React.FC = () => {
           apiType === 'vision' ? 'vision' :
           apiType === 'embedding' ? 'embedding' :
           apiType === 'ranking' ? 'ranking' :
+          apiType === 'transcription' ? 'transcription' :
+          apiType === 'speech' ? 'speech' :
           'llm';
 
         return ({

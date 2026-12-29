@@ -38,6 +38,7 @@ Complete API reference and integration guide for developers.
 - [Context API (vPID L2)](#context-api-vpid-l2)
 - [Vision API (Multimodal)](#vision-api-multimodal)
 - [Image Generation API](#image-generation-api)
+- [Speech API](#speech-api)
 - [Streaming](#streaming)
 - [Error Handling](#error-handling)
 - [SDK Integration](#sdk-integration)
@@ -63,6 +64,7 @@ http://localhost:6930
 | **Anthropic Compatibility** | `/v1/messages` - Works with Claude Code and Anthropic SDK |
 | **Embeddings** | `/v1/embeddings` - Texts as vectors, to search documents by meaning |
 | **Ranking** | `/v1/rerank` - Texts sorted by how well they answer a question |
+| **Speech** | `/v1/audio/transcriptions` and `/v1/audio/speech` - Write down recordings, read texts aloud |
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
 | **Extended Thinking** | Step-by-step reasoning before response |
@@ -80,6 +82,7 @@ http://localhost:6930
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
 | OpenAI | `/v1/responses` | openai-python, openai-node |
 | OpenAI | `/v1/embeddings` | openai-python, openai-node |
+| OpenAI | `/v1/audio/transcriptions`, `/v1/audio/speech` | openai-python, openai-node |
 | Cohere, Jina | `/v1/rerank`, `/v2/rerank` | cohere-python, LiteLLM |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
 | Native | `/api/v1/*` | Direct REST calls |
@@ -487,7 +490,7 @@ request with status 400 and names the kind of data, not the value. Only what a r
 
 **Guardrails help against mistakes. They do not find everything:** not names, phone numbers or most passwords,
 not values that somebody hides on purpose, and not values that are split over several messages. They do not
-check pictures, replies of models, or contexts that were read before the rules were turned on. Collections keep the
+check pictures, recordings, replies of models, or contexts that were read before the rules were turned on. Collections keep the
 full text of documents; only what a model gets of them is checked.
 
 ### Alerts
@@ -664,7 +667,8 @@ curl -X POST http://localhost:6930/api/v1/servers \
 ```
 
 A model of this server is then called `gpu-box/its-name`. Use that name in
-`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, [routes](#model-routes) and the allowed models
+`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, [`/v1/audio`](#speech-api),
+[routes](#model-routes) and the allowed models
 of an API key. A route with `gpu-box/big-model` first and a loaded model second keeps
 working when the other computer is off.
 
@@ -1544,7 +1548,7 @@ POST /api/v1/models/load
 | `file_path` | string | Yes | - | Absolute path to GGUF file |
 | `model_type` | string | No | "auto" | "auto", "llm", "vision", "diffusion" |
 | `gpu_layers` | integer | No | -1 | Layers on GPU (-1 = all) |
-| `mmproj_path` | string | No | - | Vision model projector path |
+| `mmproj_path` | string | No | - | Second file of a vision or [speech](#speech-api) model. With a speech model, leave `model_type` out |
 
 #### Response
 
@@ -2054,6 +2058,101 @@ POST /api/v1/diffusion/generate
 
 ---
 
+## Speech API
+
+SnapLLM writes down recordings and reads texts aloud, in the format of OpenAI. The page **Speech** does both without
+a program, and can record with the microphone.
+
+| Model | What it does | Files |
+|-------|--------------|-------|
+| Qwen3-ASR | Speech to text, many languages | [0.6B](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF) |
+| Soprano | Text to speech, English, very fast | [1.1 80M](https://huggingface.co/ggml-org/Soprano-1.1-80M-GGUF) |
+| Qwen3-TTS | Text to speech, ten languages | [1.7B Base](https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF) |
+
+These sizes were tested. Each model has two files. Load both together; SnapLLM reads in them what the model is for:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/models/load \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model_id": "qwen3-asr", "file_path": "/models/Qwen3-ASR-0.6B-Q8_0.gguf",
+       "mmproj_path": "/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"}'
+```
+
+Other speech models are refused. A speech model does not become the active model and cannot chat.
+
+### Speech to Text
+
+```http
+POST /v1/audio/transcriptions
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:6930/v1", api_key="your-key")
+with open("meeting.mp3", "rb") as recording:
+    print(client.audio.transcriptions.create(model="qwen3-asr", file=recording).text)
+```
+
+The request is a form (`multipart/form-data`):
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `file` | Yes | WAV, MP3 or FLAC, up to 60 minutes. The whole request can have 32 MB |
+| `model` | Yes | A model that listens, `server/model`, or a route |
+| `language` | No | What is spoken, such as `en` or `de`. Without it the model finds out |
+| `prompt` | No | Names and rare words that occur, to help with their spelling |
+| `response_format` | No | `json` (default), `text`, `srt`, `vtt` or `verbose_json` |
+| `temperature` | No | 0 to 1 (default: 0) |
+| `stream` | No | `true` sends the text while it is written. Only with `json` and `text` |
+
+- **Times:** `srt`, `vtt` and `verbose_json` have the start and end of each part of up to 10 seconds, not of each word.
+- **Streaming:** events `transcript.text.delta`, and `transcript.text.done` with the whole text at the end.
+  Models of connected servers send the text in one piece.
+- **Other formats** such as M4A: the page Speech converts what the browser can play. In a program, convert it first,
+  for example with `ffmpeg -i in.m4a -ar 16000 -ac 1 out.mp3`.
+- **Silence** is left out, because models invent text for it. Models also make mistakes: check names and numbers.
+- `/v1/audio/translations` is not supported.
+
+### Text to Speech
+
+```http
+POST /v1/audio/speech
+```
+
+```bash
+curl http://localhost:6930/v1/audio/speech \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "soprano", "input": "The train leaves at seven."}' -o train.wav
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | A model that speaks, `server/model`, or a route |
+| `input` | string | Yes | What to say, at most 4096 characters |
+| `response_format` | string | No | `wav` (default) or `pcm`. Connected servers can offer `mp3`, `opus`, `aac` and `flac` |
+| `language` | string | No | Such as `de`. Not in the API of OpenAI. Without it, the letters decide; Latin letters count as English |
+| `voice`, `speed`, `instructions` | | No | Only for connected servers. Models on this computer have one voice |
+
+- **The format must be named in apps that expect MP3.** OpenAI sends MP3 if a request has no `response_format`;
+  models on this computer send WAV.
+- `pcm` has 16-bit samples, one channel, and the rate in the header `Content-Type`.
+- The sound comes in one piece when it is complete.
+- Tell listeners that a computer made the voice.
+
+### Limits and Privacy
+
+- SnapLLM does not save recordings, texts or sounds. The header `X-SnapLLM-Model` names the model that was used.
+- **Limits and usage** count tokens, as for chats. A long recording keeps other work waiting, like a long chat.
+- **[Guardrails](#guardrails)** check `prompt`, `input` and `instructions`. They cannot check what is said in a
+  recording, or the text that a model writes down.
+- **[Connected servers](#other-servers)** need the same endpoints. They get the whole file. For subtitles, they
+  must offer `verbose_json`. Models of cloud providers are not used, because SnapLLM could not count their costs.
+- **Microphone:** browsers allow it only on `localhost` or with `https://`.
+- Tested on Apple Silicon and with simulated servers, not yet on NVIDIA GPUs.
+
+---
+
 ## Streaming
 
 ### OpenAI Format Streaming
@@ -2357,6 +2456,8 @@ demote_context(context_id, "cold")
 | `/api/v1/generate` | POST | Text generation |
 | `/api/v1/vision/generate` | POST | Vision/multimodal |
 | `/api/v1/diffusion/generate` | POST | Image generation |
+| `/v1/audio/transcriptions` | POST | Speech to text (OpenAI) |
+| `/v1/audio/speech` | POST | Text to speech (OpenAI) |
 | `/api/v1/contexts/ingest` | POST | Ingest context |
 | `/api/v1/contexts` | GET | List contexts |
 | `/api/v1/contexts/{id}/query` | POST | Query context |

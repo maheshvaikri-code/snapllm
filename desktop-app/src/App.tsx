@@ -16,6 +16,7 @@ import Models from './pages/Models';
 import Chat from './pages/Chat';
 import Images from './pages/Images';
 import Vision from './pages/Vision';
+import Speech from './pages/Speech';
 import Compare from './pages/Compare';
 import QuickSwitch from './pages/QuickSwitch';
 import RoutesPage from './pages/Routes';
@@ -61,6 +62,7 @@ function App() {
               <Route path="/chat" element={<Chat />} />
               <Route path="/images" element={<Images />} />
               <Route path="/vision" element={<Vision />} />
+              <Route path="/speech" element={<Speech />} />
 
               {/* Model Hub */}
               <Route path="/models" element={<Models />} />

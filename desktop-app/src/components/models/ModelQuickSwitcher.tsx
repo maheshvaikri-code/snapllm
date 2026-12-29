@@ -13,7 +13,7 @@ import type { ModelInfo } from '../../lib/api';
 import { modelPlace, speed } from '../../lib/format';
 import { Alert, IconButton, SearchInput } from '../ui';
 
-const OPENS: Record<string, string> = { diffusion: 'Opens Images', vision: 'Opens Vision' };
+const OPENS: Record<string, string> = { diffusion: 'Opens Images', vision: 'Opens Vision', transcription: 'Opens Speech', speech: 'Opens Speech' };
 
 export function ModelQuickSwitcher({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const { data } = useModels();

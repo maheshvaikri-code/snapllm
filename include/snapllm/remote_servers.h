@@ -3,12 +3,13 @@
  * @brief Models on other servers: vLLM, SGLang, Ollama, another SnapLLM, ...
  *
  * They only need the OpenAI endpoints /v1/models and /v1/chat/completions, and for
- * embeddings /v1/embeddings, for ranking /v1/rerank. A model
+ * embeddings /v1/embeddings, for ranking /v1/rerank, for speech /v1/audio/... A model
  * is called "<server>/<model>" here.
  */
 
 #pragma once
 
+#include "snapllm/audio_request.h"
 #include "snapllm/chat_message.h"
 #include "snapllm/chat_session.h"
 #include "snapllm/servers_file.h"
@@ -103,6 +104,13 @@ public:
     void rank(const std::string& model, const std::string& query, const std::vector<std::string>& documents,
               size_t max_document_tokens, const ChatOptions& options, std::vector<float>& scores, ChatStats& stats);
 
+    /// Speech to text. Of `file_name` only the ending is sent.
+    void transcribe(const std::string& model, const TranscriptionRequest& request, const std::string& file,
+                    const std::string& file_name, const ChatOptions& options, Transcript& transcript, ChatStats& stats);
+    /// Text to speech. `type` is the media type of the sound.
+    void speak(const std::string& model, const SpeechRequest& request, const ChatOptions& options,
+               std::string& sound, std::string& type, ChatStats& stats);
+
 private:
     struct Slot {
         Entry entry;
@@ -131,10 +139,17 @@ private:
     };
     struct Reply;
 
-    /// Sends a request that is answered in one piece. `bytes` of text count if the server does
-    /// not report tokens. `read` returns false if the reply is not what was `expected`.
-    void ask(const std::string& model, const std::string& path, nlohmann::json body, size_t bytes,
-             const char* expected, const std::function<bool(const std::string&, size_t&)>& read,
+    struct Question {
+        std::string path;
+        /// Gets the model as the server names it.
+        std::function<std::string(const std::string& model)> body;
+        size_t bytes = 0;               ///< Of text. They count if the server does not report tokens
+        std::string content_type = "application/json";
+    };
+    /// Sends a request that is answered in one piece. `read` says what is wrong with the reply;
+    /// without a reason it is fine. It may take the text of the reply.
+    void ask(const std::string& model, const Question& question,
+             const std::function<Failure(std::string& text, const Reply& reply)>& read,
              const ChatOptions& options, ChatStats& stats);
     std::optional<Target> find_target(const std::string& model, const ChatOptions& options, ChatStats& stats) const;
     static Failure failure_of(const Reply& reply);
@@ -143,7 +158,7 @@ private:
     static Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
                       const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
                       int read_seconds, const std::function<bool(const char*, size_t)>& receive,
-                      const char* cache_wish = "");
+                      const char* cache_wish = "", const std::string& content_type = "application/json");
 
     bool write(std::vector<Slot> slots, std::string& error);
     RemoteServerStatus ask(const RemoteServer& server) const;

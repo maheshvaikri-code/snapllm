@@ -20,6 +20,7 @@
 #include <unistd.h>
 #endif
 
+#include "snapllm/cpu_threads.h"
 #include "snapllm/server.h"
 #include "snapllm/log_line.h"
 #include "snapllm/server_limits.h"
@@ -795,6 +796,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
+    speech_ = std::make_unique<SpeechEngine>();
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
     remote_->set_cloud_allowed(config_.cloud_providers);
@@ -1111,6 +1113,11 @@ ModelChoice SnapLLMServer::pick_text_models(
                             "/v1/completions, /v1/responses, /v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
             return {};
         }
+        if (const auto kind = speech_->find(request.requested_model); kind && caller.may_use(request.requested_model)) {
+            send_error(res, "The model '" + request.requested_model + "' is for speech. Use it with /v1/audio/" +
+                                (*kind == SpeechKind::Listens ? "transcriptions" : "speech"), "route_rejected", 422);
+            return {};
+        }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, text_models(), caller).models.empty()) {
             send_error(res, "This API key may not use models of cloud providers", "permission_error", 403);
@@ -1219,6 +1226,13 @@ void SnapLLMServer::run_with_fallback(
         }
         return false;
     };
+    /// Nobody waits for the reply, so no other model has to do the work, or gets to see the request.
+    const auto client_left = [&] {
+        if (stats.error_status != 499 && (!attempt.wanted || attempt.wanted())) return false;
+        stats.error = "The client has gone";
+        stats.error_status = 499;
+        return true;
+    };
 
     std::vector<std::string> models;
     {
@@ -1230,6 +1244,7 @@ void SnapLLMServer::run_with_fallback(
     std::vector<std::string> again;
     for (size_t i = 0; i < models.size(); ++i) {
         if (i > 0) {
+            if (client_left()) return;
             model = models[i];
             model_request_started(model);
         }
@@ -1240,6 +1255,7 @@ void SnapLLMServer::run_with_fallback(
     if (!again.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         for (const auto& name : again) {
+            if (client_left()) return;
             model = name;
             model_request_started(model);
             if (try_model()) return;
@@ -1502,7 +1518,7 @@ void SnapLLMServer::setup_middleware() {
          "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; "
          "img-src 'self' blob: data: http://localhost:* http://127.0.0.1:*; "
          "style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; "
-         "worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
+         "media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
          "base-uri 'self'; form-action 'self'"},
         {"X-Frame-Options", "DENY"},
         {"X-Content-Type-Options", "nosniff"},
@@ -1606,7 +1622,7 @@ bool SnapLLMServer::authorize_request(
             return false;
         }
         res.set_header("Access-Control-Allow-Origin", origin);
-        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-SnapLLM-Saved-Reply");
+        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-SnapLLM-Saved-Reply, X-SnapLLM-Model");
         res.set_header("Vary", "Origin");
     }
 
@@ -1820,6 +1836,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/v1/images/generations") {
         handle_images(req, res);
+        return true;
+    }
+    if (path == "/v1/audio/transcriptions") {
+        handle_transcription(req, res);
+        return true;
+    }
+    if (path == "/v1/audio/speech") {
+        handle_speech(req, res);
         return true;
     }
     if (path == "/v1/rerank" || path == "/v2/rerank") {
@@ -2525,6 +2549,12 @@ void SnapLLMServer::setup_routes() {
         }
 #endif
 
+        if (const auto kind = unloaded ? std::nullopt : speech_->find(name)) {
+            unloaded = speech_->unload(name);
+            model_type = *kind == SpeechKind::Listens ? "transcription" : "speech";
+            LogLine() << "[Server] Unloaded speech model: " << name << std::endl;
+        }
+
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded) {
             LogLine() << "[Server] Checking LLM manager for: " << name << std::endl;
@@ -2696,6 +2726,7 @@ void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::R
         return;
     }
     auto models = via.empty() ? text_models(may_use_cloud(caller, req)) : manager_->get_loaded_models();
+    for (auto& name : speech_models()) models.push_back(std::move(name));
     std::string current = manager_->get_current_model();
     int64_t timestamp = get_timestamp();
 
@@ -2803,6 +2834,15 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
                 {"engine", server}, {"device", "remote"}, {"server", server}
             });
         }
+    }
+
+    for (const auto& model : speech_->models()) {
+        const char* type = model.kind == SpeechKind::Listens ? "transcription" : "speech";
+        if (!caller.may_use(model.name) || (!type_filter.empty() && type_filter != type)) continue;
+        models_array.push_back({
+            {"id", model.name}, {"name", model.name}, {"type", type}, {"active", false},
+            {"status", "loaded"}, {"engine", "mtmd"}, {"device", model.on_gpu ? "gpu" : "cpu"}
+        });
     }
 
 #ifdef SNAPLLM_HAS_DIFFUSION
@@ -3578,6 +3618,7 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.operation = "embeddings";
+    attempt.wanted = [&req] { return !req.is_connection_closed(); };
     attempt.texts = texts.size();
     auto guard = guardrails_->check({texts.begin(), texts.end()});
     attempt.bytes = [&] {
@@ -3605,6 +3646,10 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
     run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
+}
+
+bool SnapLLMServer::came_in_circle(const httplib::Request& req) const {
+    return is_circle(req.get_header_value(RemoteServers::kViaHeader), instance_id_);
 }
 
 void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Response& res) {
@@ -3664,6 +3709,7 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
     Attempt attempt;
     attempt.texts = documents.size();
     attempt.operation = "rerank";
+    attempt.wanted = [&req] { return !req.is_connection_closed(); };
     std::vector<std::string_view> texts(documents.begin(), documents.end());
     texts.push_back(query);
     auto guard = guardrails_->check(std::move(texts));
@@ -4735,12 +4781,16 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             detected_type = ModelType::IMAGE_DIFFUSION;
         } else if (model_type_str == "vision" || model_type_str == "vl") {
             detected_type = ModelType::MULTIMODAL_VL;
+        } else if (model_type_str == "transcription") {
+            detected_type = ModelType::AUDIO_STT;
+        } else if (model_type_str == "speech") {
+            detected_type = ModelType::AUDIO_TTS;
         } else if (model_type_str == "video") {
             detected_type = ModelType::VIDEO_DIFFUSION;
         } else {
             send_error(
                 res,
-                "'model_type' must be auto, llm, text, embedding, diffusion, sd, vision, vl, or video");
+                "'model_type' must be auto, llm, text, embedding, diffusion, sd, vision, vl, transcription, speech, or video");
             return;
         }
 
@@ -4764,6 +4814,21 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         }
         if (!mmproj_path.empty() && !fs::exists(mmproj_path)) {
             send_error(res, "Vision projector not found: " + mmproj_path, "not_found", 404);
+            return;
+        }
+        const bool wants_speech = detected_type == ModelType::AUDIO_STT || detected_type == ModelType::AUDIO_TTS;
+        if (const auto kind = mmproj_path.empty() ? std::nullopt : SpeechEngine::kind_of(mmproj_path)) {
+            load_speech_model({name, path, mmproj_path}, *kind, requested_gpu_layers, body, res);
+            return;
+        }
+        if (wants_speech) {
+            send_error(res, mmproj_path.empty() ? "Models for speech have a second file. Name it in 'mmproj_path'"
+                                                : "The file in 'mmproj_path' is not one for speech");
+            return;
+        }
+        if (speech_->find(name)) {
+            send_error(res, "A speech model with this name is loaded. Choose another name, or unload it first",
+                       "name_in_use", 409);
             return;
         }
 #ifdef SNAPLLM_HAS_MULTIMODAL
@@ -4961,6 +5026,42 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
     }
 }
 
+void SnapLLMServer::load_speech_model(const SpeechFiles& files, SpeechKind kind, int gpu_layers,
+                                      const json& body, httplib::Response& res) {
+    int threads = 4;
+    std::string error;
+    if (!read_bounded_integer(body, "n_threads", 4, 1, 256, threads, error)) {
+        send_error(res, error);
+        return;
+    }
+    if (manager_->is_loaded(files.name)) {
+        send_error(res, "A model with this name is loaded. Choose another name, or unload it first", "name_in_use", 409);
+        return;
+    }
+    // A model that speaks is tried at once, which needs its turn like every request
+    if (!acquire_inference_gate(config_.timeout_seconds * 1000, files.name)) {
+        send_error(res, "Server busy - too many concurrent inference requests. Please retry.", "server_busy", 503);
+        return;
+    }
+    const InferenceGateGuard gate_guard(true, [&] { release_inference_gate(files.name); });
+    const auto start = std::chrono::steady_clock::now();
+    manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
+    error = speech_->load(files.name, files.path, files.projector_path, gpu_layers, inference_threads(threads));
+    if (!error.empty()) {
+        LogLine(std::cerr) << "[Server] Speech model '" << files.name << "': " << error << std::endl;
+        send_error(res, error, "load_failed", 422);
+        return;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    LogLine() << "[Server] Speech model '" << files.name << "' loaded in " << ms << "ms" << std::endl;
+    send_json(res, dump_response({
+        {"status", "success"}, {"message", "Model loaded: " + files.name}, {"model", files.name},
+        {"model_type", model_type_to_string(kind == SpeechKind::Listens ? ModelType::AUDIO_STT : ModelType::AUDIO_TTS)},
+        {"load_time_ms", ms}, {"cache_only", false},
+        {"strategy", gpu_layers == 0 ? "cpu" : (gpu_layers == 999 ? "gpu" : "auto")},
+        {"n_gpu_layers", gpu_layers}, {"active", false}}), 201);
+}
+
 void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Response& res) {
     try {
         json body = json::parse(req.body);
@@ -4979,7 +5080,7 @@ void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Re
         }
 
         const ModelType made_for = manager_->get_model_type(name);
-        if (made_for == ModelType::EMBEDDING || made_for == ModelType::RANKING) {
+        if (made_for == ModelType::EMBEDDING || made_for == ModelType::RANKING || speech_->find(name)) {
             send_error(res, "The model '" + name + "' cannot write text, so it cannot be the active model",
                        "invalid_request_error", 422);
             return;
@@ -5054,6 +5155,12 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
             LogLine() << "[Server] Unloaded vision model: " << name << std::endl;
         }
 #endif
+
+        if (const auto kind = unloaded ? std::nullopt : speech_->find(name)) {
+            unloaded = speech_->unload(name);
+            model_type = *kind == SpeechKind::Listens ? "transcription" : "speech";
+            LogLine() << "[Server] Unloaded speech model: " << name << std::endl;
+        }
 
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded && manager_->is_loaded(name)) {
