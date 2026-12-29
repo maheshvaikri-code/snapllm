@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Security:** a prompt for a picture could name any `.safetensors` or `.ckpt` file on the computer with
+  `<lora:path:1>`, and the server mixed it into the loaded image model. This is now normal text.
+- **Security:** prompts for pictures can have at most 8,000 bytes, and their first 1,200 tokens are used. 1 MB kept the
+  server busy for minutes, and a prompt with the word `BREAK` many times could end it.
+- The second picture could end the server when parts of an image model move between main memory and the GPU, as with
+  smaller models of several files. Two libraries disagreed on the layout of their data.
+- Too little memory for a picture is an error now. It could end the server.
+- SD3 models could read past the end of a list when a long prompt was split differently for their text models.
+- On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
+  longer does; delete `sd_debug.log` in that folder.
+- Add `/v1/images/generations`, so that apps made for OpenAI can create pictures with your image models.
+- Image models are no longer loaded again for each picture. Models of several files, such as FLUX and SD3,
+  could make only one. Image models now need their memory until you unload them.
+- The list of models no longer waits until a picture is finished.
+- Loading an image model of several files again under the same name no longer takes its memory twice.
+- A picture made with a random seed now says which one it was. A size that the model cannot do is an error 400.
+- Chats without `stream` end when the client closes the connection. They kept the model busy until they were complete.
+  This includes clients that close only their sending side (`shutdown(SHUT_WR)`) and then wait for the reply.
 - Replies of connected servers that break off count toward token limits, also without `stream` and in `/v1/messages`.
 - Errors in a stream of `/v1/chat/completions` have a `code`, like other errors.
 - Add `/v1/completions`, which code editors use to suggest what comes next. With `suffix`, a code model

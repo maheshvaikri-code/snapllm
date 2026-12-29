@@ -133,6 +133,9 @@ endforeach()
 # =============================================================================
 # Add Subdirectories
 # =============================================================================
+# stable-diffusion.cpp needs longer names of tensors. All parts must agree, or they read the wrong fields of a tensor.
+add_compile_definitions(GGML_MAX_NAME=128)
+
 add_subdirectory(external)
 add_subdirectory(src)
 

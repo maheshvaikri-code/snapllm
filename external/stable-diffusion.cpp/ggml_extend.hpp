@@ -16,6 +16,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1945,20 +1946,31 @@ public:
                  bool free_compute_buffer_immediately = true,
                  struct ggml_tensor** output          = nullptr,
                  struct ggml_context* output_ctx      = nullptr) {
+        // SnapLLM: too little memory ended the program, or went on with a result that was never computed.
+        // generate_image catches this.
+        const auto fail = [&](const char* what) {
+            free_compute_buffer();
+            throw std::runtime_error(get_desc() + ": " + what);
+        };
         if (!offload_params_to_runtime_backend()) {
-            LOG_ERROR("%s offload params to runtime backend failed", get_desc().c_str());
-            return;
+            fail("not enough memory for the model");
         }
-        alloc_compute_buffer(get_graph);
+        if (!alloc_compute_buffer(get_graph)) {
+            fail("not enough memory");
+        }
         reset_compute_ctx();
         struct ggml_cgraph* gf = get_compute_graph(get_graph);
-        GGML_ASSERT(ggml_gallocr_alloc_graph(compute_allocr, gf));
+        if (!ggml_gallocr_alloc_graph(compute_allocr, gf)) {
+            fail("not enough memory");
+        }
         copy_data_to_backend_tensor();
         if (ggml_backend_is_cpu(runtime_backend)) {
             ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
         }
 
-        ggml_backend_graph_compute(runtime_backend, gf);
+        if (ggml_backend_graph_compute(runtime_backend, gf) != GGML_STATUS_SUCCESS) {
+            fail("the computation failed");
+        }
 #ifdef GGML_PERF
         ggml_graph_print(gf);
 #endif

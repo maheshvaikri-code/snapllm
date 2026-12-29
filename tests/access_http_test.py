@@ -205,7 +205,7 @@ def check_teams(server):
 
     status, reply, _ = call("POST", path + "/" + team, {"enabled": False, "requests_per_minute": 0}, ADMIN)
     check(status == 200 and reply["team"]["allowed_models"] == ["shared"], "a change keeps the rest", reply)
-    for endpoint in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/api/v1/generate",
+    for endpoint in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/api/v1/generate",
                      "/api/v1/generate/batch", "/api/v1/vision/generate", "/api/v1/diffusion/generate"):
         status, reply, _ = call("POST", endpoint, {}, first)
         check(status == 403 and "paused" in json.dumps(reply), "a paused team", (endpoint, reply))
@@ -2560,12 +2560,18 @@ def check_completions(binary, home):
         check(ask("one", "near/cut")[0] == 502 and "error" in ask("one", "near/cut", stream=True)[1], "a reply that breaks off")
         after = used()
         check(after["requests"] == before["requests"] + 2 and after["output_tokens"] > before["output_tokens"], "it counts for limits", (before, after))
-        quick = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
-        quick.request("POST", path, json.dumps({"model": "near/endless", "prompt": "x", "max_tokens": 4000}),
-                      {"Authorization": "Bearer " + ADMIN, "Content-Type": "application/json"})
-        time.sleep(0.5)
-        quick.close()
-        check(other.cancelled.wait(10), "a request that nobody waits for ends")
+        chat = {"messages": [{"role": "user", "content": "x"}], "max_tokens": 4000}
+        for target, body in ((path, {"prompt": "x", "max_tokens": 4000}), ("/v1/chat/completions", chat), ("/v1/messages", chat),
+                             ("/v1/chat/completions", {**chat, "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}]}),
+                             ("/v1/responses", {"input": "x"})):
+            other.cancelled.clear()
+            quick = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+            quick.request("POST", target, json.dumps({"model": "near/endless", **body}),
+                          {"Authorization": "Bearer " + ADMIN, "Content-Type": "application/json"})
+            time.sleep(0.3)
+            check(not other.cancelled.is_set(), "it runs while someone waits", target)
+            quick.close()
+            check(other.cancelled.wait(10), "a request that nobody waits for ends", target)
         call("/api/v1/routes", {"name": "code", "models": ["plain", "near/org/chat"]})
         check(ask("one", "code", suffix="two")[1].get("model") == "near/org/chat", "a route goes on to a model that can")
         call("/api/v1/servers", {"name": "far", "url": second.url, "api_key": OtherServer.KEY})
@@ -2958,6 +2964,31 @@ def check_documented_roles(server):
         call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
 
 
+def check_images(server):
+    """What can be checked without an image model, which would be too large here."""
+    path, old = "/v1/images/generations", "/api/v1/diffusion/generate"
+
+    def ask(target, **body):
+        return server.call("POST", target, body, ADMIN)[:2]
+
+    status, reply = ask(path, prompt="A cat")
+    if status == 501:
+        return  # This build has no image models
+    check(status == 400 and "No diffusion model loaded" in reply["error"]["message"], "no image model", reply)
+    for seed in (None, -5, 3, 2**64 - 1):
+        status, reply = ask(old, prompt="A cat", seed=seed)
+        check(status == 400 and "No diffusion model loaded" in reply["error"]["message"], "first endpoint", (seed, reply))
+    check("'seed'" in ask(old, prompt="A cat", seed=1.5)[1]["error"]["message"], "a seed that is not whole")
+    check(ask(path, prompt="A cat", model="nobody")[0] == 404, "unknown image model")
+    for bad in ({}, {"prompt": 5}, {"prompt": "x", "n": 11}, {"prompt": "x", "size": "big"}, {"prompt": "x", "stream": True},
+                {"prompt": "x", "output_format": "webp"}, {"prompt": "x" * 8001}):
+        status, reply = ask(path, **bad)
+        check(status == 400 and "No diffusion" not in reply["error"]["message"], "bad image request", (str(bad)[:80], reply))
+    status, reply = ask(old, prompt="x" * 8001)
+    check(status == 400 and "No diffusion" not in reply["error"]["message"], "a prompt that is too long", reply)
+    check(server.call("POST", path, {"prompt": "x"})[0] == 401, "an API key is needed")
+
+
 def check_contexts(server):
     """A document that is read once, asked about, moved and deleted. Also the smaller endpoints."""
     def call(method, path, body=None):
@@ -3134,6 +3165,7 @@ def main():
                 check_connected_snapllm(server, binary, home)
                 check_local_guardrails(server)
                 check_contexts(server)
+                check_images(server)
             finally:
                 server.stop()
 
@@ -3168,7 +3200,7 @@ def main():
             # Image and vision models are too large for this test
             documented.check_unanswered({
                 ("GET", "/api/v1/images/{filename}"), ("GET", "/api/v1/videos/{video_id}/{filename}"),
-                ("POST", "/api/v1/diffusion/generate"), ("POST", "/api/v1/vision/generate"),
+                ("POST", "/api/v1/diffusion/generate"), ("POST", "/v1/images/generations"), ("POST", "/api/v1/vision/generate"),
                 ("POST", "/api/v1/diffusion/video"), ("POST", "/api/v1/models/cache/clear")})  # Not available yet
     finally:
         if failures:

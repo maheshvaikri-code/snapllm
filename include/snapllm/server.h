@@ -39,6 +39,7 @@
  *   POST /api/v1/models/cache/clear   - Clear cache
  *   POST /api/v1/generate             - Text generation (non-chat)
  *   POST /api/v1/generate/batch       - Batch text generation
+ *   POST /v1/images/generations       - Create pictures (OpenAI, if enabled)
  *   POST /api/v1/diffusion/generate   - Image generation (if enabled)
  *   POST /api/v1/diffusion/video      - Video generation (if enabled)
  *   POST /api/v1/vision/generate      - Vision/multimodal (if enabled)
@@ -69,6 +70,7 @@
 #include "remote_servers.h"
 #include "alerts.h"
 #include "guardrails.h"
+#include "image_request.h"
 #include "reply_cache.h"
 #include "request_router.h"
 #include "sign_on.h"
@@ -76,6 +78,7 @@
 #include "cache_precision.h"
 #include <string>
 #include <memory>
+#include <optional>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -522,6 +525,11 @@ private:
     void handle_generate_batch(const httplib::Request& req, httplib::Response& res);
 
     // Diffusion (Image/Video Generation)
+    struct Pictures;
+    std::optional<Pictures> make_pictures(ImageRequest request, const httplib::Request& req, const Caller& caller,
+                                          httplib::Response& res);
+    std::optional<std::string> save_picture(const std::string& png, httplib::Response& res);
+    void handle_images(const httplib::Request& req, httplib::Response& res);
     void handle_diffusion_generate(const httplib::Request& req, httplib::Response& res);
     void handle_diffusion_video(const httplib::Request& req, httplib::Response& res);
 

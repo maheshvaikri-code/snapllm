@@ -1148,6 +1148,10 @@ public:
     }
 
     std::string apply_loras_from_prompt(const std::string& prompt) {
+        // SnapLLM: without a folder for LoRAs, <lora:name:1> would open any file on the computer.
+        if (lora_model_dir.empty()) {
+            return prompt;
+        }
         auto result_pair                                = extract_and_remove_lora(prompt);
         std::unordered_map<std::string, float> lora_f2m = result_pair.first;  // lora_name -> multiplier
 
@@ -3106,11 +3110,16 @@ sd_image_t* generate_image_internal(sd_ctx_t* sd_ctx,
     return result_images;
 }
 
+int sd_get_size_multiple(const sd_ctx_t* sd_ctx) {
+    return sd_version_is_dit(sd_ctx->sd->version) ? 16 : 64;
+}
+
+static sd_image_t* generate_image_in(ggml_context* work_ctx, sd_ctx_t* sd_ctx, const sd_img_gen_params_t* sd_img_gen_params);
+
 sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* sd_img_gen_params) {
     sd_ctx->sd->vae_tiling_params = sd_img_gen_params->vae_tiling_params;
     int width                     = sd_img_gen_params->width;
     int height                    = sd_img_gen_params->height;
-    int vae_scale_factor          = sd_ctx->sd->get_vae_scale_factor();
     if (sd_version_is_dit(sd_ctx->sd->version)) {
         if (width % 16 || height % 16) {
             LOG_ERROR("Image dimensions must be must be a multiple of 16 on each axis for %s models. (Got %dx%d)",
@@ -3142,6 +3151,21 @@ sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* sd_img_g
         LOG_ERROR("ggml_init() failed");
         return nullptr;
     }
+
+    // SnapLLM: too little memory is an error and not the end of the program.
+    try {
+        return generate_image_in(work_ctx, sd_ctx, sd_img_gen_params);
+    } catch (const std::exception& error) {
+        LOG_ERROR("%s", error.what());
+        ggml_free(work_ctx);
+        return nullptr;
+    }
+}
+
+static sd_image_t* generate_image_in(ggml_context* work_ctx, sd_ctx_t* sd_ctx, const sd_img_gen_params_t* sd_img_gen_params) {
+    int width            = sd_img_gen_params->width;
+    int height           = sd_img_gen_params->height;
+    int vae_scale_factor = sd_ctx->sd->get_vae_scale_factor();
 
     int64_t seed = sd_img_gen_params->seed;
     if (seed < 0) {

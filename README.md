@@ -108,6 +108,7 @@ until an admin allows them.
 | **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
+| **Pictures for OpenAI apps** (new) | `/v1/images/generations` creates pictures with your own image models. [Details](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
@@ -469,6 +470,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Suggestions for editors** (28 December, one run): with 1,000 tokens of code around the cursor and
   Qwen2.5-Coder 0.5B (Q8_0), the first suggestion of up to 16 tokens took 155 ms. After each further letter
   it took 79 ms, because the code before the cursor stays in memory.
+- **Pictures** (28 December, one run): Stable Diffusion 1.5 (Q4_0) made a picture of 512 × 512 pixels with 20 steps
+  in 14.9 s.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -875,6 +878,7 @@ A key has a role: user, viewer, operator or admin; see
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| POST | `/v1/images/generations` | Create pictures (OpenAI), see [the guide](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
 | POST | `/api/v1/diffusion/generate` | Generate images |
 
 #### Documents

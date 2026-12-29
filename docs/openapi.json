@@ -329,6 +329,38 @@
         }
       }
     },
+    "/v1/images/generations": {
+      "post": {
+        "tags": ["Images"],
+        "operationId": "createImages",
+        "summary": "Create pictures, for apps made for OpenAI",
+        "description": "With image models on this computer. `quality` chooses the number of steps. Without a model, one that is loaded is used. Settings of OpenAI that are not listed here are ignored.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/PicturesRequest"},
+              "example": {"model": "sd15", "prompt": "A lighthouse at dawn", "size": "512x512"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pictures",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Pictures"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "501": {"$ref": "#/components/responses/501"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/v1/rerank": {
       "post": {
         "tags": ["Chat"],
@@ -4785,12 +4817,76 @@
           "parallel_sequences": {"type": "integer"}
         }
       },
+      "PicturesRequest": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 8000},
+          "model": {"type": ["string", "null"], "description": "An image model that is loaded, or a route"},
+          "n": {"type": ["integer", "null"], "description": "How many pictures", "minimum": 1, "maximum": 10, "default": 1},
+          "size": {
+            "type": ["string", "null"],
+            "description": "auto, or width and height such as 1024x1024. Both must be multiples of 64; FLUX and SD3 also take multiples of 16",
+            "default": "auto"
+          },
+          "quality": {
+            "enum": ["auto", "low", "medium", "high", "xhigh", "max", "standard", "hd", null],
+            "description": "Better ones take longer",
+            "default": "auto"
+          },
+          "output_format": {"enum": ["png", "jpeg", null], "default": "png"},
+          "output_compression": {"type": ["integer", "null"], "description": "Quality of a JPEG", "minimum": 0, "maximum": 100, "default": 95},
+          "response_format": {
+            "enum": ["b64_json", "url", null],
+            "description": "With url, the server keeps the pictures. Opening the address needs an API key",
+            "default": "b64_json"
+          },
+          "background": {"enum": ["auto", "opaque", null]},
+          "stream": {"enum": [false, null]},
+          "negative_prompt": {"type": ["string", "null"], "description": "Not in the OpenAI API: what the pictures should not show", "maxLength": 8000},
+          "steps": {"type": ["integer", "null"], "description": "Not in the OpenAI API: used instead of `quality`", "minimum": 1, "maximum": 150},
+          "cfg_scale": {
+            "type": ["number", "null"],
+            "description": "Not in the OpenAI API: how closely the pictures follow the prompt",
+            "minimum": 0,
+            "maximum": 30
+          },
+          "seed": {
+            "type": ["integer", "null"],
+            "description": "Not in the OpenAI API: the same number repeats a picture. -1 chooses one",
+            "minimum": -1,
+            "default": -1
+          }
+        }
+      },
+      "Pictures": {
+        "type": "object",
+        "required": ["created", "data", "model", "background", "output_format", "size", "seed"],
+        "properties": {
+          "created": {"type": "integer"},
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "b64_json": {"type": "string", "description": "The file as base64"},
+                "url": {"type": "string", "format": "uri"}
+              }
+            }
+          },
+          "model": {"type": "string"},
+          "background": {"const": "opaque"},
+          "output_format": {"enum": ["png", "jpeg"]},
+          "size": {"type": "string"},
+          "seed": {"type": "integer", "description": "Of the first picture. The next ones count on from it"}
+        }
+      },
       "ImageRequest": {
         "type": "object",
         "required": ["prompt"],
         "properties": {
-          "prompt": {"type": "string", "minLength": 1},
-          "negative_prompt": {"type": "string", "description": "What the image should not show"},
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 8000},
+          "negative_prompt": {"type": "string", "description": "What the image should not show", "maxLength": 8000},
           "model": {"type": "string"},
           "width": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 512},
           "height": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 512},
@@ -4802,7 +4898,7 @@
             "maximum": 30,
             "default": 7
           },
-          "seed": {"type": "integer", "description": "-1 chooses one", "default": -1}
+          "seed": {"type": ["integer", "null"], "description": "-1 chooses one", "default": -1}
         }
       },
       "GeneratedImage": {

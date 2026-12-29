@@ -125,7 +125,10 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 if (NOT SD_USE_SYSTEM_GGML)
     # see https://github.com/ggerganov/ggml/pull/682
-    add_definitions(-DGGML_MAX_NAME=128)
+    # SnapLLM: the CMakeLists.txt at the top sets it for all parts
+    if (NOT TARGET ggml)
+        add_definitions(-DGGML_MAX_NAME=128)
+    endif()
 endif()
 
 # deps

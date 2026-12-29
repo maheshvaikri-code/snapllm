@@ -1372,6 +1372,7 @@ bool SnapLLMServer::start() {
     std::cout << "    POST /v1/completions              - Go on with a text, or fill a gap (OpenAI)\n";
     std::cout << "    POST /v1/responses                - Responses API (OpenAI)\n";
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
+    std::cout << "    POST /v1/images/generations       - Create pictures (OpenAI)\n";
     std::cout << "    POST /v1/rerank                   - Sort texts by how well they answer (Cohere, Jina)\n";
     std::cout << "    GET/POST /api/v1/collections      - Documents that can be searched\n";
     std::cout << "    POST /v1/messages                 - Messages API (Anthropic/Claude Code)\n";
@@ -1782,6 +1783,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/v1/embeddings") {
         handle_embeddings(req, res);
+        return true;
+    }
+    if (path == "/v1/images/generations") {
+        handle_images(req, res);
         return true;
     }
     if (path == "/v1/rerank" || path == "/v2/rerank") {
@@ -2617,6 +2622,12 @@ json unused_settings(const json& body) {
     return unused;
 }
 
+/// For replies without a stream. Whoever closes the connection does not wait any more.
+bool still_wanted(const httplib::Request& req, ChatStats& stats) {
+    if (req.is_connection_closed()) stats.client_left = true;
+    return !stats.client_left;
+}
+
 /// A failed reply counts for limits if a part of it was written or has to be paid.
 bool counts_for_limits(const ChatStats& stats) {
     return stats.error.empty() || stats.cost > 0.0 || stats.generated_tokens > 0;
@@ -3151,13 +3162,13 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                     if (is_done) text += utf8.finish();
                     if (!has_tools) {
                         result += stop_filter.push(text, is_done);
-                        return !stop_filter.complete();
+                        return still_wanted(req, stats) && !stop_filter.complete();
                     }
                     text = think_filter.push(text);
                     if (is_done) text += think_filter.finish();
                     add_parts(stop_filter.push(parser.push(text)));
                     if (is_done) add_parts(stop_filter.push(parser.finish(), true));
-                    return !parser.complete() && !stop_filter.complete() &&
+                    return still_wanted(req, stats) && !parser.complete() && !stop_filter.complete() &&
                            !(one_call && !tool_calls.empty());
                 },
                 options, stats, current_model);
@@ -3452,7 +3463,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             ResponsesWriter writer(*asked, get_timestamp(), new_id, {});
             ChatStats stats;
             std::string model;
-            const json reply = run(writer, [] { return true; }, stats, model);
+            const json reply = run(writer, [&req] { return !req.is_connection_closed(); }, stats, model);
             if (!stats.error.empty()) {
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
                            stats.error_status);
@@ -4127,7 +4138,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     if (is_done) text += think_filter.push(utf8.finish()) + think_filter.finish();
                     add_parts(stop_filter.push(parser.push(text)));
                     if (is_done) add_parts(stop_filter.push(parser.finish(), true));
-                    return !parser.complete() && !stop_filter.complete();
+                    return still_wanted(req, stats) && !parser.complete() && !stop_filter.complete();
                 },
                 options, stats, current_model);
             if (!stats.error.empty()) {
@@ -5746,177 +5757,237 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
 // Diffusion Endpoints (Image/Video Generation)
 // ============================================================================
 
-void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httplib::Response& res) {
+#ifdef SNAPLLM_HAS_DIFFUSION
+struct SnapLLMServer::Pictures {
+    std::string model;
+    ImageSize size;
+    int64_t seed = 0;                 ///< Of the first one. The next ones count on from it
+    double seconds = 0.0;
+    std::vector<std::string> files;   ///< PNG or JPEG
+};
+
+/// Makes the pictures of a request that was checked. Otherwise, the error is in `res`.
+std::optional<SnapLLMServer::Pictures> SnapLLMServer::make_pictures(
+    ImageRequest request, const httplib::Request& req, const Caller& caller, httplib::Response& res) {
+    auto* bridge = get_diffusion_bridge(config_.workspace_root);
+    Pictures pictures;
+    const auto loaded = bridge->get_loaded_models();
+    if (!request.model.empty()) {
+        pictures.model = request.model;
+        const auto choice = resolve_model(request.model, loaded, caller);
+        if (choice.problem == ModelChoice::Problem::NotAllowed) {
+            send_choice_error(choice, res);
+            return std::nullopt;
+        }
+        if (!choice.models.empty()) pictures.model = arrange(choice).front();
+    } else {
+        const auto usable = std::find_if(loaded.begin(), loaded.end(),
+            [&](const std::string& name) { return caller.may_use(name); });
+        if (usable == loaded.end()) {
+            send_error(res, loaded.empty() ? "No diffusion model loaded"
+                : "None of the image models that this API key may use is loaded", "no_model", 400);
+            return std::nullopt;
+        }
+        pictures.model = *usable;
+    }
+    const auto info = bridge->get_model_info(pictures.model);
+    if (!info) {
+        send_error(res, "Diffusion model not loaded: " + pictures.model, "model_not_found", 404);
+        return std::nullopt;
+    }
+
+    const auto defaults = image_defaults(
+        info->architecture, info->model_path.empty() ? info->diffusion_model_path : info->model_path, request.effort);
+    pictures.size = request.width > 0 ? ImageSize{request.width, request.height} : info->default_size;
+    // All of them are in memory before the reply starts
+    if (static_cast<uint64_t>(pictures.size.width) * static_cast<uint64_t>(pictures.size.height) *
+            static_cast<uint64_t>(request.count) > limits::kMaximumImagePixels) {
+        send_error(res, "These are too many pixels for one request. Ask for fewer or smaller images");
+        return std::nullopt;
+    }
+    if (!guard_local({&request.prompt, &request.negative_prompt}, res)) return std::nullopt;
+
+    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
+        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
+                   "server_busy", 503);
+        return std::nullopt;
+    }
+    const InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
+
+    // Chosen here, so that the reply can say which one it was
+    pictures.seed = request.seed >= 0 ? request.seed : static_cast<int64_t>(std::random_device{}() & 0x7fffffffU);
+    ImageGenerationParams params;
+    params.prompt = request.prompt;
+    params.negative_prompt = request.negative_prompt;
+    params.size = pictures.size;
+    params.steps = request.steps > 0 ? request.steps : defaults.steps;
+    params.cfg_scale = request.cfg_scale >= 0.0f ? request.cfg_scale : defaults.cfg_scale;
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto finish = [&] {
+        pictures.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        UsageAmount used;  // Image models do not count tokens
+        used.requests = 1;
+        used.latency_ms = pictures.seconds * 1000.0;
+        record_usage(caller, pictures.model, used);
+    };
+    for (int i = 0; i < request.count; ++i) {
+        if (req.is_connection_closed()) {  // One picture cannot be stopped, but the next ones can
+            if (i > 0) finish();
+            send_error(res, "The client has closed the connection", "client_closed_request", 499);
+            return std::nullopt;
+        }
+        params.seed = pictures.seed + i;
+        const GenerationResult result = bridge->generate_image(pictures.model, params);
+        if (!result.success) {
+            if (i > 0) finish();
+            if (result.wrong_size) {
+                send_error(res, result.error_message);
+            } else if (!bridge->get_model_info(pictures.model)) {  // Someone has unloaded it meanwhile
+                send_error(res, "Diffusion model not loaded: " + pictures.model, "model_not_found", 404);
+            } else {
+                send_error(res, result.error_message, "generation_failed", 500);
+            }
+            return std::nullopt;
+        }
+        auto file = DiffusionBridge::encode_image(result.images.front(), result.image_size,
+                                                  request.jpeg ? request.jpeg_quality : 0);
+        if (file.empty()) {
+            finish();
+            send_error(res, "The image could not be written", "save_failed", 500);
+            return std::nullopt;
+        }
+        pictures.files.push_back(std::move(file));
+    }
+    finish();
+    return pictures;
+}
+
+/// Saves a PNG. Returns its path on this server, or nothing with the error in `res`.
+std::optional<std::string> SnapLLMServer::save_picture(const std::string& png, httplib::Response& res) {
+    const fs::path folder = fs::path(config_.workspace_root) / "images";
+    const std::string name = generate_completion_id() + ".png";
+    std::error_code error;
+    fs::create_directories(folder, error);
+    std::ofstream file(folder / name, std::ios::binary);
+    file.write(png.data(), static_cast<std::streamsize>(png.size()));
+    file.close();
+    if (!file) {
+        send_error(res, "Failed to save generated image", "save_failed", 500);
+        return std::nullopt;
+    }
+    LogLine() << "[Server] Image saved: " << name << std::endl;
+    return "/api/v1/images/" + name;
+}
+
+/// The address of this server as the client knows it.
+static std::string address_for(const httplib::Request& req) {
+    const std::string host = req.get_header_value("Host");
+    const bool https = req.get_header_value("X-Forwarded-Proto") == "https";  // Behind a proxy
+    return std::string(https ? "https://" : "http://") + (host.empty() ? "localhost:6930" : host);
+}
+#endif
+
+void SnapLLMServer::handle_images(const httplib::Request& req, httplib::Response& res) {
 #ifdef SNAPLLM_HAS_DIFFUSION
     const Caller caller = identify(req);
     total_requests_++;
-
-    // === INFERENCE GATE ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
-    InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
-
     try {
-        json body = json::parse(req.body);
-        if (!body.is_object()) {
-            send_error(res, "Request body must be a JSON object");
+        ImageRequest request;
+        std::string error;
+        if (!read_image_request(json::parse(req.body), request, error)) {
+            send_error(res, error);
             return;
         }
-
-        std::string validation_error;
-        std::string prompt;
-        std::string negative_prompt;
-        std::string model;
-        if (!read_bounded_string(
-                body, "prompt", "", limits::kMaximumPromptBytes,
-                false, prompt, validation_error) ||
-            !read_bounded_string(
-                body, "negative_prompt", "", limits::kMaximumPromptBytes,
-                true, negative_prompt, validation_error) ||
-            !read_bounded_string(
-                body, "model", "", limits::kMaximumStringBytes,
-                true, model, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-
-        int width = 0;
-        int height = 0;
-        int steps = 0;
-        if (!read_bounded_integer(
-                body, "width", 512,
-                limits::kMinimumImageDimension, limits::kMaximumImageDimension,
-                width, validation_error) ||
-            !read_bounded_integer(
-                body, "height", 512,
-                limits::kMinimumImageDimension, limits::kMaximumImageDimension,
-                height, validation_error) ||
-            !read_bounded_integer(
-                body, "steps", 20,
-                limits::kMinimumDiffusionSteps, limits::kMaximumDiffusionSteps,
-                steps, validation_error) ||
-            !limits::is_valid_diffusion_request(width, height, steps)) {
-            if (validation_error.empty()) {
-                validation_error = "Image dimensions exceed the pixel limit";
+        const auto pictures = make_pictures(request, req, caller, res);
+        if (!pictures) return;
+        json data = json::array();
+        for (const auto& file : pictures->files) {
+            if (request.url) {
+                const auto path = save_picture(file, res);
+                if (!path) return;
+                data.push_back({{"url", address_for(req) + *path}});
+            } else {
+                data.push_back({{"b64_json", encryption::to_base64(file)}});
             }
-            send_error(res, validation_error);
-            return;
         }
-        float cfg_scale = 0.0f;
-        if (!read_bounded_float(body, "cfg_scale", 7.0, 0.0, 30.0, cfg_scale, validation_error)) {
-            send_error(res, validation_error);
-            return;
-        }
-        int64_t seed = body.value("seed", -1);
-
-        // Use shared diffusion bridge
-        auto* diffusion_bridge = get_diffusion_bridge(config_.workspace_root);
-
-        // Check if model is loaded
-        if (!model.empty()) {
-            const auto choice = resolve_model(model, diffusion_bridge->get_loaded_models(), caller);
-            if (choice.problem == ModelChoice::Problem::NotAllowed) {
-                send_choice_error(choice, res);
-                return;
-            }
-            if (!choice.models.empty()) model = arrange(choice).front();
-        } else {
-            const auto loaded = diffusion_bridge->get_loaded_models();
-            const auto usable = std::find_if(loaded.begin(), loaded.end(),
-                [&](const std::string& name) { return caller.may_use(name); });
-            if (usable == loaded.end()) {
-                send_error(res, loaded.empty() ? "No diffusion model loaded"
-                    : "None of the image models that this API key may use is loaded", "no_model", 400);
-                return;
-            }
-            model = *usable;
-        }
-
-        if (!diffusion_bridge->is_model_loaded(model)) {
-            send_error(res, "Diffusion model not loaded: " + model, "model_not_found", 404);
-            return;
-        }
-
-        if (!guard_local({&prompt, &negative_prompt}, res)) return;
-        ImageGenerationParams params;
-        params.prompt = prompt;
-        params.negative_prompt = negative_prompt;
-        params.size = {width, height};
-        params.steps = steps;
-        params.cfg_scale = cfg_scale;
-        params.seed = seed;
-
-        auto start_time = std::chrono::high_resolution_clock::now();
-        GenerationResult result = diffusion_bridge->generate_image(model, params);
-        auto end_time = std::chrono::high_resolution_clock::now();
-
-        double generation_time = std::chrono::duration<double>(end_time - start_time).count();
-
-        if (!result.success) {
-            send_error(res, result.error_message, "generation_failed", 500);
-            return;
-        }
-
-        // Create images directory if it doesn't exist
-        std::string images_dir = config_.workspace_root + "/images";
-        fs::create_directories(images_dir);
-
-        // Generate unique filename and save the image
-        std::string image_filename = generate_completion_id() + ".png";
-        std::string image_path = images_dir + "/" + image_filename;
-        std::string image_url = "/api/v1/images/" + image_filename;
-
-        // Save the first generated image
-        if (!result.images.empty()) {
-            bool saved = diffusion_bridge->save_image(
-                result.images[0],
-                result.image_size,
-                image_path
-            );
-            if (!saved) {
-                send_error(res, "Failed to save generated image", "save_failed", 500);
-                return;
-            }
-            LogLine() << "[Server] Image saved to: " << image_path << std::endl;
-        }
-
-        // Build full URL for frontend (needs base URL)
-        std::string host = req.get_header_value("Host");
-        if (host.empty()) host = "localhost:6930";
-        std::string full_image_url = "http://" + host + image_url;
-
-        // Return images as array (frontend expects this format)
-        json images_array = json::array();
-        images_array.push_back(full_image_url);
-
-        json response = {
-            {"status", "success"},
-            {"images", images_array},
-            {"image_url", image_url},  // Keep for backward compatibility
-            {"prompt", prompt},
-            {"model", model},
-            {"generation_time_s", generation_time},
-            {"seed", params.seed},
-            {"width", width},
-            {"height", height}
-        };
-
-        UsageAmount used;  // Image models do not count tokens
-        used.requests = 1;
-        used.latency_ms = generation_time * 1000.0;
-        record_usage(caller, model, used);
-        send_json(res, dump_response(response));
-
+        send_json(res, json{{"created", get_timestamp()}, {"data", std::move(data)}, {"model", pictures->model},
+                            {"background", "opaque"}, {"output_format", request.jpeg ? "jpeg" : "png"},
+                            {"size", std::to_string(pictures->size.width) + "x" + std::to_string(pictures->size.height)},
+                            {"seed", pictures->seed}}.dump());
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
     } catch (const std::exception& e) {
         send_internal_error(res, "request", e);
     }
 #else
+    (void)req;
+    send_error(res, "Diffusion support not enabled. Build with SNAPLLM_HAS_DIFFUSION=1", "not_supported", 501);
+#endif
+}
+
+void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httplib::Response& res) {
+#ifdef SNAPLLM_HAS_DIFFUSION
+    const Caller caller = identify(req);
+    total_requests_++;
+    try {
+        json body = json::parse(req.body);
+        if (!body.is_object()) {
+            send_error(res, "Request body must be a JSON object");
+            return;
+        }
+        ImageRequest request;
+        std::string error;
+        if (!read_bounded_string(body, "prompt", "", ImageRequest::kMaxPromptBytes, false, request.prompt, error) ||
+            !read_bounded_string(body, "negative_prompt", "", ImageRequest::kMaxPromptBytes, true, request.negative_prompt, error) ||
+            !read_bounded_string(body, "model", "", limits::kMaximumStringBytes, true, request.model, error) ||
+            !read_bounded_integer(body, "width", 512, limits::kMinimumImageDimension, limits::kMaximumImageDimension,
+                                  request.width, error) ||
+            !read_bounded_integer(body, "height", 512, limits::kMinimumImageDimension, limits::kMaximumImageDimension,
+                                  request.height, error) ||
+            !read_bounded_integer(body, "steps", 20, limits::kMinimumDiffusionSteps, limits::kMaximumDiffusionSteps,
+                                  request.steps, error) ||
+            !read_bounded_float(body, "cfg_scale", 7.0, 0.0, 30.0, request.cfg_scale, error)) {
+            send_error(res, error);
+            return;
+        }
+        if (!limits::is_valid_diffusion_request(request.width, request.height, request.steps)) {
+            send_error(res, "Image dimensions exceed the pixel limit");
+            return;
+        }
+        if (const auto seed = body.find("seed"); seed != body.end() && !seed->is_null()) {
+            if (!seed->is_number_integer()) {
+                send_error(res, "'seed' must be an integer");
+                return;
+            }
+            // Unsigned ones could be too large for the other type
+            request.seed = seed->is_number_unsigned()
+                ? static_cast<int64_t>(std::min<uint64_t>(seed->get<uint64_t>(), ImageRequest::kMaxSeed))
+                : std::max<int64_t>(seed->get<int64_t>(), -1);
+        }
+
+        const auto pictures = make_pictures(request, req, caller, res);
+        if (!pictures) return;
+        const auto path = save_picture(pictures->files.front(), res);
+        if (!path) return;
+        send_json(res, dump_response(json{
+            {"status", "success"},
+            {"images", json::array({address_for(req) + *path})},
+            {"image_url", *path},  // Keep for backward compatibility
+            {"prompt", request.prompt},
+            {"model", pictures->model},
+            {"generation_time_s", pictures->seconds},
+            {"seed", pictures->seed},
+            {"width", request.width},
+            {"height", request.height}
+        }));
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body");
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+#else
+    (void)req;
     send_error(res, "Diffusion support not enabled. Build with SNAPLLM_HAS_DIFFUSION=1", "not_supported", 501);
 #endif
 }

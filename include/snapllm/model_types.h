@@ -126,6 +126,7 @@ struct VideoGenerationParams {
 struct GenerationResult {
     ModelType model_type;
     bool success = false;
+    bool wrong_size = false;  ///< The model cannot make images of this size
     std::string error_message;
 
     // Text generation results

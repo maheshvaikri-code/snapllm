@@ -5,6 +5,18 @@
 #include "llm.hpp"
 #include "t5.hpp"
 
+// SnapLLM: every 75 tokens are one more run of the text models, and the results stay in the memory of the picture.
+// BREAK fills up 75 tokens each time, so a short text could need all of that memory, which ends the program.
+static const size_t MAX_TEXT_TOKENS = 1200;
+
+static inline void limit_text(std::vector<int>& tokens, std::vector<float>& weights, size_t most = MAX_TEXT_TOKENS) {
+    if (tokens.size() > most) {
+        LOG_WARN("the prompt is too long, only its first %zu of %zu tokens are used", most, tokens.size());
+        tokens.resize(most);
+        weights.resize(most);
+    }
+}
+
 struct SDCondition {
     struct ggml_tensor* c_crossattn = nullptr;  // aka context
     struct ggml_tensor* c_vector    = nullptr;  // aka y
@@ -196,6 +208,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
 
     std::vector<int> convert_token_to_id(std::string text) {
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);
@@ -245,6 +261,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
         }
 
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);
@@ -330,6 +350,7 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
         // tokens.insert(tokens.begin(), tokenizer.BOS_TOKEN_ID);
         // weights.insert(weights.begin(), 1.0);
 
+        limit_text(tokens, weights);
         tokenizer.pad_tokens(tokens, weights, max_length, padding);
         int offset = pm_version == PM_VERSION_2 ? 2 * num_input_imgs : num_input_imgs;
         for (uint32_t i = 0; i < tokens.size(); i++) {
@@ -376,6 +397,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
         }
 
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);
@@ -425,6 +450,7 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
             weights.insert(weights.end(), curr_tokens.size(), curr_weight);
         }
 
+        limit_text(tokens, weights);
         tokenizer.pad_tokens(tokens, weights, max_length, padding);
 
         // for (int i = 0; i < tokens.size(); i++) {
@@ -863,13 +889,45 @@ struct SD3CLIPEmbedder : public Conditioner {
         }
 
         if (clip_l) {
+            limit_text(clip_l_tokens, clip_l_weights);
             clip_l_tokenizer.pad_tokens(clip_l_tokens, clip_l_weights, max_length, padding);
         }
         if (clip_g) {
+            limit_text(clip_g_tokens, clip_g_weights);
             clip_g_tokenizer.pad_tokens(clip_g_tokens, clip_g_weights, max_length, padding);
         }
         if (t5) {
+            limit_text(t5_tokens, t5_weights);
             t5_tokenizer.pad_tokens(t5_tokens, t5_weights, nullptr, max_length, padding);
+        }
+
+        // SnapLLM: they count tokens differently. The one with fewer blocks was read past its end.
+        if (max_length > 0 && padding) {
+            const size_t length = std::max(std::max(clip_l_tokens.size(), clip_g_tokens.size()), t5_tokens.size());
+            const auto fill     = [&](std::vector<int>& tokens, std::vector<float>& weights, const std::vector<int>& block) {
+                while (tokens.size() < length) {
+                    tokens.insert(tokens.end(), block.begin(), block.end());
+                    weights.insert(weights.end(), block.size(), 1.f);
+                }
+            };
+            std::vector<int> block;  // An empty text
+            std::vector<float> block_weights;
+            if (clip_l) {
+                clip_l_tokenizer.pad_tokens(block, block_weights, max_length, padding);
+                fill(clip_l_tokens, clip_l_weights, block);
+            }
+            if (clip_g) {
+                block.clear();
+                block_weights.clear();
+                clip_g_tokenizer.pad_tokens(block, block_weights, max_length, padding);
+                fill(clip_g_tokens, clip_g_weights, block);
+            }
+            if (t5) {
+                block         = t5_tokenizer.Encode("", true);
+                block_weights = std::vector<float>(block.size(), 1.f);
+                t5_tokenizer.pad_tokens(block, block_weights, nullptr, max_length, padding);
+                fill(t5_tokens, t5_weights, block);
+            }
         }
 
         // for (int i = 0; i < clip_l_tokens.size(); i++) {
@@ -1261,9 +1319,11 @@ struct FluxCLIPEmbedder : public Conditioner {
         }
 
         if (clip_l) {
+            limit_text(clip_l_tokens, clip_l_weights);
             clip_l_tokenizer.pad_tokens(clip_l_tokens, clip_l_weights, 77, padding);
         }
         if (t5) {
+            limit_text(t5_tokens, t5_weights);
             t5_tokenizer.pad_tokens(t5_tokens, t5_weights, nullptr, max_length, padding);
         }
 
@@ -1500,6 +1560,7 @@ struct T5CLIPEmbedder : public Conditioner {
                 t5_weights.insert(t5_weights.end(), curr_tokens.size(), curr_weight);
             }
 
+            limit_text(t5_tokens, t5_weights);
             t5_tokenizer.pad_tokens(t5_tokens, t5_weights, &t5_mask, max_length, padding);
         }
         return {t5_tokens, t5_weights, t5_mask};
@@ -1707,6 +1768,9 @@ struct LLMEmbedder : public Conditioner {
             std::vector<int> curr_tokens = tokenizer->tokenize(curr_text, nullptr);
             tokens.insert(tokens.end(), curr_tokens.begin(), curr_tokens.end());
             weights.insert(weights.end(), curr_tokens.size(), curr_weight);
+            if (&item != &parsed_attention.back()) {
+                limit_text(tokens, weights);  // The end of the template has to stay
+            }
         }
 
         tokenizer->pad_tokens(tokens, weights, max_length, padding);
