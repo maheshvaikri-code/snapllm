@@ -66,7 +66,7 @@ flowchart LR
         routes --> guard["Guardrails<br/>mask or refuse secrets"]
         records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
         guard --> saved["Saved answers<br/>for the same request, if on"]
-        saved --> engine["Local engine<br/>text, vision, images"]
+        saved --> engine["Local engine<br/>text, vision, images, speech"]
         saved --> connect["Connected servers"]
     end
 
@@ -101,6 +101,7 @@ until an admin allows them.
 | **Uses your hardware** | NVIDIA GPUs with CUDA, Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
+| **Speech** (new) | Record something or choose a sound file, and a model writes it down, also as subtitles. Another one reads texts aloud. [Details](DEVELOPER_GUIDE.md#speech-api) |
 
 ### Working with apps
 
@@ -110,6 +111,7 @@ until an admin allows them.
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
 | **Pictures for OpenAI apps** (new) | `/v1/images/generations` creates pictures with your own image models. [Details](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
+| **Speech for OpenAI apps** (new) | `/v1/audio/transcriptions` and `/v1/audio/speech`, with models on this computer or on connected servers. [Details](DEVELOPER_GUIDE.md#speech-api) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
 | **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
@@ -147,6 +149,8 @@ until an admin allows them.
   the bundled llama.cpp can load
 - **Vision:** Gemma 3, Qwen-VL and LLaVA, each with its mmproj file
 - **Images:** Stable Diffusion 1.5, SDXL, SD3 and FLUX, through stable-diffusion.cpp
+- **Speech to text:** Qwen3-ASR, with its mmproj file
+- **Text to speech:** Soprano (English) and Qwen3-TTS (ten languages), each with its mmproj file
 
 ### Good to Know
 
@@ -154,7 +158,10 @@ until an admin allows them.
   OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
-- Connected servers answer chats, compute embeddings and rank texts. Images, batches and contexts use local models.
+- Connected servers answer chats, compute embeddings, rank texts, and handle speech. Images, batches and contexts
+  use local models.
+- Speech was tested on a Mac and with simulated servers, not yet on NVIDIA GPUs. Cloud providers are not used for
+  it, because SnapLLM could not count their costs. Guardrails cannot check what is said in a recording.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
   vLLM, SGLang, Ollama or a paid cloud account.
 - Single sign-on was tested with an OpenID Connect server on the same computer, not yet by
@@ -362,6 +369,27 @@ sequenceDiagram
 Both models can stay loaded. Vectors of different models cannot be compared, so a route is refused
 here if its models differ.
 
+### Writing down a recording
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Ears as Speech model
+
+    App->>Snap: /v1/audio/transcriptions with a sound file
+    Snap->>Snap: Check key, limits, length and format
+    Snap->>Snap: Cut it at pauses, leave out silence
+    loop Each piece of up to 30 seconds
+        Snap->>Ears: Sound
+        Ears-->>Snap: Text
+        Snap-->>App: Text so far, if streaming
+    end
+    Snap-->>App: Whole text, or subtitles with times
+```
+
+The recording is only held in memory. If a connected server has the speech model, it gets the whole file.
+
 ### A chat with a cloud provider
 
 ```mermaid
@@ -465,6 +493,9 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Saved contexts** (28 December, middle of 5 runs): a document with 6,600 tokens and Qwen3 0.6B (Q8_0)
   takes 384 MB. Loading it from the disk takes 0.21 s, including decryption, instead of about 2 s for
   reading it again. Version 1.18.1 without encryption needed 0.20 s.
+- **Speech** (29 December, after the first request): Qwen3-ASR 0.6B (Q8_0) wrote down a recording of 5 minutes in 9.5 s
+  and one of 6.5 s in 0.2 to 0.3 s. Soprano 1.1 (F32) made 8.3 s of speech in 0.5 s, and Qwen3-TTS 1.7B (Q4_K_M)
+  9.1 s in 4.2 s.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
   took 0.7 ms.
 - **Saved answers** (28 December, middle of 5 questions and 100 repeats): a question with 3,200 tokens and an
@@ -886,6 +917,13 @@ A key has a role: user, viewer, operator or admin; see
 | POST | `/v1/images/generations` | Create pictures (OpenAI), see [the guide](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
 | POST | `/api/v1/diffusion/generate` | Generate images |
 
+#### Speech
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/v1/audio/transcriptions` | Write down a recording (OpenAI), see [the guide](DEVELOPER_GUIDE.md#speech-api) |
+| POST | `/v1/audio/speech` | Read a text aloud (OpenAI) |
+
 #### Documents
 
 | Method | Endpoint | Description |
@@ -999,6 +1037,8 @@ Request:
 }
 ```
 
+Speech models are loaded in the same way, with their own mmproj file and without `model_type`.
+
 #### Vision Analysis
 
 ```bash
@@ -1096,7 +1136,7 @@ flowchart TB
     choose --> slots["Inference slots<br/>one kind of work at a time by default"]
     slots --> chats["Chats of a model<br/>computed together"]
     slots --> docs["Saved documents<br/>vPID L2"]
-    slots --> media["Images and vision"]
+    slots --> media["Images, vision, speech"]
     chats --> llama["llama.cpp"]
     docs --> llama
     media --> llama
@@ -1139,7 +1179,7 @@ that its role can use.
 | Area | Pages |
 |------|-------|
 | **Overview** | Dashboard |
-| **Use** | Chat, Images, Vision, Contexts, Batch Processing |
+| **Use** | Chat, Documents (new), Images, Vision, Speech (new), Contexts, Batch Processing |
 | **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new) |
 | **Access & Usage** (new) | API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |

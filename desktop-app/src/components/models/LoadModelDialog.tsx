@@ -6,15 +6,17 @@ import {
   detectModelType, handleApiError, isProjectorFile, isTauriAvailable, loadModel, selectModelFile, type ScannedModel,
 } from '../../lib/api';
 import { formatSize, isFirstPart, modelIdFromPath } from '../../lib/firstModel';
+import { projectorFor } from '../../lib/speech';
 import { Alert, Button, Input, Modal, Select } from '../ui';
 
-type FormType = 'auto' | 'llm' | 'diffusion' | 'vision';
+type FormType = 'auto' | 'llm' | 'diffusion' | 'vision' | 'speech';
 
 const TYPES = [
   { value: 'auto', label: 'Find out by itself' },
   { value: 'llm', label: 'Text (chat)' },
   { value: 'diffusion', label: 'Creates images' },
   { value: 'vision', label: 'Vision (understands images)' },
+  { value: 'speech', label: 'Speech (listens or speaks)' },
 ];
 
 const HARDWARE = [
@@ -33,7 +35,7 @@ const COMPANIONS = [
 const typeOf = (path: string): FormType => {
   const type = path ? detectModelType(path) : 'auto';
   // The server decides about types this form has no choice for
-  return type === 'llm' || type === 'diffusion' || type === 'vision' ? type : 'auto';
+  return type === 'llm' || type === 'diffusion' || type === 'vision' || type === 'speech' ? type : 'auto';
 };
 
 interface Props {
@@ -47,8 +49,9 @@ export default function LoadModelDialog({ initialPath, files, onClose }: Props) 
   const [path, setPath] = useState(initialPath);
   const [name, setName] = useState(modelIdFromPath(initialPath));
   const [type, setType] = useState<FormType>(typeOf(initialPath));
+  const secondFile = (model: string) => (['vision', 'speech'].includes(typeOf(model)) ? projectorFor(model, files)?.path ?? '' : '');
   const [strategy, setStrategy] = useState('auto');
-  const [projector, setProjector] = useState('');
+  const [projector, setProjector] = useState(secondFile(initialPath));
   const [companions, setCompanions] = useState<Record<string, string>>({});
 
   // Extra files belong to one model
@@ -56,7 +59,7 @@ export default function LoadModelDialog({ initialPath, files, onClose }: Props) 
     setPath(next);
     setName(modelIdFromPath(next));
     setType(typeOf(next));
-    setProjector('');
+    setProjector(secondFile(next));
     setCompanions({});
   };
 
@@ -65,8 +68,9 @@ export default function LoadModelDialog({ initialPath, files, onClose }: Props) 
       model_id: name.trim(),
       file_path: path.trim(),
       strategy,
-      model_type: type,
-      ...(type === 'vision' && projector ? { mmproj_path: projector } : {}),
+      // The second file says whether a model listens or speaks
+      model_type: type === 'speech' ? 'auto' : type,
+      ...((type === 'vision' || type === 'speech') && projector ? { mmproj_path: projector } : {}),
       ...(type === 'diffusion' ? Object.fromEntries(Object.entries(companions).filter(([, value]) => value)) : {}),
     }),
     onSuccess: () => {
@@ -112,16 +116,16 @@ export default function LoadModelDialog({ initialPath, files, onClose }: Props) 
           <Select label="Run on" options={HARDWARE} value={strategy} onChange={(event) => setStrategy(event.target.value)} />
         </div>
 
-        {type === 'vision' && (
+        {(type === 'vision' || type === 'speech') && (
           <>
             <Input
-              label="Projector file (its name usually contains mmproj)" list="projector-files" value={projector}
+              label="Second file (its name usually contains mmproj)" list="projector-files" value={projector}
               onChange={(event) => setProjector(event.target.value)} placeholder="/models/mmproj-my-model.gguf"
             />
             <datalist id="projector-files">
               {projectors.map((file) => <option key={file.path} value={file.path} />)}
             </datalist>
-            <p className="text-sm text-surface-500">Without this second file, a vision model cannot see images. It is offered next to the model for download.</p>
+            <p className="text-sm text-surface-500">{type === 'vision' ? 'Without this file, a vision model cannot see images.' : 'A speech model only works with this file.'} It is offered next to the model for download.</p>
           </>
         )}
         {type === 'diffusion' && (
@@ -144,7 +148,7 @@ export default function LoadModelDialog({ initialPath, files, onClose }: Props) 
 
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={!path.trim() || !name.trim() || load.isPending}>
+          <Button type="submit" disabled={!path.trim() || !name.trim() || (type === 'speech' && !projector.trim()) || load.isPending}>
             {load.isPending ? 'Loading, this can take a while...' : 'Load'}
           </Button>
         </div>

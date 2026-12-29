@@ -66,6 +66,14 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/vision', label: 'Open Vision' },
       },
       {
+        title: 'Write down speech, or read texts aloud',
+        lines: [
+          'Record something or choose a sound file under Speech, and a model such as Qwen3 ASR writes it down, also as subtitles.',
+          'The other way round, Soprano or Qwen3 TTS read a text aloud. The page shows what to download.',
+        ],
+        link: { path: '/speech', label: 'Open Speech' },
+      },
+      {
         title: 'Ask about a long text',
         lines: ['Add the text under Contexts. The model reads it once; every question after that starts faster.'],
         link: { path: '/contexts', label: 'Open Contexts' },

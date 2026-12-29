@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 

@@ -198,6 +198,27 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/audio/transcriptions',
+      description: 'Turn speech into text, for apps made for OpenAI. Send a form with the file (WAV, MP3 or FLAC, up to 60 minutes) and a model that listens, such as Qwen3-ASR. Also takes language, prompt (names that occur), response_format (json, text, srt, vtt or verbose_json), temperature and stream.',
+      requestBody: 'multipart/form-data with: file, model',
+      responseBody: JSON.stringify({ text: 'The meeting starts at half past nine.', usage: { type: 'tokens', input_tokens: 99, output_tokens: 10, total_tokens: 109 } }, null, 2),
+      curlExample: `curl ${serverUrl}/v1/audio/transcriptions \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -F file=@meeting.mp3 -F model=qwen3-asr -F response_format=srt`,
+    },
+    {
+      method: 'POST',
+      path: '/v1/audio/speech',
+      description: 'Turn text into speech, for apps made for OpenAI. The model must be able to speak, such as Soprano (English) or Qwen3-TTS (ten languages). Models on this computer make wav or pcm and have one voice. Also takes language, such as "de".',
+      requestBody: JSON.stringify({ model: 'soprano', input: 'The train leaves at seven.', response_format: 'wav' }, null, 2),
+      responseBody: 'The sound (audio/wav)',
+      curlExample: `curl ${serverUrl}/v1/audio/speech \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "soprano", "input": "The train leaves at seven.", "response_format": "wav"}' -o speech.wav`,
+    },
+    {
+      method: 'POST',
       path: '/v1/responses',
       description: 'Generate an answer in the newer format of OpenAI. Supports streaming, function tools, and text.format for JSON. SnapLLM does not store chats, so send the whole conversation in input; previous_response_id is refused.',
       requestBody: JSON.stringify({

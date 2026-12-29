@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 const BROKEN = /\bNaN|\bundefined\b|\[object |\bInfinity\b|\bN\/A\b|\d\.\d{4,}|\bnull\b/;
@@ -158,6 +158,58 @@ test('vision answers a question about a picture', async ({ page }) => {
   expect(sent).toMatchObject({ model: 'eyes', images: [png], prompt: 'Describe this image in detail.' });
 });
 
+test('speech is written down, and texts are read aloud', async ({ page }) => {
+  await connect(page, [model('ears', { type: 'transcription' }), model('voice', { type: 'speech' })]);
+  const wav = Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==', 'base64');
+  let form = '';
+  await page.route('**/v1/audio/transcriptions', (route) => {
+    form = route.request().postDataBuffer()!.toString('latin1');
+    if (form.includes('verbose_json')) {
+      return route.fulfill({ json: { text: 'Hello there', segments: [{ id: 0, start: 1, end: 2.5, text: 'Hello there' }] } });
+    }
+    const events = [{ type: 'transcript.text.delta', delta: 'Hello' }, { type: 'transcript.text.delta', delta: ' there' }, { type: 'transcript.text.done', text: 'Hello there' }];
+    return route.fulfill({ contentType: 'text/event-stream', body: events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('') });
+  });
+  let spoken: object = {};
+  await page.route('**/v1/audio/speech', (route) => {
+    spoken = route.request().postDataJSON();
+    return route.fulfill({ contentType: 'audio/wav', body: wav });
+  });
+  await page.goto('/speech');
+  await expect(page.getByRole('button', { name: 'Write it down' })).toBeDisabled();
+  await page.locator('input[type="file"]').setInputFiles({ name: 'talk.wav', mimeType: 'audio/wav', buffer: wav });
+  await page.getByLabel('Spoken language').selectOption('en');
+  await page.getByRole('button', { name: 'Write it down' }).click();
+  await expect(page.getByText('Hello there')).toBeVisible();
+  for (const part of ['ears', 'name="language"', 'name="stream"', 'filename="talk.wav"']) expect(form).toContain(part);
+
+  await page.getByText('More settings').click();
+  await page.getByRole('switch', { name: 'With times, for subtitles' }).click();
+  await page.getByRole('button', { name: 'Write it down' }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Subtitles' }).click();
+  expect((await download).suggestedFilename()).toBe('subtitles.srt');
+
+  await page.getByLabel('Text', { exact: true }).last().fill('Good morning');
+  await page.getByRole('button', { name: 'Make the sound' }).click();
+  await expect(page.getByLabel('The spoken text')).toBeVisible();
+  expect(spoken).toEqual({ model: 'voice', input: 'Good morning', response_format: 'wav' });
+});
+
+test('speech models are found with both files', async ({ page }) => {
+  const file = (filename: string) => ({ path: `/models/${filename}`, filename, name: filename, size_bytes: 8e8 });
+  await connect(page, [], [[/\/api\/v1\/models\/scan$/, { models: [
+    file('Qwen3-ASR-0.6B-Q8_0.gguf'), file('mmproj-Qwen3-ASR-0.6B-Q8_0.gguf'), file('Soprano-1.1-80M-F32.gguf'),
+  ] }]]);
+  let sent: Record<string, unknown> = {};
+  await page.route('**/api/v1/models/load', (route) => { sent = route.request().postDataJSON(); return route.fulfill({ json: { status: 'success' } }); });
+  await page.goto('/speech');
+  await expect(page.getByRole('button', { name: 'Load Soprano-1.1-80M-F32.gguf' })).toBeDisabled();
+  await expect(page.getByText('Its second file is missing')).toBeVisible();
+  await page.getByRole('button', { name: 'Load Qwen3-ASR-0.6B-Q8_0.gguf' }).click();
+  await expect.poll(() => sent.mmproj_path).toBe('/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf');
+});
+
 test('images are created with the settings that the server knows', async ({ page }) => {
   await connect(page, [model('painter', { type: 'diffusion' })]);
   let sent: Record<string, unknown> = {};
@@ -220,4 +272,31 @@ test('an embedding model is explained and cannot be made active', async ({ page 
   await page.goto('/switch');
   await expect(page.locator('main').getByText('tiny').first()).toBeVisible();
   await expect(page.locator('main').getByText('nomic')).toHaveCount(0);
+});
+
+test('the microphone is asked for once and is off after recording', async ({ page }) => {
+  await connect(page, [model('ears', { type: 'transcription' })]);
+  await page.addInitScript(() => {
+    const seen = { asked: 0, open: 0 };
+    Object.assign(window, { seen });
+    const getUserMedia = async () => {
+      seen.asked += 1;
+      await new Promise((resolve) => setTimeout(resolve, 300));  // As long as the browser asks
+      const { stream } = new AudioContext().createMediaStreamDestination();
+      seen.open += 1;
+      const [track] = stream.getTracks();
+      const stop = track.stop.bind(track);
+      track.stop = () => { if (track.readyState === 'live') seen.open -= 1; stop(); };
+      return stream;
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } });
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { seen: { asked: number; open: number } }).seen);
+  await page.goto('/speech');
+  await page.getByRole('button', { name: 'Record' }).dblclick();
+  await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  expect(await seen()).toEqual({ asked: 1, open: 1 });
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+  await expect(page.getByText('My recording')).toBeVisible();
+  expect(await seen()).toEqual({ asked: 1, open: 0 });
 });

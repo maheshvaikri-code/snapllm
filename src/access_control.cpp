@@ -203,7 +203,7 @@ std::optional<Role> parse_role(std::string_view name) {
 
 bool is_model_endpoint(std::string_view method, std::string_view path) {
     static constexpr std::string_view kPaths[] = {
-        "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/images/generations", "/v1/messages", "/v1/rerank", "/v2/rerank", "/api/v1/generate", "/api/v1/generate/batch",
+        "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/images/generations", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/messages", "/v1/rerank", "/v2/rerank", "/api/v1/generate", "/api/v1/generate/batch",
         "/api/v1/vision/generate", "/api/v1/diffusion/generate"};
     if (method != "POST") return false;
     // Adding a document and searching use an embedding model

@@ -72,6 +72,7 @@
 #include "traces.h"
 #include "guardrails.h"
 #include "image_request.h"
+#include "speech_engine.h"
 #include "reply_cache.h"
 #include "request_router.h"
 #include "sign_on.h"
@@ -225,6 +226,7 @@ private:
     std::atomic<bool> restart_requested_{false};
     std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
+    std::unique_ptr<SpeechEngine> speech_;
     std::unique_ptr<ApiKeyStore> api_keys_;
     /// Held from reading to writing keys, teams and sign-on settings, so that two admins
     /// cannot undo each other's changes, and a team is not deleted while it is given to someone.
@@ -306,6 +308,15 @@ private:
                               const Caller& caller);
     /// The loaded text models, followed by those on other servers.
     std::vector<std::string> text_models(bool with_cloud = true) const;
+    /// The loaded models that listen or speak; without `kind` all of them.
+    std::vector<std::string> speech_models(std::optional<SpeechKind> kind = std::nullopt) const;
+    /// Loaded speech models and models on other servers in this network. Sends an error and
+    /// returns an empty choice if there is none.
+    ModelChoice pick_speech_models(const std::string& name, SpeechKind kind, const Caller& caller,
+                                   httplib::Response& res);
+    void finish_audio(const Caller& caller, const std::string& model, const ChatStats& stats);
+    /// It went through this server before.
+    bool came_in_circle(const httplib::Request& req) const;
     /// Whether a request may use providers on the internet, if they are switched on.
     static bool may_use_cloud(const Caller& caller, const httplib::Request& req);
     /// Whose limits and budgets a chat counts against.
@@ -336,6 +347,8 @@ private:
         std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
         int max_tokens = 0;
         const char* operation = "chat";  ///< For traces
+        /// Whether the client still waits. Asked before another model is tried. Empty: always
+        std::function<bool()> wanted;
     };
     static void read_cache_wishes(ChatOptions& options, const httplib::Request& req);
     void configure_saved_replies(const ServerConfig& config);
@@ -520,11 +533,17 @@ private:
     // Messages API (Anthropic-compatible) - Claude Code support
     void handle_embeddings(const httplib::Request& req, httplib::Response& res);
     void handle_rerank(const httplib::Request& req, httplib::Response& res);
+    // Speech (server_audio.cpp)
+    void handle_transcription(const httplib::Request& req, httplib::Response& res);
+    void handle_speech(const httplib::Request& req, httplib::Response& res);
     void handle_messages(const httplib::Request& req, httplib::Response& res);
 
     // Model Management
     void handle_config_update(const httplib::Request& req, httplib::Response& res);
     void handle_load_model(const httplib::Request& req, httplib::Response& res);
+    struct SpeechFiles { std::string name, path, projector_path; };
+    void load_speech_model(const SpeechFiles& files, SpeechKind kind, int gpu_layers, const nlohmann::ordered_json& body,
+                           httplib::Response& res);
     void handle_switch_model(const httplib::Request& req, httplib::Response& res);
     void handle_unload_model(const httplib::Request& req, httplib::Response& res);
     void handle_scan_folder(const httplib::Request& req, httplib::Response& res);

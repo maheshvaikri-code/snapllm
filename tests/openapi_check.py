@@ -156,7 +156,8 @@ class Checker:
         """A request that the server accepts must also be right for the file."""
         body = operation.get("requestBody")
         if sent is not None and body:
-            self.compare(where + " request", body["content"]["application/json"]["schema"], sent, False)
+            schema = next(iter(body["content"].values()))["schema"]  # JSON or a form
+            self.compare(where + " request", schema, sent, False)
         elif body and body["required"]:
             self.problem(f"{where}: works without a body, but the file says it is required")
         known = {p["name"] for p in operation.get("parameters", []) if p["in"] == "query"}

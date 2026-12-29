@@ -9,6 +9,7 @@ access rules are checked; with a small chat model also the token accounting.
 
 import base64
 import csv
+import email
 import hashlib
 import hmac
 import http.client
@@ -100,6 +101,35 @@ class Server:
             reply = text
         documented.saw(method, path, body, status, sent.get("Content-Type"), reply)
         return status, reply, sent
+
+    def form(self, path, fields, file=None, key=ADMIN, name="talk.wav", more=None):
+        """Sends a form, with `file` as its file. Returns text as text, and sounds as bytes."""
+        line = b"--line-between-fields\r\n"
+        data = b"".join(line + f'Content-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode()
+                        for field, value in fields)
+        if file is not None:
+            data += line + f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n\r\n'.encode() + file + b"\r\n"
+        kind = "multipart/form-data; boundary=line-between-fields"
+        sent = {**dict(fields), **({} if file is None else {"file": "sound"})}
+        return self.exchange(path, data + b"--line-between-fields--\r\n", kind, sent, key, more)
+
+    def speak(self, body, key=ADMIN, more=None):
+        return self.exchange("/v1/audio/speech", json.dumps(body).encode(), "application/json", body, key, more)
+
+    def exchange(self, path, data, kind, sent, key, more):
+        headers = {"Content-Type": kind, **(more or {}), **({"Authorization": "Bearer " + key} if key else {})}
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, method="POST", headers=headers)
+        try:
+            with opener.open(request, timeout=120) as answer:
+                status, reply, got = answer.status, answer.read(), answer.headers
+        except urllib.error.HTTPError as error:
+            status, reply, got = error.code, error.read(), error.headers
+        if not (got.get("Content-Type") or "").startswith("audio/"):
+            reply = reply.decode()
+            if (got.get("Content-Type") or "").startswith("application/json"):
+                reply = json.loads(reply)
+        documented.saw("POST", path, sent, status, got.get("Content-Type"), reply)
+        return status, reply, got
 
     def stop(self):
         self.process.terminate()
@@ -382,12 +412,51 @@ class OtherServer:
                 usage = {} if body["model"] == "silent" else {"usage": {"total_tokens": 9}}
                 self.answer(200, {"results": results, **usage})
 
+            def transcribe(self, data):
+                form = email.message_from_bytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + data)
+                body = {part.get_param("name", header="Content-Disposition"):
+                        part.get_payload(decode=True) if part.get_filename() else part.get_payload(decode=True).decode()
+                        for part in form.get_payload()}
+                body["name"] = next(part.get_filename() for part in form.get_payload() if part.get_filename())
+                owner.requests.append((body, dict(self.headers)))
+                if owner.fail_with:
+                    return self.answer(owner.fail_with[0], {"error": {"message": "sorry"}}, owner.fail_with[1])
+                if body["model"] == "bad":
+                    return self.answer(400, {"error": {"message": "Not a model that listens"}})
+                if body["model"] == "slow":
+                    time.sleep(1)
+                    return self.answer(400, {"error": {"message": "Not today"}})
+                if body["model"] == "junk":
+                    return self.answer(200, {"text": 5})
+                reply = {"text": "Hello \u00fc"}
+                if body["response_format"] == "verbose_json" and body["model"] != "silent":
+                    reply.update(language="german", duration=2.5, segments=[{"start": 0.5, "end": 2, "text": "Hello \u00fc"}])
+                if body["model"] != "silent":
+                    reply["usage"] = {"type": "tokens", "input_tokens": 14, "output_tokens": 3, "total_tokens": 17}
+                self.answer(200, reply)
+
+            def speak(self, body):
+                if body["model"] == "bad":
+                    return self.answer(400, {"error": {"message": "Not a model that speaks"}})
+                kinds = {"junk": "text/html", "cut": "audio/mpeg\tx", "silent": "audio/mpeg"}
+                data = b"" if body["model"] == "silent" else b"ID3 <script>"
+                self.send_response(200)
+                self.send_header("Content-Type", kinds.get(body["model"], "audio/mpeg"))
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                data = self.rfile.read(int(self.headers["Content-Length"]))
                 if not self.allowed():
                     return
+                if self.path == "/v1/audio/transcriptions":
+                    return self.transcribe(data)
+                body = json.loads(data)
                 owner.requests.append((body, dict(self.headers)))
                 model = body["model"]
+                if self.path == "/v1/audio/speech":
+                    return self.speak(body)
                 if self.path == "/v1/embeddings":
                     return self.embed(body)
                 if self.path == "/v1/rerank":
@@ -2372,6 +2441,163 @@ def check_traces(binary, home):
         other.stop()
 
 
+def small_wav(seconds=1, claimed=None):
+    data = b"\x00\x10" * int(16000 * seconds)
+    return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) +
+            b"data" + struct.pack("<I", len(data) if claimed is None else claimed) + data)
+
+
+def projector_file(*flags, kind=None):
+    """The second file of a model with nothing but what it is for."""
+    def text(value):
+        return struct.pack("<Q", len(value)) + value.encode()
+    names = ["clip.has_" + flag for flag in flags]
+    entries = [text(name) + struct.pack("<I?", 7, True) for name in names]
+    if kind:
+        entries.append(text("clip.projector_type") + struct.pack("<I", 8) + text(kind))
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, len(entries)) + b"".join(entries)
+
+
+def check_speech(binary, home):
+    """Speech through connected servers, and what is refused. The models would be too large here."""
+    folder = home / "speaking"
+    models = folder / "workspace" / "models"
+    models.mkdir(parents=True)
+    listen, near, cloud = "/v1/audio/transcriptions", OtherServer(), OtherServer()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
+    talk = small_wav()
+
+    def call(target, body=None, key=ADMIN, method="POST"):
+        return server.call(method, target, body, key)[:2]
+
+    def hear(model="near/org/chat", key=ADMIN, file=talk, name="talk.wav", more=None, **fields):
+        return server.form(listen, [("model", model), *fields.items()], file, key, name, more)
+
+    def message(reply):
+        return reply["error"]["message"] if isinstance(reply, dict) and "error" in reply else ""
+
+    try:
+        call("/api/v1/config", {"cloud_providers": True})
+        call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY})
+        call("/api/v1/servers", {"name": "cloud", "url": cloud.url, "api_key": OtherServer.KEY, "cloud": True,
+                                 "cloud_models": [{"name": "org/chat", "input_price": 1, "output_price": 1}]})
+        user = call("/api/v1/keys", {"name": "Ana", "allowed_models": ["near/org/chat", "ears"]})[1]
+        viewer = call("/api/v1/keys", {"name": "Eve", "role": "viewer"})[1]["api_key"]
+
+        # Speech to text
+        status, reply, headers = hear(key=user["api_key"], prompt="Names: Ann", language="de", temperature="0.5", name="../a b.MP3")
+        check(status == 200 and reply["text"] == "Hello \u00fc" and reply["usage"]["input_tokens"] == 14 and
+              headers["X-SnapLLM-Model"] == "near/org/chat", "a transcript", (status, reply))
+        sent = near.requests[-1][0]
+        check(sent == {"model": "org/chat", "response_format": "json", "prompt": "Names: Ann", "language": "de", "temperature": "0.5",
+                       "file": talk, "name": "recording.MP3"}, "what the other server gets", {**sent, "file": len(sent["file"])})
+        used = [row for row in call("/api/v1/usage", method="GET")[1]["rows"] if row["key_id"] == user["key"]["id"]]
+        check([(row["input_tokens"], row["output_tokens"]) for row in used] == [(14, 3)], "usage of speech", used)
+        for wanted, expected in (("text", "Hello \u00fc\n"), ("srt", "1\n00:00:00,500 --> 00:00:02,000\nHello \u00fc\n\n"),
+                                 ("vtt", "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nHello \u00fc\n\n")):
+            check(hear(response_format=wanted)[1] == expected, wanted)
+        check(near.requests[-1][0]["response_format"] == "verbose_json", "asks for times")
+        reply = hear(response_format="verbose_json")[1]
+        check(reply["language"] == "german" and reply["segments"] == [{"id": 0, "start": 0.5, "end": 2.0, "text": "Hello \u00fc"}],
+              "with times", reply)
+        status, reply, _ = hear("near/silent", response_format="srt")
+        check(status == 502 and "when something was said" in message(reply), "a server without times", reply)
+        check(hear("near/silent")[1]["usage"]["output_tokens"] == 0, "a server without usage")
+        events = [json.loads(line[6:]) for line in hear(stream="true")[1].splitlines() if line]
+        check([event["type"] for event in events] == ["transcript.text.delta", "transcript.text.done"] and
+              events[1]["text"] == "Hello \u00fc", "as a stream", events)
+        events = [json.loads(line[6:]) for line in hear("near/bad", stream="true")[1].splitlines() if line]
+        check(len(events) == 1 and events[0]["error"]["code"] == 400, "an error in a stream", events)
+        check(hear("near/bad")[0] == 400 and hear("near/junk")[0] == 502, "errors of other servers")
+
+        count = len(near.requests)
+        for fields in ({"response_format": "xml"}, {"temperature": "2"}, {"stream": "maybe"}, {"language": "German"},
+                       {"stream": "true", "response_format": "srt"}, {"timestamp_granularities[]": "word"}, {"prompt": "x" * 20000}):
+            check(hear(**fields)[0] == 400, "bad fields", str(fields)[:80])
+        check(hear(file=b"")[0] == 400 and server.form(listen, [("model", "near/org/chat")])[0] == 400, "no recording")
+        check(server.form(listen, [], talk)[0] == 400, "no model")
+        check(call(listen, {"model": "near/org/chat"})[0] == 400, "not a form")
+        check(hear(key=None)[0] == 401 and hear(key=viewer)[0] == 403 and hear("near/slow", key=user["api_key"])[0] == 403, "who may use it")
+        check(hear(more={"Origin": "https://evil.example"})[0] == 403, "forms of other websites")
+        status, reply, _ = hear("cloud/org/chat")
+        check(status == 422 and "cloud provider" in message(reply) and not cloud.requests, "no recordings for providers", reply)
+        check(hear("nobody")[0] == 422, "unknown model")
+        check(len(near.requests) == count, "refused before anything is sent")
+
+        # Text to speech
+        status, sound, headers = server.speak({"model": "near/org/chat", "input": "Hi", "voice": {"id": "alloy"}, "speed": 1.5,
+                                               "response_format": "mp3", "instructions": "Slowly"})
+        check(status == 200 and sound == b"ID3 <script>" and headers["Content-Type"] == "audio/mpeg" and
+              headers["X-Content-Type-Options"] == "nosniff", "a sound", (status, sound))
+        check(near.requests[-1][0] == {"model": "org/chat", "input": "Hi", "voice": "alloy", "speed": 1.5, "response_format": "mp3",
+                                       "instructions": "Slowly"}, "what the other server is asked", near.requests[-1][0])
+        for model, expected in (("junk", 502), ("silent", 502), ("cut", 502), ("bad", 400)):
+            check(server.speak({"model": "near/" + model, "input": "Hi"})[0] == expected, "not a sound", model)
+        for bad in ({}, {"input": "x"}, {"model": "near/org/chat"}, {"model": "near/org/chat", "input": " "}, {"input": "x" * 4097},
+                    {"speed": 9}, {"response_format": "ogg"}, {"voice": 5}, {"stream_format": "sse"}):
+            body = bad if len(bad) == 0 or "model" in bad else {"model": "near/org/chat", "input": "x", **bad}
+            if bad == {"input": "x"}:
+                body = bad
+            check(server.speak(body)[0] == 400, "bad speech request", str(bad)[:80])
+        check(server.speak({"model": "near/org/chat", "input": "x"}, key=viewer)[0] == 403, "viewers do not use models")
+        check(server.speak({"model": "cloud/org/chat", "input": "x"})[0] == 422 and not cloud.requests, "no texts for providers")
+
+        # The next model of a route takes over
+        call("/api/v1/routes", {"name": "whisper-1", "models": ["near/bad", "near/org/chat"]})
+        status, reply, headers = hear("whisper-1")
+        check(status == 200 and headers["X-SnapLLM-Model"] == "near/org/chat", "a route for speech", reply)
+
+        # Nobody else gets the recording when the client has left
+        call("/api/v1/routes", {"name": "leaving", "models": ["near/slow", "near/org/chat"]})
+        check(hear("leaving")[0] == 200, "the next one answers if the client waits")
+        count = len(near.requests)
+        edge = "edge"
+        form = "".join(f'--{edge}\r\nContent-Disposition: form-data; name="{name}"{more}\r\n\r\n{value}\r\n' for name, more, value in
+                       (("model", "", "leaving"), ("file", '; filename="a.wav"', "sound"))) + f"--{edge}--\r\n"
+        leaving = http.client.HTTPConnection("127.0.0.1", server.port, timeout=20)
+        leaving.request("POST", listen, form, {"Content-Type": f"multipart/form-data; boundary={edge}", "Authorization": f"Bearer {ADMIN}"})
+        end = time.time() + 10
+        while len(near.requests) == count and time.time() < end:
+            time.sleep(0.02)
+        leaving.close()
+        time.sleep(1.8)
+        check([request[0]["model"] for request in near.requests[count:]] == ["slow"], "nothing for the next one after the client left")
+
+        # Rules for texts count here too
+        check(call("/api/v1/guardrails", {"applies_to": "all", "words": ["falcon"], "rules": {"emails": "mask", "words": "block"}})[0] == 200, "rules")
+        count = len(near.requests)
+        check(hear(prompt="project falcon")[0] == 400 and server.speak({"model": "near/org/chat", "input": "falcon"})[0] == 400 and
+              server.speak({"model": "near/org/chat", "input": "x", "instructions": "falcon"})[0] == 400 and
+              len(near.requests) == count, "forbidden words")
+        hear(prompt="ann@example.com")
+        server.speak({"model": "near/org/chat", "input": "Write to ann@example.com"})
+        check("example.com" not in str([near.requests[-2][0]["prompt"], near.requests[-1][0]["input"]]), "masked", near.requests[-1][0])
+
+        # Loading: the second file says what a model is for
+        (models / "model.gguf").write_bytes(b"GGUF" + bytes(20))
+        for name, flags in (("ears", ["audio_encoder"]), ("voice", ["audio_encoder", "gen_audio_encoder"]), ("eyes", ["vision_encoder", "audio_encoder"])):
+            (models / f"mmproj-{name}.gguf").write_bytes(projector_file(*flags))
+        (models / "mmproj-chats.gguf").write_bytes(projector_file("audio_encoder", kind="ultravox"))
+        (models / "mmproj-broken.gguf").write_bytes(b"GGUF\xff\xff\xff\xff" + bytes(50))
+
+        def load(second=None, **more):
+            if second:
+                more["mmproj_path"] = str(models / f"mmproj-{second}.gguf")
+            return call("/api/v1/models/load", {"name": "ears", "path": str(models / "model.gguf"), **more})
+        for second in ("ears", "voice"):
+            status, reply = load(second)
+            check(status == 422 and ("could not be loaded" in message(reply) or "has no speech" in message(reply)), "a damaged speech model", reply)
+        for second in (None, "eyes", "broken", "chats"):
+            status, reply = load(second, model_type="speech")
+            check(status == 400 and "mmproj_path" in message(reply), "not the file of a speech model", reply)
+        check(hear("ears")[0] == 422, "it is not loaded")
+        check(call("/api/v1/models/unload", {"name": "ears"})[0] == 404, "nothing to unload")
+    finally:
+        near.stop()
+        cloud.stop()
+        server.stop()
+
+
 def check_guardrails(binary, home):
     """What a provider, a server in the network and nobody gets of a request with secrets."""
     folder = home / "guarding"
@@ -3333,6 +3559,7 @@ def main():
         check_alerts(binary, home)
         check_traces(binary, home)
         check_guardrails(binary, home)
+        check_speech(binary, home)
         check_saved_replies(binary, home, model)
         check_completions(binary, home)
         other_home = home / "servers"
