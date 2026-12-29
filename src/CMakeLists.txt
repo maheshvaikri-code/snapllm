@@ -371,9 +371,6 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security snapllm_encryption)
-    if(MSVC)
-        target_compile_options(snapllm_document_search_test PRIVATE /utf-8)  # For signs of other languages
-    endif()
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
@@ -391,6 +388,7 @@ if(BUILD_TESTING)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
+            $<$<CXX_COMPILER_ID:MSVC>:/utf-8>  # For signs of other languages
             $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
         )
         add_test(NAME ${test} COMMAND snapllm_${test}_test)
