@@ -1418,7 +1418,8 @@ def check_backup(server, home):
         return call("POST", "/api/v1/backup/" + path, {"backup": text, "passphrase": passphrase, **more}, ADMIN)[:2]
 
     status, reply = send("check")
-    check(status == 200 and {"name": "keys", "count": 1} in reply["parts"], "backup content", reply)
+    kept = len(call("GET", "/api/v1/keys", key=ADMIN)[1]["keys"])  # Also personal ones
+    check(status == 200 and {"name": "keys", "count": kept} in reply["parts"], "backup content", (kept, reply))
     check(send("check", passphrase="not the passphrase")[0] == 400, "wrong passphrase")
     for bad in ([], ["nothing"], "keys", [5]):
         check(send("restore", parts=bad)[0] == 400, "bad parts", bad)
