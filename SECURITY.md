@@ -58,6 +58,9 @@ SnapLLM is local-first and listens on loopback by default.
 - Sessions are kept in memory only and end after 8 hours by default. The session cookie
   cannot be read by scripts and is not sent from other sites. A role that was taken away at
   the provider counts from the next sign-in; block the person to end access at once.
+- Personal API keys are off until an admin allows them. They only use models, also those of admins, and cannot make other
+  keys. They stop some days after the last sign-in of their owner, 30 to 365 in the web UI. **Until then they keep working
+  for somebody who has lost their account at the provider,** so block the person in SnapLLM too, or choose a short time.
 - `/api/v1/metrics` needs a key too. It contains names of models and servers, but no
   prompts and no names of API keys.
 - Changes to the server and wrong API keys are recorded in `audit.log` next to the

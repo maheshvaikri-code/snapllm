@@ -8,19 +8,23 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
-  createApiKey, deleteApiKey, getApiBaseUrl, handleApiError, listApiKeys, listTeams, renewApiKey, updateApiKey,
+  createApiKey, deleteApiKey, handleApiError, listApiKeys, listTeams, renewApiKey, updateApiKey,
   type ApiKeySettings, type NamedApiKey, type Role, type Team,
 } from '../lib/api';
 import { ROLES, roleTitle } from '../lib/roles';
 import { NO_LIMITS, draftOf, isValid, limitsOf, toolsText } from '../lib/limits';
-import { expiresSoon, expiryOf, isExpiryValid, networksOf, timeLeft, type ExpiryDraft } from '../lib/keyAccess';
-import CopyField from '../components/CopyField';
+import {
+  areNetworksValid, chosenFrom, expiresSoon, expiryDraft, expiryOf, isExpiryValid, networksDraft, timeLeft,
+} from '../lib/keyAccess';
 import ExpiryField from '../components/ExpiryField';
+import { RenewDialog, SecretDialog } from '../components/KeyDialogs';
 import LimitFields from '../components/LimitFields';
 import Meter from '../components/Meter';
+import NetworksField from '../components/NetworksField';
+import PersonalKeys from '../components/PersonalKeys';
 import TeamSelect from '../components/TeamSelect';
 import {
-  Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Select, Spinner, Textarea, Toggle,
+  Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle,
 } from '../components/ui';
 
 export default function ApiKeys() {
@@ -55,7 +59,8 @@ export default function ApiKeys() {
     onSettled: reload,
   });
 
-  const keys = data?.keys ?? [];
+  const keys = data?.keys.filter(({ owner }) => !owner) ?? [];
+  const personal = data?.keys.filter(({ owner }) => owner) ?? [];
   const now = Date.now() / 1000;  // The list is fetched again every 10 seconds
   const newKeyButton = (
     <Button onClick={() => setEditing('new')} disabled={!data}>
@@ -177,6 +182,16 @@ export default function ApiKeys() {
         </Card>;
       })}
 
+      {personal.length > 0 && (
+        <PersonalKeys
+          keys={personal}
+          now={now}
+          disabled={toggle.isPending}
+          onToggle={(key, enabled) => toggle.mutate({ id: key.id, enabled })}
+          onDelete={(key) => { remove.reset(); setDeleting(key); }}
+        />
+      )}
+
       {editing && (
         <KeyForm
           apiKey={editing === 'new' ? null : editing}
@@ -192,6 +207,7 @@ export default function ApiKeys() {
       {renewing && (
         <RenewDialog
           apiKey={renewing}
+          renew={(renewal) => renewApiKey(renewing.id, renewal)}
           onClose={() => setRenewing(null)}
           onRenewed={(secret) => {
             setRenewing(null);
@@ -221,8 +237,10 @@ export default function ApiKeys() {
       >
         <p className="text-surface-600 dark:text-surface-400">
           Apps that use this key stop working at once, and it cannot be restored. Its past usage
-          stays on the Usage page. To pause a key, turn it off instead. If somebody else may
-          have it, renew it and stop the old key.
+          stays on the Usage page. To pause a key, turn it off instead.{' '}
+          {deleting?.owner
+            ? 'Its owner can make a new one, unless you block them on the Single Sign-On page.'
+            : 'If somebody else may have it, renew it and stop the old key.'}
         </p>
         {remove.error && <Alert variant="error" className="mt-4">{handleApiError(remove.error)}</Alert>}
       </Modal>
@@ -241,9 +259,6 @@ const usesModels = (role: Role) => role === 'user' || role === 'operator';
 // Create and edit
 // ----------------------------------------------------------------------------
 
-/** What nobody changes here is not sent, since somebody else may have changed it meanwhile */
-const expiryDraft = (key: NamedApiKey | null): ExpiryDraft => ({ choice: key && !key.expired ? 'keep' : 'never', date: '' });
-
 function KeyForm({ apiKey, address, onClose, onSaved }: {
   apiKey: NamedApiKey | null;
   /** Of this browser, to suggest it */
@@ -259,10 +274,9 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
   const [now] = useState(() => Math.floor(Date.now() / 1000));
   const expired = apiKey?.expired === true;
   const [expiry, setExpiry] = useState(() => expiryDraft(apiKey));
-  const [everywhere, setEverywhere] = useState(!apiKey?.allowed_networks?.length);
-  const [networks, setNetworks] = useState(apiKey?.allowed_networks?.join('\n') ?? '');
+  const [networks, setNetworks] = useState(() => networksDraft(apiKey?.allowed_networks));
 
-  const chosenNetworks = everywhere ? [] : networksOf(networks);
+  const chosenNetworks = chosenFrom(networks);
   const networksChanged = !apiKey || chosenNetworks.join() !== (apiKey.allowed_networks ?? []).join();
 
   const save = useMutation({
@@ -284,7 +298,7 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
   });
 
   const invalid = !name.trim() || (limited && !isValid(draft)) || (!expired && !isExpiryValid(expiry, now)) ||
-    (!everywhere && networksOf(networks).length === 0);
+    !areNetworksValid(networks);
 
   return (
     <Modal
@@ -340,123 +354,9 @@ function KeyForm({ apiKey, address, onClose, onSaved }: {
           ? <Alert>This key has expired. Close this window and renew the key to use it again.</Alert>
           : <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey ? apiKey.expires_at ?? null : undefined} now={now} />}
 
-        <fieldset className="space-y-2">
-          <legend className="label">Works from</legend>
-          {[true, false].map((all) => (
-            <label key={String(all)} className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-              <input type="radio" name="networks" checked={everywhere === all} onChange={() => setEverywhere(all)} />
-              {all ? 'Everywhere' : 'Some addresses'}
-            </label>
-          ))}
-          {!everywhere && (
-            <div className="pl-6 space-y-2">
-              <Textarea
-                aria-label="Allowed addresses"
-                rows={3}
-                value={networks}
-                onChange={(event) => setNetworks(event.target.value)}
-                placeholder={'192.168.1.20\n10.0.0.0/8'}
-                hint="One address or network on each line."
-              />
-              {address
-                ? !networksOf(networks).includes(address) && (
-                  <Button size="sm" variant="secondary" onClick={() => setNetworks([...networksOf(networks), address].join('\n'))}>
-                    Add this computer ({address})
-                  </Button>
-                )
-                : (
-                  <Alert variant="warning">
-                    A proxy hides where requests come from, so SnapLLM would refuse this key. Start SnapLLM
-                    with <code>--trusted-proxy</code> and the address of the proxy first.
-                  </Alert>
-                )}
-            </div>
-          )}
-        </fieldset>
+        <NetworksField draft={networks} onChange={setNetworks} address={address} />
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
       </form>
-    </Modal>
-  );
-}
-
-const OLD_KEY_TIMES = [
-  { value: '0', label: 'Stop it now' },
-  { value: '3600', label: 'Keep it for 1 hour' },
-  { value: '86400', label: 'Keep it for 1 day' },
-  { value: '604800', label: 'Keep it for 7 days' },
-  { value: '2592000', label: 'Keep it for 30 days' },
-];
-
-function RenewDialog({ apiKey, onClose, onRenewed }: {
-  apiKey: NamedApiKey;
-  onClose: () => void;
-  onRenewed: (secret: string) => void;
-}) {
-  const [now] = useState(() => Math.floor(Date.now() / 1000));
-  const [keepOld, setKeepOld] = useState('');
-  // With only a few days left, the same end would hardly help
-  const soon = !!apiKey.expires_at && expiresSoon(apiKey.expires_at, now);
-  const [expiry, setExpiry] = useState<ExpiryDraft>(() => (soon ? { choice: '90', date: '' } : expiryDraft(apiKey)));
-  const renew = useMutation({
-    mutationFn: () => renewApiKey(apiKey.id, {
-      keep_old_seconds: apiKey.expired ? 0 : Number(keepOld),
-      expires_at: expiryOf(expiry, now),
-    }),
-    onSuccess: ({ api_key }) => onRenewed(api_key),
-  });
-  return (
-    <Modal
-      isOpen
-      onClose={onClose}
-      title={`Renew ${apiKey.name}?`}
-      description="You get a new key with the same name, limits and usage."
-      footer={(
-        <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => renew.mutate()} disabled={!isExpiryValid(expiry, now) || (!apiKey.expired && !keepOld)} isLoading={renew.isPending}>Renew key</Button>
-        </>
-      )}
-    >
-      <div className="space-y-5">
-        {apiKey.expired
-          ? <p className="text-surface-600 dark:text-surface-400">The old key has expired and stays unusable.</p>
-          : (
-            <Select
-              label="Old key"
-              options={OLD_KEY_TIMES}
-              placeholder="Choose…"
-              value={keepOld}
-              onChange={(event) => setKeepOld(event.target.value)}
-              hint={!keepOld ? 'Stop it now if somebody else may have it.' : keepOld === '0'
-                ? 'Apps stop working until they get the new key.'
-                : 'Both keys work during this time, so that you can change your apps without a break.'}
-            />
-          )}
-        {apiKey.old_key && (
-          <Alert variant="warning">The key before this one (…{apiKey.old_key.hint}) stops working now.</Alert>
-        )}
-        <ExpiryField draft={expiry} onChange={setExpiry} current={apiKey.expired ? undefined : apiKey.expires_at ?? null} now={now} />
-        {renew.error && <Alert variant="error">{handleApiError(renew.error)}</Alert>}
-      </div>
-    </Modal>
-  );
-}
-
-function SecretDialog({ name, secret, onClose }: { name: string; secret: string; onClose: () => void }) {
-  return (
-    <Modal
-      isOpen
-      onClose={onClose}
-      dismissible={false}  // The key cannot be shown again
-      title={`Key for ${name}`}
-      description="Copy it now. SnapLLM does not store it and cannot show it again."
-      footer={<Button onClick={onClose}>I have copied the key</Button>}
-    >
-      <div className="space-y-4">
-        <CopyField label="API key" value={secret} />
-        <CopyField label="Address for OpenAI-compatible apps" value={`${getApiBaseUrl()}/v1`} />
-        <CopyField label="Address for Anthropic-compatible apps" value={getApiBaseUrl()} />
-      </div>
     </Modal>
   );
 }

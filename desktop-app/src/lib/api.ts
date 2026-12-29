@@ -1448,6 +1448,8 @@ export interface Me {
   role: Role;
   /** Signed in with a company account, and not connected with a key */
   signed_in?: boolean;
+  /** Whether this person can make personal API keys */
+  personal_keys?: boolean;
 }
 
 /** The name of the login provider, or null if single sign-on is off */
@@ -1489,6 +1491,8 @@ export interface SignOnSettings extends KeyLimits {
   /** Id of the team of everybody without one from `rules` */
   team: string | null;
   session_hours: number;
+  /** Personal API keys work so many days after the last sign-in. 0: there are none */
+  personal_key_days?: number;
 }
 
 export interface SignOnReply {
@@ -1580,15 +1584,26 @@ export interface Team extends TeamSettings {
   this_month: UsageAmount;
 }
 
-export interface NamedApiKey extends ApiKeySettings {
+/** What a key is, without its limits */
+export interface KeyState {
   id: string;
+  name: string;
   hint: string;
   created_at: number;
   enabled: boolean;
+  expires_at?: number | null;
   expired?: boolean;
+  allowed_networks?: string[];
   /** The key from before the last renewal, while it still works */
   old_key?: { hint: string; works_until: number } | null;
   last_used_at: number | null;
+}
+
+export interface NamedApiKey extends ApiKeySettings, KeyState {
+  name: string;
+  /** Id of the person if it is a personal key. Then its limits are those of the person */
+  owner?: string | null;
+  owner_name?: string;
   today: UsageAmount;
   this_month: UsageAmount;
 }
@@ -1640,6 +1655,31 @@ export const renewApiKey = async (
 
 export const deleteApiKey = async (id: string): Promise<void> => {
   await api.delete(`/keys/${encodeURIComponent(id)}`);
+};
+
+export interface OwnKeysResponse {
+  keys: KeyState[];
+  /** They stop so many days after the last sign-in. 0: there are none */
+  days: number;
+  /** Unix time at which they stop, unless the person signs in before */
+  sign_in_before: number | null;
+  your_address: string | null;
+}
+
+/** The personal keys of the person who is signed in */
+export const listOwnKeys = async (): Promise<OwnKeysResponse> => (await api.get('/me/keys')).data;
+
+export const createOwnKey = async (
+  settings: Pick<ApiKeySettings, 'name' | 'expires_at' | 'allowed_networks'>,
+): Promise<{ api_key: string; key: KeyState }> => (await api.post('/me/keys', settings)).data;
+
+export const renewOwnKey = async (
+  id: string,
+  renewal: { keep_old_seconds: number; expires_at?: number | null },
+): Promise<{ api_key: string; key: KeyState }> => (await api.post(`/me/keys/${encodeURIComponent(id)}/renew`, renewal)).data;
+
+export const deleteOwnKey = async (id: string): Promise<void> => {
+  await api.delete(`/me/keys/${encodeURIComponent(id)}`);
 };
 
 export type GuardrailRule = 'secrets' | 'cards' | 'ibans' | 'us_ssn' | 'emails' | 'words';

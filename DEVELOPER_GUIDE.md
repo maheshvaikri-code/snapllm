@@ -436,6 +436,45 @@ need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 The client secret is never returned. Leave out `client_secret` to keep the saved one. If you
 change the provider or the client ID, enter it again.
 
+### Personal API Keys
+
+People who sign in can make their own keys, for example for an editor or a script. They are off at first. An admin allows
+them with **Personal API keys** on the **Single Sign-On** page, or with `personal_key_days` (0 to 365) in
+`/api/v1/sign-on`. People then see the page **My API Keys**.
+
+A personal key is another way to be its owner:
+
+- Requests, tokens, costs, documents and batches count for the person. More keys do not give more tokens.
+- It only uses models. The key of an admin or operator has the role `user` and the limits of everybody, so a key in an
+  editor cannot change the server. For more, an admin makes a [named key](#named-api-keys-and-usage).
+- It cannot make, renew or delete keys. That needs a sign-in in the browser.
+- It can [end, and be tied to addresses](#keys-that-end-and-where-they-work), like named keys.
+
+**When personal keys stop**
+
+| What happens | The keys |
+|--------------|----------|
+| The person does not sign in for `personal_key_days` | Stop until the next sign-in |
+| An admin changes who may sign in, the roles, the team or the provider | Stop until each owner has signed in again |
+| The person is blocked, or gets the role `viewer` | Stop until that is changed back |
+| Single sign-on or personal keys are switched off | Stop until they are switched on again |
+| An admin turns off one key, or deletes it | Only this key stops |
+
+SnapLLM asks the provider only when somebody signs in. **Somebody who leaves the company keeps their keys for up to
+`personal_key_days`.** Block them on the **Single Sign-On** page to end it at once.
+
+Admins see the personal keys of all people on the **API Keys** page. They can turn them on or off and delete them, but not
+renew them, since they could then act in the name of somebody else. Nothing is kept of a deleted personal key except its
+entries in the [audit log](#audit-log), as `personal_key.create`, `personal_key.renew` and `personal_key.delete`.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET, POST | `/api/v1/me/keys` | List your keys, or create one: `name`, `expires_at`, `allowed_networks` |
+| POST | `/api/v1/me/keys/{id}/renew` | Get a new secret: `keep_old_seconds`, `expires_at` |
+| DELETE | `/api/v1/me/keys/{id}` | Delete a key |
+
+These endpoints work only with the session of the browser. A person can have 10 keys and make 20 changes per minute.
+
 ### Monitoring
 
 `GET /api/v1/metrics` returns counters for [Prometheus](https://prometheus.io). Create a

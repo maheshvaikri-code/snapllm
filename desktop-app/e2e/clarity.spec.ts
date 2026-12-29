@@ -3,7 +3,7 @@ import type { Page, Route } from '@playwright/test';
 
 const PAGES = [
   '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
-  '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
+  '/batch', '/metrics', '/keys', '/my-keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 const BROKEN = /\bNaN|\bundefined\b|\[object |\bInfinity\b|\bN\/A\b|\d\.\d{4,}|\bnull\b/;
 

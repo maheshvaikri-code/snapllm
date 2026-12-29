@@ -111,6 +111,14 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/keys', label: 'Open API Keys' },
       },
       {
+        title: 'Let people make their own keys',
+        lines: [
+          'People who sign in with their company account can make keys for their editor or scripts. The keys share the limits of their owner.',
+          'Allow it on the Single Sign-On page. People then see the page My API Keys.',
+        ],
+        link: { path: '/sign-on', label: 'Open Single Sign-On' },
+      },
+      {
         title: 'Share one budget',
         lines: ['API keys and people in a team share its limits. Pausing the team stops all of them at once.'],
         link: { path: '/teams', label: 'Open Teams' },

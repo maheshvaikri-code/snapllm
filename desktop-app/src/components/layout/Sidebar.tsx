@@ -74,6 +74,7 @@ const navigationGroups = [
     label: 'Access & Usage',
     items: [
       { path: '/keys', icon: KeyRound, label: 'API Keys' },
+      { path: '/my-keys', icon: KeyRound, label: 'My API Keys' },
       { path: '/teams', icon: Users2, label: 'Teams' },
       { path: '/guardrails', icon: ShieldCheck, label: 'Guardrails' },
       { path: '/sign-on', icon: LogIn, label: 'Single Sign-On' },
@@ -103,10 +104,11 @@ export const Sidebar: React.FC = () => {
   const location = useLocation();
   const { sidebarCollapsed, toggleSidebar } = useAppStore();
   const { isConnected } = useMetricsStore();
-  const role = useMe()?.role;
+  const me = useMe();
+  const role = me?.role;
   const signedOut = useSignInNeeded() !== undefined;
   const groups = (signedOut ? [] : navigationGroups)
-    .map((group) => ({ ...group, items: group.items.filter((item) => canOpen(role, item.path)) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => canOpen(role, item.path) && (item.path !== '/my-keys' || me?.personal_keys)) }))
     .filter((group) => group.items.length > 0);
 
   return (

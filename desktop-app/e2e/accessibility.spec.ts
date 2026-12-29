@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
   '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/tools', '/documents', '/contexts', '/playground',
-  '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
+  '/batch', '/metrics', '/keys', '/my-keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
 /** A server with one model, one key and one route */
@@ -14,7 +14,7 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
   const none = { requests: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, failed_requests: 0 };
   const replies: Array<[RegExp, object]> = [
     [/\/health$/, { status: 'ok', version: '1.18.1' }],
-    [/\/api\/v1\/me$/, { id: 'admin', name: 'Admin', role: 'admin' }],
+    [/\/api\/v1\/me$/, { id: 'admin', name: 'Admin', role: 'admin', signed_in: true, personal_keys: true }],
     [/\/api\/v1\/config$/, { status: 'success', default_models_path: '/models', workspace_root: '/workspace', auth: { required: false }, scheduler: {} }],
     [/\/api\/v1\/models\/(\?.*)?$/, {
       status: 'success', count: 1, current_model: 'tiny',
@@ -27,7 +27,16 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
         id: 'k1', name: 'My app', hint: 'cdef', role: 'user', enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
         requests_per_minute: 5, tokens_per_day: 1000, tokens_per_month: 0, today: { ...none, total_tokens: 900 }, this_month: none,
         expires_at: 2, expired: true, allowed_networks: ['10.0.0.0/8'], old_key: { hint: 'aaaa', works_until: 4e9 },
+      }, {
+        id: 'k2', name: 'Script', hint: 'bbbb', role: 'user', enabled: true, created_at: 1, last_used_at: 1770000000, allowed_models: [],
+        requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, today: none, this_month: none, expires_at: null, expired: false,
+        allowed_networks: [], old_key: null, owner: 'person_1', owner_name: 'ana@example.com',
       }],
+    }],
+    [/\/api\/v1\/me\/keys$/, {
+      days: 30, sign_in_before: 1770000000, your_address: '10.0.0.1',
+      keys: [{ id: 'k3', name: 'Editor', hint: 'abcd', created_at: 1, enabled: false, last_used_at: null, expires_at: 2, expired: true,
+        allowed_networks: ['10.0.0.0/8'], old_key: { hint: 'aaaa', works_until: 4e9 } }],
     }],
     [/\/api\/v1\/guardrails$/, {
       applies_to: 'cloud', words: ['Falcon'], problem: null,

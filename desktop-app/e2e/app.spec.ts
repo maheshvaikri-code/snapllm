@@ -23,6 +23,7 @@ const routes = [
   ['/batch', 'Batch Processing'],
   ['/metrics', 'Metrics'],
   ['/keys', 'API Keys'],
+  ['/my-keys', 'My API Keys'],
   ['/teams', 'Teams'],
   ['/alerts', 'Alerts'],
   ['/guardrails', 'Guardrails'],
@@ -536,6 +537,86 @@ test('a key expires, is tied to addresses and gets renewed', async ({ page }) =>
   await page.getByRole('button', { name: 'New key' }).click();
   await page.getByLabel('Some addresses').check();
   await expect(page.getByText(/A proxy hides where requests come from/)).toBeVisible();
+});
+
+test('people make their own keys, and an admin can stop them', async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const shot = async (name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const me = { id: 'person_1', name: 'ana@example.com', role: 'user', signed_in: true, personal_keys: true };
+  const keys: Array<Record<string, unknown>> = [];
+  let sent: Record<string, unknown> = {};
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/me', (route) => route.fulfill({ json: me }));
+  await page.route('**/api/v1/me/keys', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { keys, days: 30, sign_in_before: now + 30 * 86400, your_address: '10.0.0.7' } });
+    }
+    sent = route.request().postDataJSON();
+    keys.push({ ...sent, id: 'key_1', hint: 'cdef', created_at: now, enabled: true, last_used_at: null, expired: false, old_key: null });
+    return route.fulfill({ status: 201, json: { api_key: 'snapllm_mine', key: keys[0] } });
+  });
+  await page.route('**/api/v1/me/keys/key_1/renew', (route) => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({ json: { api_key: 'snapllm_renewed', key: keys[0] } });
+  });
+  await page.route('**/api/v1/me/keys/key_1', (route) => { keys.length = 0; return route.fulfill({ json: {} }); });
+
+  await page.goto('/chat');
+  await page.getByRole('link', { name: 'My API Keys' }).click();
+  await expect(page.getByText(/30 days after your last sign-in/)).toBeVisible();
+  await page.getByRole('button', { name: 'New key' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Editor');
+  await page.getByLabel('Some addresses').check();
+  await expect(page.getByRole('button', { name: 'Create key' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Add this computer (10.0.0.7)' }).click();
+  await shot('own-form');
+  await page.getByRole('button', { name: 'Create key' }).click();
+  await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_mine');
+  expect(sent).toMatchObject({ name: 'Editor', allowed_networks: ['10.0.0.7'] });
+  expect(Math.abs(Number(sent.expires_at) - now - 90 * 86400)).toBeLessThan(120);
+  await page.getByRole('button', { name: 'I have copied the key' }).click();
+  await shot('own-keys');
+  await page.getByRole('button', { name: 'Renew Editor' }).click();
+  await page.getByLabel('Old key').selectOption('Stop it now');
+  await page.getByRole('button', { name: 'Renew key' }).click();
+  await expect(page.getByLabel('API key', { exact: true })).toHaveValue('snapllm_renewed');
+  expect(sent).toEqual({ keep_old_seconds: 0 });
+  await page.getByRole('button', { name: 'I have copied the key' }).click();
+  await page.getByRole('button', { name: 'Delete Editor' }).click();
+  await page.getByRole('button', { name: 'Delete key' }).click();
+  await expect(page.getByText('No keys yet')).toBeVisible();
+
+  // Without the permission there is no link, and the page says why
+  me.personal_keys = false;
+  await page.reload();
+  await expect(page.getByText('You cannot make personal keys here')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'My API Keys' })).toHaveCount(0);
+
+  // An admin
+  Object.assign(me, { role: 'admin', name: 'boss@example.com' });
+  const none = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0, cost: 0 };
+  const theirs = {
+    id: 'key_2', name: 'Script', hint: 'bbbb', role: 'user', team: null, enabled: true, created_at: 1, last_used_at: null, allowed_models: [],
+    requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0, tool_servers: [],
+    today: none, this_month: none, expires_at: null, expired: false, old_key: null, owner: 'person_1', owner_name: 'ana@example.com',
+  };
+  await page.route('**/api/v1/teams', (route) => route.fulfill({ json: { teams: [] } }));
+  await page.route('**/api/v1/keys', (route) => route.fulfill({ json: { keys: [theirs], key_required: true, server_date: '2026-01-30' } }));
+  await page.route('**/api/v1/keys/key_2', (route) => {
+    sent = route.request().postDataJSON();
+    Object.assign(theirs, sent);
+    return route.fulfill({ json: { key: theirs } });
+  });
+  await page.goto('/keys');
+  await expect(page.getByText('No API keys yet')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'ana@example.com', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Edit|Renew) / })).toHaveCount(0);
+  await page.getByRole('switch', { name: 'Script of ana@example.com is on' }).click();
+  await expect(page.getByRole('switch', { name: 'Script of ana@example.com is on' })).not.toBeChecked();
+  expect(sent).toEqual({ enabled: false });
+  await shot('admin-keys');
+  await page.getByRole('button', { name: 'Delete Script of ana@example.com' }).click();
+  await expect(page.getByText(/Its owner can make a new one/)).toBeVisible();
 });
 
 test('a team is created, paused and deleted', async ({ page }) => {
@@ -1099,12 +1180,14 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   await page.getByLabel('Team 1', { exact: true }).selectOption('Bosses');
   await page.getByLabel('Their team').selectOption('Support');
   await page.getByLabel('Tokens per day').fill('5000');
+  await page.getByLabel('Personal API keys').selectOption('Allowed, until 90 days after the last sign-in');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('No connection to accounts.google.com')).toBeVisible();
   expect(sent).toMatchObject({
     enabled: true, name: 'Google', client_secret: 'secret', allowed: ['example.com', 'ben@example.org'], role: 'user',
     team: 'team_1',
     rules: [{ match: 'boss@example.com', role: 'admin', team: 'team_2' }], tokens_per_day: 5000, session_hours: 8,
+    personal_key_days: 90,
   });
   await expect(page.getByLabel('Client secret')).toHaveValue('');
   await expect(page.getByLabel('Client secret')).toHaveAttribute('placeholder', /Saved/);

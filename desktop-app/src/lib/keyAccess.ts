@@ -43,5 +43,22 @@ export const timeLeft = (until: number, now: number): string => {
 /** Addresses from a text with one on each line, or with commas */
 export const networksOf = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).filter(Boolean))];
 
+export interface NetworksDraft {
+  everywhere: boolean;
+  text: string;
+}
+
+export const networksDraft = (networks: string[] = []): NetworksDraft =>
+  ({ everywhere: networks.length === 0, text: networks.join('\n') });
+
+export const chosenFrom = ({ everywhere, text }: NetworksDraft): string[] => (everywhere ? [] : networksOf(text));
+
+/** An empty list would mean everywhere, which was not chosen */
+export const areNetworksValid = (draft: NetworksDraft): boolean => draft.everywhere || chosenFrom(draft).length > 0;
+
+/** What nobody changes is not sent, since somebody else may have changed it meanwhile */
+export const expiryDraft = (key: { expired?: boolean } | null): ExpiryDraft =>
+  ({ choice: key && !key.expired ? 'keep' : 'never', date: '' });
+
 /** Whether a key soon needs attention */
 export const expiresSoon = (end: number, now: number): boolean => end - now <= 7 * DAY;

@@ -40,6 +40,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useAppStore, useModelStore, useChatStore } from '../store';
 import { useActivateModel } from '../hooks/useActivateModel';
 import { handleApiError } from '../lib/api';
+import { useMe } from '../lib/roles';
 import { Kbd } from './ui';
 
 interface CommandItem {
@@ -63,6 +64,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
   const { setTheme } = useAppStore();
   const { models, activeModelId } = useModelStore();
   const activateModel = useActivateModel();
+  const ownKeys = useMe()?.personal_keys === true;
   const { createNewConversation } = useChatStore();
 
   const [query, setQuery] = useState('');
@@ -86,6 +88,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     { id: 'nav-playground', title: 'Go to API Playground', icon: Code2, category: 'Navigation', action: () => { navigate('/playground'); onClose(); } },
     { id: 'nav-metrics', title: 'Go to Metrics', icon: BarChart3, category: 'Navigation', keywords: ['speed', 'traces', 'opentelemetry', 'prometheus'], action: () => { navigate('/metrics'); onClose(); } },
     { id: 'nav-keys', title: 'Go to API Keys', icon: KeyRound, category: 'Navigation', action: () => { navigate('/keys'); onClose(); } },
+    ...(ownKeys ? [{ id: 'nav-my-keys', title: 'Go to My API Keys', icon: KeyRound, category: 'Navigation', keywords: ['personal', 'token', 'editor'], action: () => { navigate('/my-keys'); onClose(); } }] : []),
     { id: 'nav-guardrails', title: 'Go to Guardrails', icon: ShieldCheck, category: 'Navigation', keywords: ['secrets', 'privacy', 'mask', 'pii', 'personal data'], action: () => { navigate('/guardrails'); onClose(); } },
     { id: 'nav-alerts', title: 'Go to Alerts', icon: Bell, category: 'Navigation', keywords: ['webhook', 'slack', 'discord', 'notification'], action: () => { navigate('/alerts'); onClose(); } },
     { id: 'nav-teams', title: 'Go to Teams', icon: Users2, category: 'Navigation', keywords: ['budget', 'limits', 'department'], action: () => { navigate('/teams'); onClose(); } },
@@ -117,7 +120,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
         onClose();
       },
     })),
-  ], [navigate, onClose, models, activeModelId, createNewConversation, setTheme, activateModel]);
+  ], [navigate, onClose, models, activeModelId, createNewConversation, setTheme, activateModel, ownKeys]);
 
   // Filter commands based on query
   const filteredCommands = useMemo(() => {

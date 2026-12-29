@@ -145,6 +145,7 @@ until an admin allows them.
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Keys that end** (new) | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
+| **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
@@ -507,6 +508,26 @@ sequenceDiagram
 
 SnapLLM never sees the password. Set it up on the **Single Sign-On** page; the
 [Developer Guide](DEVELOPER_GUIDE.md#single-sign-on) explains it for each provider.
+
+If an admin allows it, Ana can also make [personal keys](DEVELOPER_GUIDE.md#personal-api-keys) for her editor and scripts:
+
+```mermaid
+sequenceDiagram
+    participant Ana as Ana's browser
+    participant App as Ana's editor
+    participant Snap as SnapLLM
+
+    Ana->>Snap: Make a key for my editor
+    Snap-->>Ana: Key, shown once
+    Ana->>App: Key
+    App->>Snap: Chat, with the key
+    alt Ana is blocked, or has not signed in for 30 days
+        Snap-->>App: Refused, with the reason
+    else
+        Snap->>Snap: Count it for Ana, with her limits
+        Snap-->>App: Reply
+    end
+```
 
 ### Who may do what
 
@@ -959,6 +980,8 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | POST, DELETE | `/api/v1/teams/{id}` | Change, pause or delete a team |
 | GET | `/api/v1/usage` | Requests and tokens per day, key, model and team (JSON or CSV) |
 | GET | `/api/v1/me` | Name and role of the key that is used |
+| GET, POST | `/api/v1/me/keys` | List or create your [personal keys](DEVELOPER_GUIDE.md#personal-api-keys), after signing in |
+| DELETE | `/api/v1/me/keys/{id}` | Delete one; `POST` with `/renew` at the end gives it a new secret |
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
 | GET | `/api/v1/people` | People who have signed in |
 | POST | `/api/v1/people/{id}` | Block or unblock a person |
@@ -1283,7 +1306,7 @@ that its role can use.
 | **Overview** | Dashboard |
 | **Use** | Chat, Documents (new), Images, Vision, Speech (new), Contexts, Batch Processing |
 | **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new), Tools (new) |
-| **Access & Usage** (new) | API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
+| **Access & Usage** (new) | API Keys, My API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 

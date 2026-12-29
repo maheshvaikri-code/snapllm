@@ -16,6 +16,10 @@
   it a new secret, and the old one can work for some more time, so that apps change without a break. Alerts tell
   before a key ends, and when one is used from another address. Earlier versions of SnapLLM do not read the key file
   as long as a key has such a limit, because they would ignore it.
+- Add personal API keys: people who sign in with their company account make their own keys for editors and scripts on the
+  new page My API Keys. All keys of a person share the limits of that person, and stop when the person is blocked or has not signed in for a while.
+  An admin allows them on the Single Sign-On page. Earlier versions of SnapLLM do not read the key file as long as
+  it has such keys, because they would work there without limits.
 - Add `--trusted-proxy` and `SNAPLLM_TRUSTED_PROXIES`. Behind a reverse proxy, the audit log and the limit for wrong keys
   then use the address of the client.
 - The top of dialogs that are taller than the window can be reached.

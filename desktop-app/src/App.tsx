@@ -27,6 +27,7 @@ import Documents from './pages/Documents';
 import Playground from './pages/Playground';
 import BatchProcessing from './pages/BatchProcessing';
 import Metrics from './pages/Metrics';
+import MyKeys from './pages/MyKeys';
 import ApiKeys from './pages/ApiKeys';
 import Teams from './pages/Teams';
 import Alerts from './pages/Alerts';
@@ -84,6 +85,7 @@ function App() {
 
               {/* Access */}
               <Route path="/keys" element={<ApiKeys />} />
+              <Route path="/my-keys" element={<MyKeys />} />
               <Route path="/teams" element={<Teams />} />
               <Route path="/alerts" element={<Alerts />} />
               <Route path="/guardrails" element={<Guardrails />} />
