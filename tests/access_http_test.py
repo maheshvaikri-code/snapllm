@@ -304,7 +304,7 @@ def check_key_access(binary, home):
     finally:
         server.stop()
     wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
-                           env=server.env, capture_output=True, text=True, timeout=60)
+                           env=server.env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     check(wrong.returncode != 0 and "not-an-address" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
 
 
