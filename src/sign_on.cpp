@@ -1,6 +1,7 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/sign_on.h"
+#include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 
 #include "snapllm/remote_address.h"
@@ -105,7 +106,7 @@ std::string text_of(const json& object, const char* field) {
 /// The provider's own reason, short and without anything that could confuse a terminal.
 std::string reason_of(const Reply& reply) {
     if (reply.status == 0) return reply.problem;
-    const json body = json::parse(reply.body, nullptr, false);
+    const json body = parse_json_input(reply.body);
     std::string text = text_of(body, "error") + " " + text_of(body, "error_description");
     for (char& c : text) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
@@ -204,7 +205,7 @@ std::optional<SignOn::Provider> SignOn::provider(const Settings& settings, bool 
     std::string address = settings.issuer;
     while (!address.empty() && address.back() == '/') address.pop_back();
     const Reply reply = ask(address + "/.well-known/openid-configuration", {});
-    const json found = json::parse(reply.body, nullptr, false);
+    const json found = parse_json_input(reply.body);
     if (reply.status != 200 || !found.is_object()) {
         if (known && !fresh) return known;      // Its addresses rarely change
         error = reply.status == 0 ? reply.problem
@@ -374,7 +375,7 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     }
     const Reply tokens = ask(found->token, headers, form);
     encryption::wipe(form);
-    const json received = json::parse(tokens.body, nullptr, false);
+    const json received = parse_json_input(tokens.body);
     if (tokens.status != 200 || !received.is_object()) {
         result.error = "The provider did not accept the sign-in: " + reason_of(tokens);
         return result;

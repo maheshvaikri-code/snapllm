@@ -1,5 +1,7 @@
 #include "snapllm/reply_parser.h"
 
+#include "snapllm/json_input.h"
+
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -61,7 +63,7 @@ size_t read_object(const std::string& text, size_t begin, std::string& object) {
 }
 
 bool read_tool_call(const std::string& object, ReplyPart& part) {
-    const json call = json::parse(object, nullptr, false);
+    const json call = parse_json_input(object);
     if (!call.is_object() || !call.contains("name") || !call["name"].is_string()) return false;
     part.kind = ReplyPart::Kind::ToolCall;
     part.tool_name = call["name"].get<std::string>();
@@ -69,7 +71,7 @@ bool read_tool_call(const std::string& object, ReplyPart& part) {
     for (const char* field : {"input", "arguments", "parameters"}) {
         if (!call.contains(field)) continue;
         input = call[field];
-        if (input.is_string()) input = json::parse(input.get<std::string>(), nullptr, false);
+        if (input.is_string()) input = parse_json_input(input.get<std::string>());
         break;
     }
     if (input.is_null()) input = json::object();

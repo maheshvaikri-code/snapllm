@@ -1,5 +1,7 @@
 #include "snapllm/embedding_request.h"
 
+#include "snapllm/json_input.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -123,7 +125,7 @@ std::string embedding_reply(const std::vector<std::vector<float>>& vectors, bool
 
 bool read_embedding_reply(const std::string& reply, size_t count, std::vector<std::vector<float>>& vectors,
                           size_t& tokens) {
-    const json body = json::parse(reply, nullptr, false);
+    const json body = parse_json_input(reply);
     if (!body.is_object()) return false;
     const auto data = body.find("data");
     if (data == body.end() || !data->is_array() || data->size() != count) return false;

@@ -556,7 +556,10 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_server_limits_test PRIVATE snapllm_server_security)
-    target_include_directories(snapllm_server_limits_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_include_directories(snapllm_server_limits_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/external
+    )
     target_compile_options(snapllm_server_limits_test PRIVATE
         $<$<CXX_COMPILER_ID:MSVC>:/W4>
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
