@@ -105,7 +105,7 @@ alerts::Situation SnapLLMServer::alert_situation() const {
     }
     if (const auto settings = sign_on_->settings(); settings.enabled) {
         for (const auto& person : sign_on_->people()) {
-            if (!person.blocked && person.role != Role::Admin) add_key("person", person.id, person.label(), settings.limits);
+            if (!person.blocked && !person.deactivated && person.role != Role::Admin) add_key("person", person.id, person.label(), settings.limits);
         }
     }
     for (const auto& [server, status] : remote_->list()) {

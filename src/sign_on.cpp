@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <utility>
 
 namespace snapllm::sign_on {
 namespace {
@@ -185,7 +186,8 @@ bool SignOn::save(Settings settings, const std::optional<std::string>& secret, s
     }
     error = check(settings);
     if (!error.empty()) return false;
-    Content content{std::move(settings), content_.people};
+    Content content = content_;
+    content.settings = std::move(settings);
     // Nobody knows whether the new rules still let them in, so personal keys wait for the next sign-in
     if (!same_rules(content.settings, content_.settings)) {
         for (auto& person : content.people) person.confirmed = false;
@@ -196,6 +198,161 @@ bool SignOn::save(Settings settings, const std::optional<std::string>& secret, s
     provider_.reset();
     sessions_.clear();
     return true;
+}
+
+static scim::Identifiers identifiers(const Person& person) {
+    return {person.provider_ids, {person.user_name, person.email}};
+}
+
+std::string SignOn::start_scim(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (content_.settings.issuer.empty()) {
+        error = "Set up single sign-on first";
+        return {};
+    }
+    const std::string token = scim::kTokenPrefix + security::generate_api_key();
+    Content content = content_;
+    content.scim_token = to_base64url(sha256(token));
+    if (!store(content, error)) return {};
+    content_ = std::move(content);
+    return token;
+}
+
+bool SignOn::stop_scim(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Content content = content_;
+    content.scim_token.clear();
+    content.accounts.clear();
+    for (auto& person : content.people) {
+        person.account.clear();
+        if (std::exchange(person.deactivated, false)) person.confirmed = false;
+    }
+    if (!store(content, error)) return false;
+    content_ = std::move(content);
+    return true;
+}
+
+bool SignOn::scim_enabled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !content_.scim_token.empty();
+}
+
+bool SignOn::is_scim_token(const std::string& token) const {
+    if (token.rfind(scim::kTokenPrefix, 0) != 0) return false;
+    const std::string hash = to_base64url(sha256(token));
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !content_.scim_token.empty() && security::constant_time_equal(hash, content_.scim_token);
+}
+
+std::vector<scim::User> SignOn::accounts() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return content_.accounts;
+}
+
+void SignOn::apply_account(Content content, AccountChange& result, bool removed) {
+    std::vector<std::string> ended;
+    for (auto& person : content.people) {
+        const auto ids = identifiers(person);
+        // Only this account has changed, so most people need no search through all of them
+        if (person.account != result.account.id && (removed || !scim::find_account({result.account}, ids, {}))) continue;
+        const bool lost = removed && person.account == result.account.id;
+        if (lost) person.account.clear();
+        const auto* account = scim::find_account(content.accounts, ids, person.account);
+        const bool was_stopped = person.deactivated;
+        person.account = account ? account->id : std::string();
+        person.deactivated = account && !account->active;
+        // Without an account the provider decides at the next sign-in, and until then nothing works
+        if (lost && !account) person.confirmed = false;
+        const bool stops = person.deactivated || (lost && !account);
+        if (stops) ended.push_back(person.id);
+        if (stops && !was_stopped) result.stopped.push_back(person.label());
+        if (!stops && was_stopped) result.restored.push_back(person.label());
+    }
+    for (const auto& id : ended) end_sessions(id);  // Also if it cannot be saved
+    std::string error;
+    if (store(content, error)) {
+        content_ = std::move(content);
+        return;
+    }
+    // Whoever loses access loses it now, and the provider tries again after an error
+    for (auto& person : content_.people) {
+        if (std::find(ended.begin(), ended.end(), person.id) != ended.end()) person.confirmed = false;
+    }
+    LogLine(std::cerr) << "[Sign-on] An account of the login provider could not be saved: " << error << std::endl;
+    result = {};
+    result.status = 500;
+    result.error = "It could not be saved";
+}
+
+SignOn::AccountChange SignOn::add_account(scim::User account) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    AccountChange result;
+    for (const auto& other : content_.accounts) {
+        if (!scim::same_name(other.user_name, account.user_name)) continue;
+        result.status = 409;
+        result.error = "There is already a user with this 'userName'";
+        result.error_type = "uniqueness";
+        return result;
+    }
+    if (content_.accounts.size() >= kMaxPeople) {
+        result.status = 507;
+        result.error = "There can be at most " + std::to_string(kMaxPeople) + " users";
+        return result;
+    }
+    account.id = "account_" + security::generate_api_key().substr(0, 24);
+    account.created_at = account.changed_at = unix_time();
+    Content content = content_;
+    content.accounts.push_back(account);
+    result.account = std::move(account);
+    result.status = 201;
+    apply_account(std::move(content), result, false);
+    return result;
+}
+
+SignOn::AccountChange SignOn::change_account(const std::string& id, const std::function<std::string(scim::User&)>& change) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    AccountChange result;
+    Content content = content_;
+    const auto found = std::find_if(content.accounts.begin(), content.accounts.end(), [&](const auto& one) { return one.id == id; });
+    if (found == content.accounts.end()) {
+        result.status = 404;
+        result.error = "User not found";
+        return result;
+    }
+    result.error = change(*found);
+    if (!result.error.empty()) {
+        result.status = 400;
+        result.error_type = "invalidValue";
+        return result;
+    }
+    for (const auto& other : content.accounts) {
+        if (other.id == id || !scim::same_name(other.user_name, found->user_name)) continue;
+        result.status = 409;
+        result.error = "There is already a user with this 'userName'";
+        result.error_type = "uniqueness";
+        return result;
+    }
+    found->changed_at = unix_time();
+    result.account = *found;
+    apply_account(std::move(content), result, false);
+    return result;
+}
+
+SignOn::AccountChange SignOn::remove_account(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    AccountChange result;
+    Content content = content_;
+    const auto found = std::find_if(content.accounts.begin(), content.accounts.end(), [&](const auto& one) { return one.id == id; });
+    if (found == content.accounts.end()) {
+        result.status = 404;
+        result.error = "User not found";
+        return result;
+    }
+    result.account = *found;
+    result.status = 204;
+    content.accounts.erase(found);
+    apply_account(std::move(content), result, true);
+    return result;
 }
 
 std::optional<SignOn::Provider> SignOn::provider(const Settings& settings, bool fresh, std::string& error) {
@@ -431,6 +588,9 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     person.team = team_for(current, *identity);
     person.last_sign_in = unix_time();
     person.confirmed = true;
+    person.user_name = identity->user_name;
+    person.provider_ids = {identity->subject};
+    if (!identity->object_id.empty() && identity->object_id != identity->subject) person.provider_ids.push_back(identity->object_id);
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (revision != revision_) {
@@ -448,6 +608,26 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
             result.error = "They are blocked";
             return result;
         }
+        person.account = known->account;
+    }
+    if (const auto* account = scim::find_account(content.accounts, identifiers(person), person.account)) {
+        person.account = account->id;
+        person.deactivated = !account->active;
+    }
+    if (person.deactivated) {
+        result.outcome = Outcome::Blocked;
+        result.error = "Their account is deactivated at the login provider";
+        if (known == content.people.end()) return result;
+        // Perhaps the account was only found now, by an id that was not known before
+        end_sessions(person.id);
+        known->account = person.account;
+        known->deactivated = true;
+        std::string problem;
+        if (!store(content, problem)) LogLine(std::cerr) << "[Sign-on] " << problem << std::endl;
+        content_ = std::move(content);
+        return result;
+    }
+    if (known != content.people.end()) {
         *known = person;
     } else if (content.people.size() >= kMaxPeople) {
         result.error = "The list of people is full";
@@ -506,6 +686,7 @@ std::optional<Caller> SignOn::find_owner(const std::string& id, int64_t now, std
     else if (!settings.enabled) problem = "Single sign-on is switched off, and personal keys with it";
     else if (settings.personal_key_days == 0) problem = "Personal keys are switched off";
     else if (person->blocked) problem = "The owner of this personal key is blocked";
+    else if (person->deactivated) problem = "The account of the owner is deactivated at the login provider";
     else if (person->role == Role::Viewer) problem = "Your role (viewer) does not use models";
     else if (!person->confirmed || now >= person->last_sign_in + int64_t{86400} * settings.personal_key_days) {
         problem = "Sign in to the web UI of SnapLLM again, then this personal key works again. If it is not on the page My API Keys, make a new one";

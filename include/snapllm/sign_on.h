@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -38,6 +39,27 @@ public:
     std::optional<Person> person(const std::string& id) const;
     /// Blocking ends the sessions of the person at once.
     bool set_blocked(const std::string& id, bool blocked, std::string& error);
+
+    /// The login provider can send its accounts (SCIM), so that people lose access at once.
+    /// Returns a new token for it, which is not stored. The one before ends.
+    std::string start_scim(std::string& error);
+    /// Forgets the accounts. Whoever was deactivated has to sign in again.
+    bool stop_scim(std::string& error);
+    bool scim_enabled() const;
+    bool is_scim_token(const std::string& token) const;
+    std::vector<scim::User> accounts() const;
+    struct AccountChange {
+        int status = 200;               ///< For the reply
+        std::string error;
+        std::string error_type;
+        scim::User account;
+        std::vector<std::string> stopped;   ///< People who lost their access by it
+        std::vector<std::string> restored;
+    };
+    AccountChange add_account(scim::User account);
+    /// `change` returns what is wrong, or an empty text.
+    AccountChange change_account(const std::string& id, const std::function<std::string(scim::User&)>& change);
+    AccountChange remove_account(const std::string& id);
 
     struct Start {
         std::string location;           ///< Where to send the browser; empty on failure
@@ -86,6 +108,8 @@ private:
     std::optional<Provider> provider(const Settings& settings, bool fresh, std::string& error);
     bool store(const Content& content, std::string& error);
     void end_sessions(const std::string& person);
+    /// After `result.account` was changed. `removed` if it is no longer in the list.
+    void apply_account(Content content, AccountChange& result, bool removed);
 
     std::filesystem::path path_;
     encryption::SecretBox& secrets_;

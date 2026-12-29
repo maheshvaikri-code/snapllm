@@ -3543,6 +3543,59 @@
         }
       }
     },
+    "/api/v1/sign-on/scim": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "startScim",
+        "summary": "Let the login provider report its accounts (SCIM)",
+        "description": "Returns a new token for the provider; the one before ends. The provider sends its accounts to `url`, as RFC 7644 describes. People whose account is deactivated or deleted lose access at once.",
+        "x-roles": ["admin"],
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "token", "url"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "token": {"type": "string", "description": "It is shown only this once"},
+                    "url": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Access"],
+        "operationId": "stopScim",
+        "summary": "Stop SCIM and forget the accounts",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "success"}}}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/people": {
       "get": {
         "tags": ["Access"],
@@ -7681,7 +7734,7 @@
       },
       "SignOn": {
         "type": "object",
-        "required": ["status", "settings", "configured", "https_supported", "key_required"],
+        "required": ["status", "settings", "configured", "scim", "https_supported", "key_required"],
         "properties": {
           "status": {"const": "success"},
           "settings": {
@@ -7782,6 +7835,16 @@
             }
           },
           "configured": {"type": "boolean"},
+          "scim": {
+            "type": "object",
+            "required": ["enabled", "url", "accounts", "last_request"],
+            "properties": {
+              "enabled": {"type": "boolean"},
+              "url": {"type": "string", "description": "Where the login provider sends its accounts"},
+              "accounts": {"type": "integer"},
+              "last_request": {"type": ["integer", "null"], "description": "Unix time, since the last start"}
+            }
+          },
           "https_supported": {"type": "boolean"},
           "key_required": {"type": "boolean"}
         }
@@ -7795,6 +7858,7 @@
           "role",
           "last_sign_in",
           "blocked",
+          "deactivated",
           "team",
           "tokens_this_month",
           "cost_this_month"
@@ -7806,6 +7870,7 @@
           "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
           "last_sign_in": {"type": "integer", "description": "Unix time"},
           "blocked": {"type": "boolean"},
+          "deactivated": {"type": "boolean", "description": "The login provider has reported this through SCIM"},
           "team": {"type": ["string", "null"], "description": "Name of the team at the last sign-in"},
           "tokens_this_month": {"type": "integer"},
           "cost_this_month": {"type": "number", "description": "US dollars"}

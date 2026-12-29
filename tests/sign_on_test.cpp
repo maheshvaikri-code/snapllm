@@ -226,6 +226,23 @@ void check_file(const std::filesystem::path& folder) {
            again.settings.limits.allow_cloud && again.people.size() == 1 && again.people[0].blocked);
     assert(read(write_plain(content), secrets).settings.client_secret == "very-secret");
 
+    // Earlier programs would let in people whose account is deactivated
+    Content accounts = content;
+    accounts.scim_token = "hash";
+    scim::User account;
+    account.id = "account_1";
+    account.user_name = "ana@example.com";
+    account.active = false;
+    accounts.accounts = {account};
+    accounts.people[0].provider_ids = {"sub", "oid"};
+    accounts.people[0].account = "account_1";
+    accounts.people[0].deactivated = true;
+    const auto with_accounts = write(accounts, secrets, error);
+    assert(with_accounts && json::parse(*with_accounts)["version"] == 3);
+    const Content read_accounts = read(*with_accounts, secrets);
+    assert(read_accounts.scim_token == "hash" && read_accounts.accounts.size() == 1 && !read_accounts.accounts[0].active &&
+           read_accounts.people[0].deactivated && read_accounts.people[0].account == "account_1" && read_accounts.people[0].provider_ids.size() == 2);
+
     // With another provider in the file, the secret must not be sent there
     json changed = json::parse(*text);
     changed["settings"]["issuer"] = "https://evil.example.org";
