@@ -804,7 +804,7 @@ curl -X POST http://localhost:6930/api/v1/config \
   -d '{"runtime": {"save_replies": true, "saved_replies_minutes": 60, "saved_replies_mb": 64}}'
 ```
 
-This is for `/v1/chat/completions`, `/v1/responses` and `/v1/messages`, also as streams.
+This is for `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and `/v1/messages`, also as streams.
 
 - **The same request** means the same API key, model, messages, tools and settings. One other letter
   makes it a new one. With documents, the passages that were found have to be the same too.
@@ -1091,6 +1091,33 @@ GET /v1/models
 ## Anthropic/Claude Code API
 
 SnapLLM fully implements the Anthropic Messages API, enabling use with Claude Code and the Anthropic SDK.
+
+### Completions for Editors
+
+`/v1/completions` goes on with a text. Code editors use it for suggestions while you type. With `suffix`,
+the model writes what belongs between the two texts:
+
+```bash
+curl http://localhost:6930/v1/completions \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "coder", "prompt": "def add(a, b):\n    return ", "suffix": "\n\nprint(add(1, 2))", "max_tokens": 32, "temperature": 0}'
+```
+
+- **Models:** any chat model can go on with a text. Filling a gap needs a model that learned it, such as
+  Qwen2.5-Coder. Others refuse `suffix` with status 400,
+  or with an `error` event if you asked for a stream; a route then goes on to its next model.
+- **The text goes to the model as it is,** without a chat template. Editors that write the marks of a
+  model into `prompt` themselves can do so. Marks in a request with `suffix` count as normal text.
+- **Fast while typing:** what did not change before the cursor stays in memory, and several
+  requests are computed together. The text after the cursor is read again with every letter. For each
+  API key, only the latest texts with a gap stay, so typing does not push out the chats of others. In a route that shares
+  work, a text of 64 bytes or more stays on its server while you type.
+- **Requests that nobody waits for end,** with and without `stream`. Editors give up many of them.
+- **Settings:** `max_tokens` (16 if left out, as with OpenAI), `temperature`, `top_p`, `top_k`, `repeat_penalty`,
+  `stop` and `stream`. One `prompt` and one answer per request. `echo` and `logprobs` are not supported.
+- Routes, connected servers, limits, guardrails and [saved answers](#saved-answers) work as for chats. Many
+  cloud providers do not have this endpoint any more, and answer with an error.
 
 ### Embeddings
 
@@ -2231,6 +2258,7 @@ demote_context(context_id, "cold")
 | `/v1/models` | GET | List models (OpenAI format) |
 | `/v1/chat/completions` | POST | Chat completion (OpenAI) |
 | `/v1/responses` | POST | Chat in the newer format of OpenAI |
+| `/v1/completions` | POST | Go on with a text or fill a gap |
 | `/v1/embeddings` | POST | Texts as vectors (OpenAI) |
 | `/v1/rerank`, `/v2/rerank` | POST | Texts sorted by how well they answer a question (Cohere, Jina) |
 | `/v1/messages` | POST | Messages API (Anthropic) |

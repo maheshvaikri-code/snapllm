@@ -355,6 +355,28 @@ std::vector<int32_t> tokenize(const llama_model* model, const std::string& text,
     return tokens;
 }
 
+/// A text to go on with, or one with a gap to fill. Empty if the model cannot fill gaps.
+std::vector<int32_t> build_plain_prompt(const llama_model* model, const std::vector<ChatMessageData>& texts) {
+    // Editors that know the model write its markup into the prompt themselves
+    if (texts.size() < 2) return tokenize(model, texts.front().content);
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    const llama_token before = llama_vocab_fim_pre(vocab);
+    const llama_token after = llama_vocab_fim_suf(vocab);
+    const llama_token gap = llama_vocab_fim_mid(vocab);
+    if (before == LLAMA_TOKEN_NULL || after == LLAMA_TOKEN_NULL || gap == LLAMA_TOKEN_NULL) return {};
+    std::vector<int32_t> prompt;
+    if (llama_vocab_get_add_bos(vocab)) prompt.push_back(llama_vocab_bos(vocab));
+    const auto add = [&](llama_token mark, const std::string& text) {
+        prompt.push_back(mark);
+        const auto tokens = tokenize(model, text, false, false);
+        prompt.insert(prompt.end(), tokens.begin(), tokens.end());
+    };
+    add(before, texts[0].content);
+    add(after, texts[1].content);
+    prompt.push_back(gap);
+    return prompt;
+}
+
 /// Whether a request to skip reasoning means anything to this model.
 bool understands_no_think(const llama_model* model) {
     const char* chat_template = llama_model_chat_template(model, nullptr);
@@ -519,6 +541,20 @@ void VPIDBridge::generate_chat(
     const size_t reply_room = std::min<size_t>(
         static_cast<size_t>(options.max_tokens), capacity / 4);
     const std::string scope = chat_scope(model_name, options);
+    if (options.plain) {
+        const auto prompt = build_plain_prompt(model, messages);
+        if (prompt.empty()) {
+            stats.error = messages.size() > 1 ? "The model '" + model_name + "' cannot fill gaps. Leave out 'suffix', or use a "
+                                                "model for code such as Qwen2.5-Coder" : "The prompt is empty";
+        } else if (prompt.size() + 16 > capacity) {
+            stats.error = "This text is too long for the conversation size (" + std::to_string(capacity) +
+                " tokens). Shorten it or raise Conversation Size in Settings.";
+        } else {
+            engine.run(prompt, options, callback, stats);
+        }
+        callback("", -1, true);
+        return;
+    }
 
     size_t start = 0;
     std::string summary;

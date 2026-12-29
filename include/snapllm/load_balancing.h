@@ -44,6 +44,10 @@ std::vector<std::string> arrange_models(
     const std::function<ModelState(const std::string&)>& state_of,
     const std::string& preferred = {}, uint64_t turn = 0);
 
+/// A text that grows while someone types, in pieces for ChatPlacement: the same ones for the next
+/// letter. Empty if the text is so short that it does not matter who has it in memory.
+std::vector<ChatMessageData> pieces_of_text(const std::string& owner, const std::string& text);
+
 /// Remembers which model answered a conversation, because that one can answer the next
 /// message without reading everything again. Keeps only hashes, and only in memory.
 class ChatPlacement {

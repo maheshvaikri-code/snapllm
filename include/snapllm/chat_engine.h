@@ -84,7 +84,8 @@ private:
         std::vector<Bookmark> bookmarks;  ///< In order. Only for models that need them
         std::string owner;
         std::vector<int32_t> tokens;   ///< What the context holds
-        size_t prompt_size = 0;        ///< Of the latest request; the rest is the reply
+        size_t prompt_size = 0;        ///< What the next prompt has to contain to go on from here
+        bool has_gap = false;          ///< A text with a gap, see ChatOptions::plain
         bool keep = true;
         bool busy = false;
         size_t reserved = 0;           ///< Tokens it may grow to while busy
@@ -97,6 +98,7 @@ private:
     bool start(Job& job);
     Conversation& place(Job& job);
     size_t reusable_tokens(const Conversation& conversation, size_t shared) const;
+    void drop_old_gaps(const std::string& owner, const Conversation* except);
     int32_t free_sequence(const Conversation* except, int32_t needed);
     void remove_bookmark(Conversation& conversation, size_t index);
     void set_bookmark(Conversation& conversation);

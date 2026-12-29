@@ -27,8 +27,9 @@ def text(value):
     return struct.pack("<Q", len(data)) + data
 
 
-def write_model(path):
-    tokens = byte_tokens() + ["<|im_end|>", "<|im_start|>"]
+def write_model(path, fills_gaps=False):
+    marks = ["<|im_end|>", "<|im_start|>"] + ["<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>"] * fills_gaps
+    tokens = byte_tokens() + marks
     strings = lambda values: struct.pack("<IQ", TEXT, len(values)) + b"".join(map(text, values))
     integers = lambda values: struct.pack(f"<IQ{len(values)}i", 5, len(values), *values)
     name = "qwen35."
@@ -56,7 +57,7 @@ def write_model(path):
         ("tokenizer.ggml.model", TEXT, text("gpt2")),
         ("tokenizer.ggml.pre", TEXT, text("qwen35")),
         ("tokenizer.ggml.tokens", ARRAY, strings(tokens)),
-        ("tokenizer.ggml.token_type", ARRAY, integers([1] * 256 + [3, 3])),
+        ("tokenizer.ggml.token_type", ARRAY, integers([1] * 256 + [3] * len(marks))),
         ("tokenizer.ggml.merges", ARRAY, strings([])),
         ("tokenizer.ggml.eos_token_id", INT, 256),
         ("tokenizer.ggml.padding_token_id", INT, 256),

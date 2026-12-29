@@ -493,6 +493,7 @@ private:
     std::optional<ChatRequest> read_chat_request(const std::string& text, const httplib::Request& req,
                                                  const Caller& caller, httplib::Response& res);
     void handle_chat_completions(const httplib::Request& req, httplib::Response& res);
+    void handle_completions(const httplib::Request& req, httplib::Response& res);
     void handle_responses(const httplib::Request& req, httplib::Response& res);
 
     // Messages API (Anthropic-compatible) - Claude Code support

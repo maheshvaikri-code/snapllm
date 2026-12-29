@@ -70,6 +70,21 @@ int main() {
     for (size_t i = 0; i < ChatPlacement::kMaxChats; ++i) placement.remember({{"user", std::to_string(i)}}, "c", now);
     check(placement.find(first, now).empty() && placement.find({{"user", "0"}}, now) == "c", "oldest leaves first");
 
+    // While typing, the text stays on its server
+    ChatPlacement typing;
+    std::string code(100, 'a');
+    check(pieces_of_text("ann", "short").empty() && typing.find({}, now).empty(), "a short text has no place");
+    typing.remember(pieces_of_text("ann", code), "a", now);
+    bool stays = true;
+    for (int i = 0; i < 1000; ++i) {
+        code += static_cast<char>('a' + i % 26);
+        stays = stays && typing.find(pieces_of_text("ann", code), now) == "a";
+        typing.remember(pieces_of_text("ann", code), "a", now);
+    }
+    check(stays, "typing stays on the server");
+    check(typing.find(pieces_of_text("bob", code), now).empty(), "the same text of another key");
+    check(typing.find(pieces_of_text("ann", "b" + code), now).empty(), "another text");
+
     for (const auto mode : {RouteMode::Order, RouteMode::Overflow, RouteMode::Share}) {
         check(parse_route_mode(route_mode_name(mode)) == mode, "mode names");
     }

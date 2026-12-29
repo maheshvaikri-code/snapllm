@@ -41,6 +41,9 @@ struct ChatOptions {
     bool guess_ahead = true;       ///< Write several tokens at once where the reply repeats something
     std::string grammar;           ///< The reply has to fit this llama.cpp grammar, unless empty
     std::string owner;             ///< API key of the request; only its own chats are reused
+    /// The first message is a text to go on with, not a chat. If there is a second one, it is
+    /// what comes after the gap that the model fills.
+    bool plain = false;
     std::string ends_at;           ///< What ends the reply early, such as stop words. Only compared
     bool use_saved_reply = true;   ///< An earlier reply to the same request will do
     bool save_reply = true;        ///< The reply may be kept for the same request

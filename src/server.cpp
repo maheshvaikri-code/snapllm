@@ -1102,7 +1102,7 @@ ModelChoice SnapLLMServer::pick_text_models(
         if (local_only && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, remote_->models(), caller).models.empty()) {
             send_error(res, "Models on other servers can only be used with /v1/chat/completions, "
-                            "/v1/responses, /v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
+                            "/v1/completions, /v1/responses, /v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
             return {};
         }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
@@ -1194,8 +1194,8 @@ void SnapLLMServer::run_with_fallback(
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
-            lost.input_tokens = stats.prompt_tokens;
-            lost.output_tokens = stats.generated_tokens;
+            lost.input_tokens = std::exchange(stats.prompt_tokens, 0);
+            lost.output_tokens = std::exchange(stats.generated_tokens, 0);
             lost.cost = std::exchange(stats.cost, 0.0);
             usage_->record(options.owner, model, lost, options.team);
         }
@@ -1241,6 +1241,7 @@ void SnapLLMServer::chat_with_fallback(
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    const auto place = share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
@@ -1319,7 +1320,7 @@ void SnapLLMServer::chat_with_fallback(
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
         else manager_->chat(name, *usable, guarded, checked, stats);
         if (!stats.error.empty()) return;
-        if (share) placement_.remember(messages, name);
+        if (share) placement_.remember(place, name);
         if (caching) replies_.count_miss();
         // An empty reply is more likely a mishap than an answer
         if (!reply.empty() && reply.size() <= most && !stats.client_left && !stats.withheld) {
@@ -1341,7 +1342,7 @@ void SnapLLMServer::chat_with_fallback(
         }
         stats = {};
     }
-    run_with_fallback(choice, share ? placement_.find(messages) : std::string(),
+    run_with_fallback(choice, share ? placement_.find(place) : std::string(),
                       share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
 }
@@ -1368,6 +1369,7 @@ bool SnapLLMServer::start() {
     std::cout << "    GET  /health                      - Health check\n";
     std::cout << "    GET  /v1/models                   - List models (OpenAI)\n";
     std::cout << "    POST /v1/chat/completions         - Chat completion (OpenAI)\n";
+    std::cout << "    POST /v1/completions              - Go on with a text, or fill a gap (OpenAI)\n";
     std::cout << "    POST /v1/responses                - Responses API (OpenAI)\n";
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
     std::cout << "    POST /v1/rerank                   - Sort texts by how well they answer (Cohere, Jina)\n";
@@ -1768,6 +1770,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     // Chat and messages POST routes
     if (path == "/v1/chat/completions") {
         handle_chat_completions(req, res);
+        return true;
+    }
+    if (path == "/v1/completions") {
+        handle_completions(req, res);
         return true;
     }
     if (path == "/v1/responses") {
@@ -2602,6 +2608,20 @@ bool wanted(httplib::DataSink& sink, ChatStats& stats) {
     return !stats.client_left;
 }
 
+/// Settings that SnapLLM does not use. Whoever changes them still wants a new reply, not a saved one.
+json unused_settings(const json& body) {
+    json unused = json::object();
+    for (const char* field : {"seed", "n", "presence_penalty", "frequency_penalty", "logit_bias", "min_p"}) {
+        if (body.contains(field)) unused[field] = body[field];
+    }
+    return unused;
+}
+
+/// A failed reply counts for limits if a part of it was written or has to be paid.
+bool counts_for_limits(const ChatStats& stats) {
+    return stats.error.empty() || stats.cost > 0.0 || stats.generated_tokens > 0;
+}
+
 /// The sampling settings in the request, for servers that have their own defaults.
 std::map<std::string, double> sent_sampling(const json& body) {
     std::map<std::string, double> sent;
@@ -2942,11 +2962,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     options.response_format = format.forwarded;
     bill_to(options, caller, req);
     read_cache_wishes(options, req);
-    json ignored = json::object();   // SnapLLM does not use these, but whoever changes them wants a new reply
-    for (const char* field : {"seed", "n", "presence_penalty", "frequency_penalty", "logit_bias", "min_p"}) {
-        if (body.contains(field)) ignored[field] = body[field];
-    }
-    options.ends_at = json{stops, has_tools, tool_request.parallel, ignored}.dump(-1, ' ', false, json::error_handler_t::replace);
+    options.ends_at = json{stops, has_tools, tool_request.parallel, unused_settings(body)}.dump(-1, ' ', false, json::error_handler_t::replace);
     options.sampling = sent_sampling(body);
     options.via = via;
     if (body.contains("context_compaction")) {
@@ -3094,7 +3110,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                         total_errors_++;
                         count_model_failure(stats.error_status);
                         const std::string data = "data: " + dump_response(json{
-                            {"error", {{"message", stats.error}, {"type", "server_error"}}}}) + "\n\n";
+                            {"error", {{"message", stats.error}, {"type", "server_error"}, {"code", stats.error_status}}}}) + "\n\n";
                         sink.write(data.data(), data.size());
                     }
                     const std::string done = "data: [DONE]\n\n";
@@ -3147,7 +3163,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
-                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                 send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error",
                            stats.error_status);
                 return;
@@ -3196,6 +3212,159 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
             send_json(res, dump_response(response));
         }
 
+    } catch (const json::exception&) {
+        send_error(res, "Invalid JSON request body");
+    } catch (const std::exception& e) {
+        send_internal_error(res, "request", e);
+    }
+}
+
+// ============================================================================
+// Completions Endpoint (OpenAI-compatible), mostly for editors
+// ============================================================================
+
+void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Response& res) {
+    const Caller caller = identify(req);
+    total_requests_++;
+    try {
+        const std::string via = req.get_header_value(RemoteServers::kViaHeader);
+        if (is_circle(via, instance_id_)) {
+            send_error(res, "The connected servers lead back to this one", "loop_detected", 508);
+            return;
+        }
+        json body = json::parse(req.body);
+        if (!body.is_object()) {
+            send_error(res, "Request body must be a JSON object");
+            return;
+        }
+        // Clients may send null for a setting they leave out
+        for (auto field = body.begin(); field != body.end();) field = field->is_null() ? body.erase(field) : std::next(field);
+        // SDKs also send a list with one text
+        if (body.contains("prompt") && body["prompt"].is_array() && body["prompt"].size() == 1) {
+            json only = body["prompt"][0];
+            body["prompt"] = std::move(only);
+        }
+        std::string error;
+        if (body.contains("prompt") && body["prompt"].is_array()) error = "'prompt' must be one text. Send a request for each text";
+        for (const char* field : {"n", "best_of"}) {
+            if (body.contains(field) && body[field] != 1) error = "'" + std::string(field) + "' can only be 1";
+        }
+        for (const char* field : {"echo", "logprobs"}) {
+            if (body.contains(field) && body[field] != false && body[field] != 0) error = "'" + std::string(field) + "' is not supported";
+        }
+        if (body.contains("stream") && !body["stream"].is_boolean()) error = "'stream' must be a boolean";
+        std::string model, prompt, suffix;
+        std::vector<std::string> stops;
+        ChatOptions options = default_chat_options();
+        if (!error.empty() ||
+            !read_bounded_string(body, "model", "", limits::kMaximumStringBytes, true, model, error) ||
+            !read_bounded_string(body, "prompt", "", limits::kMaximumPromptBytes, true, prompt, error) ||
+            !read_bounded_string(body, "suffix", "", limits::kMaximumPromptBytes, true, suffix, error) ||
+            !read_stop_sequences(body, stops, error) ||
+            !read_bounded_integer(body, "max_tokens", 16, limits::kMinimumMaxTokens, limits::kMaximumMaxTokens, options.max_tokens, error) ||
+            !read_bounded_float(body, "temperature", 0.8, 0.0, 2.0, options.temperature, error) ||
+            !read_bounded_float(body, "top_p", 0.95, 0.0, 1.0, options.top_p, error) ||
+            !read_bounded_integer(body, "top_k", 40, 0, 1000, options.top_k, error) ||
+            !read_bounded_float(body, "repeat_penalty", 1.0, 0.0, 10.0, options.repeat_penalty, error)) {
+            send_error(res, error);
+            return;
+        }
+        if (prompt.empty() && suffix.empty()) {
+            send_error(res, "'prompt' must be a text that is not empty");
+            return;
+        }
+        RouteRequest route_request;
+        route_request.requested_model = model;
+        const ModelChoice models = pick_text_models(route_request, caller, res, false, may_use_cloud(caller, req));
+        if (models.models.empty()) return;
+
+        std::vector<ChatMessageData> texts = {{"user", prompt}};
+        if (!suffix.empty()) texts.push_back({"user", suffix});
+        options.plain = true;
+        bill_to(options, caller, req);
+        read_cache_wishes(options, req);
+        options.ends_at = json{stops, unused_settings(body)}.dump(-1, ' ', false, json::error_handler_t::replace);
+        options.sampling = sent_sampling(body);
+        options.via = via;
+        const bool stream = body.value("stream", false);
+        const std::string id = "cmpl-" + generate_completion_id().substr(9);
+        const int64_t created = get_timestamp();
+
+        // `write` returns false when nobody waits for more
+        const auto run = [this, caller, models, texts, options, stops](
+            const std::function<bool(const std::string&)>& write, ChatStats& stats, std::string& used) {
+            Utf8StreamBuffer utf8;
+            StopFilter stop_filter(stops, true);
+            chat_with_fallback(models, texts, [&](const std::string& token, int /*token_id*/, bool is_done) {
+                if (is_done && !stats.error.empty()) return true;
+                std::string text = utf8.push(token);
+                if (is_done) text += utf8.finish();
+                if (!write(stop_filter.push(text, is_done))) stats.client_left = true;
+                return !stats.client_left && !stop_filter.complete();
+            }, options, stats, used);
+            if (stop_filter.complete()) stats.hit_length_limit = false;
+            if (!stats.error.empty()) total_errors_++;
+            if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
+            if (counts_for_limits(stats)) record_chat_metrics(caller, used, stats);
+        };
+        const auto reply_json = [id, created](const std::string& used, const std::string& text, json finish) {
+            return json{{"id", id}, {"object", "text_completion"}, {"created", created}, {"model", used},
+                        {"choices", json::array({{{"index", 0}, {"text", text}, {"logprobs", nullptr},
+                                                  {"finish_reason", std::move(finish)}}})}};
+        };
+        const auto add_result = [](json& reply, const ChatStats& stats) {
+            reply["usage"] = {{"prompt_tokens", stats.prompt_tokens}, {"completion_tokens", stats.generated_tokens},
+                              {"total_tokens", stats.prompt_tokens + stats.generated_tokens},
+                              {"prompt_tokens_details", {{"cached_tokens", stats.reused_tokens}}}};
+            if (stats.from_cache) reply["saved_reply"] = true;
+        };
+
+        if (!stream) {
+            std::string text, used;
+            ChatStats stats;
+            run([&](const std::string& more) {
+                text += more;
+                return !req.is_connection_closed();  // Editors often give up a request
+            }, stats, used);
+            if (!stats.error.empty()) {
+                send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "server_error", stats.error_status);
+                return;
+            }
+            json reply = reply_json(used, text, stats.hit_length_limit ? "length" : "stop");
+            add_result(reply, stats);
+            if (stats.from_cache) res.set_header(kSavedReplyHeader, "true");
+            send_json(res, dump_response(reply));
+            return;
+        }
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("Connection", "keep-alive");
+        res.set_chunked_content_provider(MIMETYPE_SSE, [this, run, reply_json, add_result, first = models.models.front()](
+                                                           size_t /*offset*/, httplib::DataSink& sink) {
+            const auto send = [&sink](const json& event) {
+                const std::string data = "data: " + dump_response(event) + "\n\n";
+                sink.write(data.data(), data.size());
+            };
+            ChatStats stats;
+            std::string used = first;
+            run([&](const std::string& more) {
+                if (!sink.is_writable()) return false;
+                if (!more.empty()) send(reply_json(used, more, nullptr));
+                return true;
+            }, stats, used);
+            if (stats.error.empty()) {
+                json last = reply_json(used, "", stats.hit_length_limit ? "length" : "stop");
+                add_result(last, stats);
+                send(last);
+            } else {
+                count_model_failure(stats.error_status);
+                send({{"error", {{"message", stats.error}, {"type", stats.error_status < 500 ? "invalid_request_error" : "server_error"},
+                                 {"code", stats.error_status}}}});
+            }
+            const std::string done = "data: [DONE]\n\n";
+            sink.write(done.data(), done.size());
+            sink.done();
+            return false;
+        });
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");
     } catch (const std::exception& e) {
@@ -3262,7 +3431,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             if (!stats.error.empty()) total_errors_++;
             if (!stats.error.empty() && request.stream) count_model_failure(stats.error_status);
             if (!stats.from_cache) total_tokens_ += stats.generated_tokens;
-            if (stats.error.empty() || stats.cost > 0.0) record_chat_metrics(caller, model, stats);
+            if (counts_for_limits(stats)) record_chat_metrics(caller, model, stats);
 
             ResponsesResult result;
             result.model = model;
@@ -3890,7 +4059,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                     if (!stats.error.empty()) {
                         total_errors_++;
                         count_model_failure(stats.error_status);
-                        if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                        if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                         send_event("error", {
                             {"type", "error"},
                             {"error", {{"type", messages_error_type(stats)}, {"message", stats.error}}}
@@ -3963,7 +4132,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 options, stats, current_model);
             if (!stats.error.empty()) {
                 total_errors_++;
-                if (stats.cost > 0.0) record_chat_metrics(caller, current_model, stats);
+                if (counts_for_limits(stats)) record_chat_metrics(caller, current_model, stats);
                 res.status = stats.error_status == 503 ? 529 : stats.error_status;  // Anthropic's "overloaded"
                 res.set_content(dump_response(json{
                     {"type", "error"},

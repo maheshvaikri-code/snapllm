@@ -63,7 +63,9 @@ private:
  */
 class StopFilter {
 public:
-    explicit StopFilter(std::vector<std::string> stops) : stops_(std::move(stops)) {}
+    /// `plain` text has no reasoning, and its first line break already counts.
+    explicit StopFilter(std::vector<std::string> stops, bool plain = false)
+        : stops_(std::move(stops)), state_(plain ? State::Answer : State::Start) {}
 
     /// Returns the text that is decided. Pass `last` once after the last text.
     std::string push(const std::string& text, bool last = false);
@@ -79,7 +81,7 @@ private:
     enum class State { Start, Thinking, Answer };
 
     std::vector<std::string> stops_;
-    State state_ = State::Start;
+    State state_;
     std::string pending_;      ///< Not decided yet
     std::string close_tag_;    ///< Of the reasoning
     std::string found_;
