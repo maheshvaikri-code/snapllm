@@ -428,6 +428,41 @@ def check_hardening(server):
     check(call("GET", "/api/v1/audit")[0] == 401, "audit log needs a key")
     check(call("GET", "/api/v1/audit?limit=0", key=ADMIN)[0] == 400, "audit limit")
 
+    # Search and export
+    call("POST", "/api/v1/keys", {"name": "=1+1, \"Formula\""}, ADMIN)
+    def search(query):
+        status, reply, _ = call("GET", "/api/v1/audit?" + query, key=ADMIN)
+        return [(e["action"], e["target"], e["status"]) for e in reply["entries"]] if status == 200 else status
+    check(search("action=route&text=" + key_id.upper()) == [("route.save", "x", 403)], "search", search("action=route"))
+    check(search("action=key.delete&text=audited") == [("key.delete", key_id + " Audited (deleted)", 200)], "one action")
+    check(search("action=ke") == [] and search("text=no-such-text") == [], "nothing found")
+    check(search("result=refused&action=route&text=" + key_id) == [("route.save", "x", 403)] and ("key.create", "Audited", 400) in search("result=failed") and
+          all(entry[2] < 400 for entry in search("result=done")), "search by result")
+    check(len(search("text=" + created)) == 1, "search for a request")
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    check(search("to=2020-01-01") == [] and len(search("from=" + today + "&limit=1")) == 1, "search by date", today)
+    for bad in ("from=yesterday", "from=2026-02-01&to=2026-01-01", "result=good", "format=xml", "text=" + "x" * 201):
+        check(search(bad) == 400, "wrong search", bad)
+    status, table, headers = call("GET", "/api/v1/audit?format=csv&action=key", key=ADMIN)
+    rows = list(csv.reader(io.StringIO(table.decode() if isinstance(table, bytes) else table)))
+    check(status == 200 and headers["Content-Type"].startswith("text/csv") and "snapllm-audit-" in headers["Content-Disposition"] and
+          rows[0] == ["time", "actor", "actor_name", "action", "target", "status", "address", "request_id"] and
+          rows[1][2:6] == ["Admin", "key.create", "'=1+1, \"Formula\"", "201"], "CSV", rows[:2])
+
+    # Changes of the file are noticed
+    status, checked, _ = call("GET", "/api/v1/audit/check", key=ADMIN)
+    log = checked["logs"][0]
+    check(status == 200 and checked["intact"] and log["log"] == "changes" and log["good"] == log["last_number"] > 5 and log["problems"] == [],
+          "the audit log is intact", checked)
+    audit_file = next(pathlib.Path(server.env["HOME"]).rglob("audit.log"))
+    original = audit_file.read_bytes()
+    audit_file.write_bytes(original.replace(b'Formula', b'formula'))
+    changed = call("GET", "/api/v1/audit/check", key=ADMIN)[1]
+    check(not changed["intact"] and changed["logs"][0]["problem_count"] == 1 and changed["logs"][0]["problems"][0]["kind"] == "changed" and
+          changed["logs"][0]["problems"][0]["entries"] == 1, "a changed entry is noticed", changed)
+    audit_file.write_bytes(original)
+    check(call("GET", "/api/v1/audit/check", key=ADMIN)[1]["intact"], "intact again")
+
     # Wrong keys are slowed down, but nobody can lock out the right one
     for _ in range(30):
         check(call("GET", "/api/v1/config")[0] == 401, "no key is not a wrong key")
@@ -1330,6 +1365,7 @@ def check_roles(server):
         ("POST", "/v1/responses", {"model": "none", "input": "x"}, "user operator admin"),
         ("GET", "/api/v1/metrics", None, "viewer operator admin"),
         ("GET", "/api/v1/audit", None, "viewer operator admin"),
+        ("GET", "/api/v1/audit/check", None, "viewer operator admin"),
         ("GET", "/api/v1/servers", None, "viewer operator admin"),
         ("GET", "/api/v1/routes", None, "viewer operator admin"),
         ("POST", "/api/v1/routes", route, "operator admin"),

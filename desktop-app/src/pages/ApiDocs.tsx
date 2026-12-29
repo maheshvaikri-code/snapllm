@@ -551,7 +551,7 @@ data: [DONE]`,
     {
       method: 'GET',
       path: '/api/v1/audit',
-      description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the role viewer or higher.',
+      description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Search with text, action, result, from and to; add format=csv for a spreadsheet. /api/v1/audit/check tells whether the log was changed. Needs the role viewer or higher.',
       responseBody: JSON.stringify({
         status: 'success',
         entries: [{

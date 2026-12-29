@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "encryption.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -14,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,26 +32,64 @@ struct AuditEntry {
     int status = 0;            ///< HTTP status; 400 and above means nothing was changed
 };
 
+/// What a check of the log found.
+struct AuditProblem {
+    enum class Kind {
+        Changed,      ///< Not as it was written, or written with another encryption key
+        Missing,      ///< Entries are gone, or could not be written
+        Order,        ///< Copied or moved
+        Restarted,    ///< The numbers begin again, so entries before may be gone
+        Unprotected,  ///< Without a checksum, after entries that have one
+    };
+    Kind kind;
+    uint64_t count = 0;        ///< Of entries that follow each other
+    std::string after;         ///< Time of the last good entry before it, or empty
+};
+
+struct AuditCheck {
+    uint64_t good = 0;
+    uint64_t earlier = 0;               ///< From before SnapLLM wrote checksums; nothing is known about them
+    uint64_t last_number = 0;
+    std::string last_time;
+    std::vector<AuditProblem> problems; ///< The first 100
+    uint64_t problem_count = 0;
+};
+
 /// One JSON object per line, in files that only their owner can read. The oldest
 /// file is removed when a new one is needed.
+///
+/// Each entry has a number and a checksum made with a secret key. So a check notices entries that were
+/// changed, removed or added by somebody without that key. Only the end can be cut off unnoticed while
+/// the server is not running: compare the last number with one that you noted elsewhere.
 class AuditLog {
 public:
     static constexpr int kOldFiles = 4;
 
-    explicit AuditLog(std::filesystem::path path, uintmax_t max_file_bytes = 5 * 1024 * 1024);
+    /// Returns the key for the checksums, and may create it if asked to.
+    using KeySource = std::function<std::optional<encryption::Key>(bool create)>;
+    using Filter = std::function<bool(const AuditEntry&)>;
+
+    explicit AuditLog(std::filesystem::path path, KeySource key = {}, uintmax_t max_file_bytes = 5 * 1024 * 1024);
 
     bool add(AuditEntry entry);
-    /// The latest entries, newest first.
-    std::vector<AuditEntry> latest(size_t count) const;
+    /// The latest entries that fit, newest first.
+    std::vector<AuditEntry> latest(size_t count, const Filter& fits = {}) const;
     /// The latest entries of two logs.
-    static std::vector<AuditEntry> latest_of(const AuditLog& a, const AuditLog& b, size_t count);
+    static std::vector<AuditEntry> latest_of(const AuditLog& a, const AuditLog& b, size_t count, const Filter& fits = {});
+    AuditCheck check() const;
 
 private:
     std::filesystem::path file(int age) const;
+    void find_end(const encryption::Key& key);
 
     std::filesystem::path path_;
+    KeySource key_;
     uintmax_t max_file_bytes_;
     mutable std::mutex mutex_;
+    bool started_ = false;       ///< Whether the two below are known
+    std::string series_;         ///< Entries with the same one are numbered together
+    uint64_t last_number_ = 0;
+    bool torn_ = true;           ///< The file may end in the middle of a line
 };
 
 /// Counts wrong API keys per client address and minute. A correct key is never held

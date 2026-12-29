@@ -752,6 +752,9 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
 
 - Newest first; `limit` is 1 to 1000, by default 100. It needs the role `viewer` or higher.
 - The web UI shows it on the **Audit Log** page.
+- **Search** with `text` (person, target, address or request id), `action` (`key.create`, or `key` for all that begin with
+  `key.`), `result` (`done`, `refused` or `failed`), and `from` and `to` (days in UTC, such as `2026-01-31`).
+- **Export** with `format=csv`. Without `limit` it has all entries that fit.
 - A `status` of 400 or above means that the change was refused.
 - For teams, the limits that were sent are part of `target`. For single sign-on, `target` has
   the role, team, limits and rules.
@@ -759,6 +762,29 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
 - The log is kept in `audit.log` next to the config file, one JSON object per line. At
   5 MB a new file is started, and the four before it are kept. It contains no keys,
   prompts or replies.
+
+**Has the log been changed?** Each entry has a number and a checksum, made with the
+[encryption key](#other-servers) of this computer. **Check for tampering** on the Audit Log page, or this request, looks at all entries:
+
+```bash
+curl http://localhost:6930/api/v1/audit/check -H "Authorization: Bearer $SNAPLLM_API_KEY"
+```
+
+`intact` is `false` if there are problems. Each has the number of `entries`, and the time of the last good entry before it (`after`):
+
+| `kind` | Meaning |
+|---|---|
+| `changed` | Not as SnapLLM wrote it, or cut off by a crash. After a new encryption key, all older entries |
+| `missing` | Removed, or not written because the disk was full |
+| `order` | Copied or moved |
+| `restarted` | The numbers begin again, so the log before may have been removed |
+| `unprotected` | Without a checksum. An earlier version of SnapLLM or another program wrote it |
+
+- Entries from before this feature are counted as `earlier`. Nothing is known about them.
+- **Whoever can read the encryption key can also write entries that look right.** Keep it apart from the log with
+  `SNAPLLM_ENCRYPTION_KEY_FILE` if others can open the config folder.
+- **The end can be cut off unnoticed while SnapLLM is stopped.** Export the log regularly to another computer, or note
+  `last_number` there. Later it must never be smaller. Used tools are a log of their own, with their own numbers.
 
 After 20 wrong keys in a minute, an address gets status 429 for further wrong keys. A
 correct key always works, so nobody can lock out users who share an address.

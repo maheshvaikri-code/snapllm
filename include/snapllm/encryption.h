@@ -40,6 +40,9 @@ std::optional<std::string> from_base64(std::string_view text);
 std::string seal(const Key& key, std::string_view plain, std::string_view context);
 std::optional<std::string> open(const Key& key, std::string_view sealed, std::string_view context);
 
+/// 32 bytes that only somebody with the key can compute (BLAKE2b).
+std::string checksum(const Key& key, std::string_view text);
+
 /// How hard it is to guess a passphrase.
 struct PassphraseCost {
     uint32_t memory_kib = 64 * 1024;
@@ -59,6 +62,8 @@ public:
     /// Text that can be stored. On failure returns nothing and explains why.
     std::optional<std::string> seal(std::string_view plain, std::string_view context, std::string& error);
     std::optional<std::string> open(std::string_view sealed, std::string_view context);
+    /// Another key for one purpose, made from the key of this computer. Says nothing about that key.
+    std::optional<Key> derive(std::string_view purpose, bool create);
 
 private:
     bool load(bool create, std::string& error);

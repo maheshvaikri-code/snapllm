@@ -3,11 +3,11 @@
 // Who changed what, and which keys were refused
 // ============================================================================
 
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ScrollText } from 'lucide-react';
-import { getAudit, handleApiError, type AuditEntry } from '../lib/api';
-import { Alert, Badge, Card, EmptyState, Select, Spinner } from '../components/ui';
+import { useDeferredValue, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Download, ScrollText, ShieldCheck } from 'lucide-react';
+import { checkAudit, getAudit, getAuditCsv, handleApiError, type AuditCheck, type AuditEntry, type AuditProblem } from '../lib/api';
+import { Alert, Badge, Button, Card, EmptyState, Input, Select, Spinner } from '../components/ui';
 
 const ACTIONS: Record<string, string> = {
   'config.update': 'Changed settings',
@@ -61,6 +61,19 @@ const ACTIONS: Record<string, string> = {
   'access.key_from_wrong_address': 'Used an API key from an address that is not allowed',
 };
 
+/** The first part of the action */
+const SUBJECTS = [
+  ['', 'Everything'], ['access', 'Refused API keys'], ['key', 'API keys'], ['personal_key', 'Personal API keys'], ['sign_in', 'Sign-ins'],
+  ['person', 'People'], ['scim', 'Reports of the login provider'], ['team', 'Teams'], ['config', 'Settings'], ['route', 'Routes'],
+  ['server', 'Servers'], ['tool_server', 'Tool servers'], ['tool', 'Used tools'], ['model', 'Models'], ['backup', 'Backups'],
+].map(([value, label]) => ({ value, label }));
+const RESULTS = [
+  { value: '', label: 'All' }, { value: 'done', label: 'Done' }, { value: 'refused', label: 'Refused' }, { value: 'failed', label: 'Failed' },
+];
+const PERIODS = [
+  { value: '', label: 'All' }, { value: '1', label: 'Today' }, { value: '7', label: '7 days' }, { value: '30', label: '30 days' },
+  { value: '90', label: '90 days' },
+];
 const LIMITS = [100, 500, 1000].map((limit) => ({ value: String(limit), label: `Latest ${limit.toLocaleString()}` }));
 
 const result = ({ status }: AuditEntry): { label: string; variant: 'success' | 'warning' | 'error' } => {
@@ -69,14 +82,84 @@ const result = ({ status }: AuditEntry): { label: string; variant: 'success' | '
   return { label: 'Failed', variant: 'warning' };
 };
 
+const count = (number: number) => `${number.toLocaleString()} ${number === 1 ? 'entry' : 'entries'}`;
+
+const describe = ({ kind, entries, after }: AuditProblem): string => {
+  const what = {
+    changed: `${count(entries)} changed`,
+    missing: `${count(entries)} missing`,
+    order: `${count(entries)} copied or moved`,
+    restarted: 'The numbering starts again, so the log before may be incomplete',
+    unprotected: `${count(entries)} added without a checksum`,
+  }[kind];
+  return `${what}, ${after ? `after ${new Date(after).toLocaleString()}` : 'at the beginning'}`;
+};
+
+function CheckResult({ check, onClose }: { check: AuditCheck; onClose: () => void }) {
+  const total = check.logs.reduce((sum, log) => sum + log.good, 0);
+  const earlier = check.logs.reduce((sum, log) => sum + log.earlier, 0);
+  const problems = check.logs.flatMap((log) => log.problems.map((problem) => ({ log: log.log, text: describe(problem) })));
+  const more = check.logs.reduce((sum, log) => sum + log.problem_count, 0) - Math.min(problems.length, 10);
+  return (
+    <Alert
+      variant={check.intact ? 'success' : 'error'}
+      title={check.intact ? 'No tampering found' : 'The log is not as SnapLLM wrote it'}
+      onClose={onClose}
+    >
+      <div className="space-y-2">
+        {problems.length > 0 && (
+          <ul className="list-disc pl-5">
+            {problems.slice(0, 10).map(({ log, text }, index) => (
+              <li key={index}>{log === 'tools' ? 'Used tools: ' : ''}{text}</li>
+            ))}
+            {more > 0 && <li>And {more.toLocaleString()} more</li>}
+          </ul>
+        )}
+        {!check.intact && (
+          <p>Somebody may have changed the files. A crash, a full disk or a new encryption key can also be the reason.</p>
+        )}
+        <p>
+          {count(total)} checked.
+          {earlier > 0 && ` ${count(earlier)} from an earlier version cannot be checked.`}
+          {check.logs[0]?.last_number > 0 && ` The last change has number ${check.logs[0].last_number.toLocaleString()}. Note it elsewhere to notice later if the end was cut off.`}
+        </p>
+      </div>
+    </Alert>
+  );
+}
+
 export default function Audit() {
   const [limit, setLimit] = useState('100');
+  const [text, setText] = useState('');
+  const [action, setAction] = useState('');
+  const [outcome, setOutcome] = useState('');
+  const [period, setPeriod] = useState('');
+  const search = {
+    text: useDeferredValue(text.trim()),
+    action,
+    result: outcome,
+    from: period ? new Date(Date.now() - (Number(period) - 1) * 86400000).toISOString().slice(0, 10) : '',
+  };
+  const filtered = Object.values(search).some(Boolean);
   const { data: entries, error, isLoading } = useQuery({
-    queryKey: ['audit', limit],
-    queryFn: () => getAudit(Number(limit)),
+    queryKey: ['audit', limit, search],
+    queryFn: () => getAudit(Number(limit), search),
     refetchInterval: 15000,
     placeholderData: (previous) => previous,
   });
+  const check = useMutation({ mutationFn: checkAudit });
+  const download = useMutation({
+    mutationFn: () => getAuditCsv(search),
+    onSuccess: (file) => {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `snapllm-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+  });
+  const problem = error ?? check.error ?? download.error;
 
   return (
     <div className="space-y-6">
@@ -87,15 +170,43 @@ export default function Audit() {
             Changes to SnapLLM, used tools and refused API keys, newest first. Prompts, replies and keys are not recorded.
           </p>
         </div>
-        <div className="w-44">
+        <div className="flex flex-wrap gap-3">
+          <Button variant="secondary" leftIcon={<ShieldCheck className="w-4 h-4" />} isLoading={check.isPending} onClick={() => check.mutate()}>
+            Check for tampering
+          </Button>
+          <Button variant="secondary" leftIcon={<Download className="w-4 h-4" />} isLoading={download.isPending} disabled={!entries?.length}
+            onClick={() => download.mutate()}>
+            Download CSV
+          </Button>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-64">
+          <Input label="Search" type="search" maxLength={100} placeholder="Name, address or request" value={text} onChange={(event) => setText(event.target.value)} />
+        </div>
+        <div className="w-56">
+          <Select label="About" options={SUBJECTS} value={action} onChange={(event) => setAction(event.target.value)} />
+        </div>
+        <div className="w-32">
+          <Select label="Result" options={RESULTS} value={outcome} onChange={(event) => setOutcome(event.target.value)} />
+        </div>
+        <div className="w-32">
+          <Select label="Period" options={PERIODS} value={period} onChange={(event) => setPeriod(event.target.value)} />
+        </div>
+        <div className="w-40">
           <Select label="Entries" options={LIMITS} value={limit} onChange={(event) => setLimit(event.target.value)} />
         </div>
       </div>
-      {error && <Alert variant="error">{handleApiError(error)}</Alert>}
+      {problem && <Alert variant="error">{handleApiError(problem)}</Alert>}
+      {check.data && <CheckResult check={check.data} onClose={() => check.reset()} />}
       {isLoading && <div className="flex justify-center py-16"><Spinner /></div>}
       {entries?.length === 0 && (
         <Card>
-          <EmptyState icon={<ScrollText className="w-8 h-8" />} title="Nothing yet" description="The first change appears here." />
+          <EmptyState
+            icon={<ScrollText className="w-8 h-8" />}
+            title={filtered ? 'Nothing found' : 'Nothing yet'}
+            description={filtered ? 'Try fewer or other filters.' : 'The first change appears here.'}
+          />
         </Card>
       )}
       {entries && entries.length > 0 && (

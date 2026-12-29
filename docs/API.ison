@@ -129,7 +129,8 @@ path method description
 /scim/v2/Users GET "Accounts of the login provider, SCIM 2.0 (token from sign-on/scim); also POST, PUT, PATCH, DELETE"
 /api/v1/people GET "People who have signed in (admin)"
 /api/v1/people/{id} POST "Block or unblock a person: blocked (admin)"
-/api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000 (role viewer)"
+/api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000, text, action, result, from, to, format=csv (role viewer)"
+/api/v1/audit/check GET "Whether entries of the audit log were changed, removed or added (role viewer)"
 /api/v1/metrics GET "Counters in the text format of Prometheus (role viewer)"
 /api/v1/usage GET "Usage per day, key, model and team; ?days= or ?from=&to=, ?key_id=, ?team_id=, ?format=csv"
 

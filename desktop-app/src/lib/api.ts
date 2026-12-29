@@ -1554,8 +1554,44 @@ export interface AuditEntry {
   status: number;
 }
 
-export const getAudit = async (limit: number): Promise<AuditEntry[]> =>
-  (await api.get('/audit', { params: { limit } })).data.entries;
+/** Empty fields do not limit the search */
+export interface AuditSearch {
+  text?: string;
+  /** For example key.create, or key for all that begin with it */
+  action?: string;
+  result?: string;
+  /** First day in UTC, as 2026-01-31 */
+  from?: string;
+}
+
+const auditParams = (search: AuditSearch) => Object.fromEntries(Object.entries(search).filter(([, value]) => value));
+
+export const getAudit = async (limit: number, search: AuditSearch = {}): Promise<AuditEntry[]> =>
+  (await api.get('/audit', { params: { limit, ...auditParams(search) } })).data.entries;
+
+export const getAuditCsv = async (search: AuditSearch): Promise<Blob> =>
+  (await api.get('/audit', { params: { format: 'csv', ...auditParams(search) }, responseType: 'blob' })).data;
+
+export interface AuditProblem {
+  kind: 'changed' | 'missing' | 'order' | 'restarted' | 'unprotected';
+  entries: number;
+  after: string | null;
+}
+
+export interface AuditCheck {
+  intact: boolean;
+  logs: {
+    log: 'changes' | 'tools';
+    good: number;
+    earlier: number;
+    last_number: number;
+    last_time: string | null;
+    problems: AuditProblem[];
+    problem_count: number;
+  }[];
+}
+
+export const checkAudit = async (): Promise<AuditCheck> => (await api.get('/audit/check')).data;
 
 /** What a key or a person may use. 0 and an empty list mean no limit */
 export interface KeyLimits {

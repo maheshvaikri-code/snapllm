@@ -1080,6 +1080,23 @@ test('a viewer sees monitoring pages but nothing to change', async ({ page }) =>
   const menu = page.getByRole('navigation').first();
   await expect(page.getByRole('row', { name: /Admin Created an API key Bo, role admin Done/ })).toBeVisible();
   await expect(page.getByRole('row', { name: /Unknown Used a wrong API key .* Refused/ })).toBeVisible();
+  await page.route('**/api/v1/audit/check', (route) => reply(route, { intact: false, logs: [
+    { log: 'changes', good: 40, earlier: 3, last_number: 42, last_time: '2026-01-30T10:00:00Z', problem_count: 1,
+      problems: [{ kind: 'missing', entries: 2, after: '2026-01-30T08:00:00Z' }] },
+    { log: 'tools', good: 0, earlier: 0, last_number: 0, last_time: null, problems: [], problem_count: 0 },
+  ] }));
+  await page.getByRole('button', { name: 'Check for tampering' }).click();
+  await expect(page.getByText('The log is not as SnapLLM wrote it')).toBeVisible();
+  await expect(page.getByText(/2 entries missing, after/)).toBeVisible();
+  const search = page.waitForRequest((request) => /audit\?.*text=Bo.*action=key/.test(request.url()));
+  await page.getByLabel('About').selectOption('key');
+  await page.getByLabel('Search', { exact: true }).fill('Bo');
+  await search;
+  const exported = page.waitForRequest((request) => /audit\?format=csv.*text=Bo/.test(request.url()));
+  const file = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download CSV' }).click();
+  await exported;
+  expect((await file).suggestedFilename()).toMatch(/^snapllm-audit-.*\.csv$/);
   await expect(menu.getByRole('link', { name: 'Usage' })).toBeVisible();
   await expect(menu.getByRole('link', { name: 'API Keys' })).toHaveCount(0);
   await expect(menu.getByRole('link', { name: 'Chat', exact: true })).toHaveCount(0);

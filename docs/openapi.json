@@ -3760,8 +3760,25 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "With `format=csv`, all entries if it is missing",
             "schema": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}
-          }
+          },
+          {"name": "from", "in": "query", "description": "First day, in UTC", "schema": {"type": "string", "format": "date"}},
+          {"name": "to", "in": "query", "description": "Last day, in UTC", "schema": {"type": "string", "format": "date"}},
+          {
+            "name": "action",
+            "in": "query",
+            "description": "For example `key.create`, or `key` for all that begin with `key.`",
+            "schema": {"type": "string", "maxLength": 100}
+          },
+          {"name": "result", "in": "query", "schema": {"enum": ["done", "refused", "failed"]}},
+          {
+            "name": "text",
+            "in": "query",
+            "description": "Part of the action, target, person, key, address or request id",
+            "schema": {"type": "string", "maxLength": 200}
+          },
+          {"name": "format", "in": "query", "schema": {"enum": ["json", "csv"], "default": "json"}}
         ],
         "responses": {
           "200": {
@@ -3780,7 +3797,8 @@
                     }
                   }
                 }
-              }
+              },
+              "text/csv": {"schema": {"type": "string"}}
             }
           },
           "400": {"$ref": "#/components/responses/400"},
@@ -3788,6 +3806,35 @@
           "403": {"$ref": "#/components/responses/403"},
           "429": {"$ref": "#/components/responses/429"},
           "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/audit/check": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "checkAuditLog",
+        "summary": "Whether entries of the audit log were changed, removed or added",
+        "x-roles": ["viewer", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "intact", "logs"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "intact": {"type": "boolean"},
+                    "logs": {"type": "array", "items": {"$ref": "#/components/schemas/AuditCheck"}}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"}
         }
       }
     },
@@ -7934,6 +7981,31 @@
               }
             }
           }
+        }
+      },
+      "AuditCheck": {
+        "type": "object",
+        "required": ["log", "good", "earlier", "last_number", "last_time", "problems", "problem_count"],
+        "properties": {
+          "log": {"enum": ["changes", "tools"], "description": "Changes and refused keys, or used tools"},
+          "good": {"type": "integer", "description": "Entries that are as they were written"},
+          "earlier": {"type": "integer", "description": "Entries of a version of SnapLLM without checksums"},
+          "last_number": {"type": "integer", "description": "Note it elsewhere to notice later if the end was cut off"},
+          "last_time": {"type": ["string", "null"], "format": "date-time"},
+          "problems": {
+            "type": "array",
+            "description": "The first 100",
+            "items": {
+              "type": "object",
+              "required": ["kind", "entries", "after"],
+              "properties": {
+                "kind": {"enum": ["changed", "missing", "order", "restarted", "unprotected"]},
+                "entries": {"type": "integer"},
+                "after": {"type": ["string", "null"], "format": "date-time", "description": "Time of the last good entry before it"}
+              }
+            }
+          },
+          "problem_count": {"type": "integer"}
         }
       },
       "AuditEntry": {
