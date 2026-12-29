@@ -1698,7 +1698,8 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
             refused.refused = reason;
         };
         if (found.state == FoundKey::State::Expired) {
-            refuse("This API key has expired. Ask an admin for a new one");
+            refuse(key.owner.empty() ? "This API key has expired. Ask an admin for a new one"
+                                     : "This personal key has expired. Renew it in the web UI of SnapLLM");
         } else if (found.state == FoundKey::State::Replaced) {
             refuse("This API key was renewed, and the old one has ended. Use the new one");
         } else if (const auto client = client_of(req); !key.access.networks.empty() && !client.is_in(key.access.networks)) {

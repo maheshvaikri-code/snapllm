@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 constexpr int kVersion = 1;            ///< Of the files with information
+constexpr int kWithPersonalKey = 2;    ///< Programs that ignore the key would use the rights of its owner
 constexpr const char* kInfo = ".info";
 constexpr const char* kData = ".data";
 constexpr const char* kRequests = ".requests";
@@ -83,7 +84,7 @@ File file_from(const std::string& id, const json& info) {
 json batch_info(const Batch& batch) {
     json problems = json::array();
     for (const auto& problem : batch.problems) problems.push_back({{"message", problem.message}, {"line", problem.line}});
-    return {{"version", kVersion}, {"owner", batch.owner}, {"endpoint", batch.endpoint},
+    return {{"version", batch.personal_key.empty() ? kVersion : kWithPersonalKey}, {"owner", batch.owner}, {"endpoint", batch.endpoint},
             {"input_file", batch.input_file}, {"output_file", batch.output_file}, {"error_file", batch.error_file},
             {"has_output", batch.has_output}, {"has_errors", batch.has_errors}, {"local_only", batch.local_only}, {"personal_key", batch.personal_key}, {"window", batch.window},
             {"metadata", batch.metadata}, {"problems", std::move(problems)}, {"status", status_name(batch.status)},
@@ -104,7 +105,7 @@ Batch batch_from(const std::string& id, const json& info) {
     batch.has_output = info.at("has_output").get<bool>();
     batch.has_errors = info.at("has_errors").get<bool>();
     batch.local_only = info.at("local_only").get<bool>();
-    batch.personal_key = info.value("personal_key", false);
+    batch.personal_key = info.value("personal_key", std::string());
     batch.metadata = info.at("metadata").get<std::map<std::string, std::string>>();
     for (const auto& problem : info.at("problems")) {
         batch.problems.push_back({problem.at("message").get<std::string>(), problem.at("line").get<size_t>()});
@@ -224,7 +225,9 @@ std::optional<json> Queue::read_info(const fs::path& file, const std::string& id
     const auto plain = keys_.open(read_all(file), context_of(id, kInfo, 0));
     if (!plain) return std::nullopt;
     json info = json::parse(*plain, nullptr, false);
-    if (!info.is_object() || info.value("version", json()) != json(kVersion)) return std::nullopt;
+    if (!info.is_object()) return std::nullopt;
+    const json version = info.value("version", json());
+    if (version != json(kVersion) && version != json(kWithPersonalKey)) return std::nullopt;
     return info;
 }
 

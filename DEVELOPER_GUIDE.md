@@ -455,10 +455,14 @@ A personal key is another way to be its owner:
 | What happens | The keys |
 |--------------|----------|
 | The person does not sign in for `personal_key_days` | Stop until the next sign-in |
-| An admin changes who may sign in, the roles, the team or the provider | Stop until each owner has signed in again |
+| The provider lets the person sign in, but the rules do not | Stop until a sign-in works again. Open sessions of the person end too |
+| An admin changes who may sign in, the roles or the team | Stop until each owner has signed in again |
+| An admin changes the address of the provider | Stop for good, because everybody is a new person then. Delete them on the **API Keys** page |
 | The person is blocked, or gets the role `viewer` | Stop until that is changed back |
 | Single sign-on or personal keys are switched off | Stop until they are switched on again |
-| An admin turns off one key, or deletes it | Only this key stops |
+| An admin turns off one key, or it is deleted or has expired | Only this key stops |
+
+[Batches](#batches) that were made with a personal key follow it: they wait while it has stopped, and end when it is deleted.
 
 SnapLLM asks the provider only when somebody signs in. **Somebody who leaves the company keeps their keys for up to
 `personal_key_days`.** Block them on the **Single Sign-On** page to end it at once.

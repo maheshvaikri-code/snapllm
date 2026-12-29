@@ -4286,6 +4286,33 @@ def check_sign_on(server):
             server.call("POST", "/api/v1/sign-on", on, ADMIN)
             check(works()[0] == 200, "switched on", on)
         session = sign_in()[1]
+        check(sign_in(email="ana@elsewhere.org") == ("/?sign_in=not_allowed", None), "no longer allowed")
+        check(works()[0] == 401 and browser("GET", "/api/v1/me", session)[0] == 401, "a refused sign-in stops keys and sessions")
+        session = sign_in()[1]
+        check(works()[0] == 200, "and a good one starts the keys again")
+
+        # Batches stop with the key they were made with
+        batches = []
+        for name in ("Paused", "Deleted"):
+            made_now = browser("POST", own, session, home, {"name": name})[2]
+            request = json.dumps({"custom_id": "a", "method": "POST", "url": "/v1/chat/completions",
+                                  "body": {"model": "not-there", "messages": [{"role": "user", "content": "Hi"}]}})
+            file = server.form("/v1/files", [("purpose", "batch")], request.encode(), made_now["api_key"], "in.jsonl")[1]
+            batch = browser("POST", "/v1/batches", key=made_now["api_key"], body={
+                "input_file_id": file["id"], "endpoint": "/v1/chat/completions", "completion_window": "24h"})[2]
+            batches.append((made_now["key"]["id"], batch["id"]))
+        check(server.call("POST", f"{everyone}/{batches[0][0]}", {"enabled": False}, ADMIN)[0] == 200, "turn off")
+        browser("DELETE", f"{own}/{batches[1][0]}", session, home)
+        end = time.time() + 20
+        while True:
+            paused, deleted = (browser("GET", "/v1/batches/" + batch, session)[2] for _, batch in batches)
+            if "switched off" in str(paused) and deleted["status"] == "cancelled" or time.time() > end:
+                break
+            time.sleep(0.2)
+        check("switched off" in str(paused) and deleted["status"] == "cancelled", "batches follow the key",
+              [(batch["status"], batch.get("waiting_for")) for batch in (paused, deleted)])
+        browser("POST", f"/v1/batches/{batches[0][1]}/cancel", session, home)
+        browser("DELETE", f"{own}/{batches[0][0]}", session, home)
         check(browser("DELETE", f"{own}/{key_id}", session, home)[0] == 200 and works()[0] == 401, "deleted by the owner")
         log = [(e["action"], e["target"], e["actor_name"]) for e in server.call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
         for entry in (("personal_key.create", "Editor, from 127.0.0.0/8", "ana@example.com"), ("personal_key.renew", key_id + " Editor", "ana@example.com"),

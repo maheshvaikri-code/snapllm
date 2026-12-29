@@ -545,11 +545,12 @@ test('people make their own keys, and an admin can stop them', async ({ page }) 
   const me = { id: 'person_1', name: 'ana@example.com', role: 'user', signed_in: true, personal_keys: true };
   const keys: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
+  let until = now + 30 * 86400;
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/me', (route) => route.fulfill({ json: me }));
   await page.route('**/api/v1/me/keys', (route) => {
     if (route.request().method() === 'GET') {
-      return route.fulfill({ json: { keys, days: 30, sign_in_before: now + 30 * 86400, your_address: '10.0.0.7' } });
+      return route.fulfill({ json: { keys, days: 30, sign_in_before: until, your_address: '10.0.0.7' } });
     }
     sent = route.request().postDataJSON();
     keys.push({ ...sent, id: 'key_1', hint: 'cdef', created_at: now, enabled: true, last_used_at: null, expired: false, old_key: null });
@@ -585,6 +586,11 @@ test('people make their own keys, and an admin can stop them', async ({ page }) 
   await page.getByRole('button', { name: 'Delete Editor' }).click();
   await page.getByRole('button', { name: 'Delete key' }).click();
   await expect(page.getByText('No keys yet')).toBeVisible();
+
+  until = now - 60;
+  await page.reload();
+  await expect(page.getByText('Your keys have stopped')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New key' })).toBeDisabled();
 
   // Without the permission there is no link, and the page says why
   me.personal_keys = false;

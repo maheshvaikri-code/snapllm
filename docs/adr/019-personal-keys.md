@@ -15,6 +15,10 @@ the last sign-in.
   whether the person still belongs to the company. The key would otherwise work for ever.
 - **New rules need a new sign-in.** Groups are not stored, so SnapLLM cannot check the new rules for people who are not there.
   Changes that do not decide who may sign in, such as limits or the length of a session, do not stop the keys.
+- **A refused sign-in counts as well.** If the provider confirms who somebody is, but the rules no longer let them in, their keys
+  and sessions stop at once.
+- **Batches remember the key,** not only the person. Otherwise a leaked key could leave work behind that goes on for days
+  after the key was deleted.
 - **A session is needed to change keys.** Otherwise a leaked key could make more keys, or replace itself.
 - **Admins cannot renew them,** since the reply has the secret, and the admin could act in the name of the person.
 - **Off by default.** It gives people access that lasts longer than their session, which an admin should decide.

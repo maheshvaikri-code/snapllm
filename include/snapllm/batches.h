@@ -65,7 +65,7 @@ struct Batch {
     bool has_output = false;
     bool has_errors = false;
     bool local_only = false;
-    bool personal_key = false;  ///< Made with one, which has fewer rights than an admin who signed in
+    std::string personal_key;   ///< Id of the key if it was made with one. It then stops with this key
     std::string window = "24h";
     std::map<std::string, std::string> metadata;
     std::vector<LineProblem> problems;

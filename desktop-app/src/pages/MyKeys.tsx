@@ -39,9 +39,10 @@ export default function MyKeys() {
 
   const keys = data?.keys ?? [];
   const now = Date.now() / 1000;
+  const stopped = !!data?.sign_in_before && data.sign_in_before <= now;
   const day = (time: number) => new Date(time * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const newKeyButton = (
-    <Button onClick={() => setCreating(true)} disabled={!data || keys.length >= MOST}>
+    <Button onClick={() => setCreating(true)} disabled={!data || stopped || keys.length >= MOST}>
       <Plus className="w-4 h-4" />
       New key
     </Button>
@@ -71,7 +72,12 @@ export default function MyKeys() {
 
       {available && data && (
         <>
-          {data.sign_in_before && (
+          {stopped && (
+            <Alert variant="warning" title="Your keys have stopped">
+              They work for {data.days} {data.days === 1 ? 'day' : 'days'} after you sign in. Sign out and in again to use them.
+            </Alert>
+          )}
+          {data.sign_in_before && !stopped && (
             <p className="text-sm text-surface-500">
               Your keys work until {day(data.sign_in_before)}, which is {data.days} {data.days === 1 ? 'day' : 'days'} after
               your last sign-in. Sign in again before then to keep them working.

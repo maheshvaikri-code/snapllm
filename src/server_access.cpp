@@ -14,6 +14,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace snapllm {
 namespace {
@@ -349,9 +350,13 @@ json server_json(const RemoteServers::Entry& entry, const std::map<std::string, 
 void SnapLLMServer::handle_keys_list(const httplib::Request& req, httplib::Response& res) {
     const ClientAddress client = client_of(req);
     json keys = json::array();
+    std::unordered_map<std::string, std::string> names;
+    for (const auto& person : sign_on_->people()) names.emplace(person.id, person.label());
     for (const auto& key : api_keys_->list()) {
         keys.push_back(key_json(key, *usage_, api_keys_->now()));
-        if (!key.owner.empty()) keys.back()["owner_name"] = caller_name(key.owner);
+        if (key.owner.empty()) continue;
+        const auto name = names.find(key.owner);
+        keys.back()["owner_name"] = name == names.end() ? key.owner : name->second;
     }
     send_json(res, dump({
         {"status", "success"},
