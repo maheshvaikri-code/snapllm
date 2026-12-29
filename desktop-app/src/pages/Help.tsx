@@ -119,6 +119,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/sign-on', label: 'Open Single Sign-On' },
       },
       {
+        title: 'End access when somebody leaves',
+        lines: ['Okta, Microsoft Entra and others can report deactivated accounts. Turn it on under When somebody leaves. Otherwise block the person there.'],
+        link: { path: '/sign-on', label: 'Open Single Sign-On' },
+      },
+      {
         title: 'Share one budget',
         lines: ['API keys and people in a team share its limits. Pausing the team stops all of them at once.'],
         link: { path: '/teams', label: 'Open Teams' },

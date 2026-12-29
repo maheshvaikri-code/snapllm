@@ -1500,6 +1500,8 @@ export interface SignOnReply {
   configured: boolean;
   https_supported: boolean;
   key_required: boolean;
+  /** Whether the login provider reports its accounts, so that people who leave lose access at once */
+  scim?: { enabled: boolean; url: string; accounts: number; last_request: number | null };
 }
 
 export interface Person {
@@ -1509,6 +1511,8 @@ export interface Person {
   role: Role;
   last_sign_in: number;
   blocked: boolean;
+  /** Reported by the login provider */
+  deactivated?: boolean;
   /** Name of the team at the last sign-in */
   team: string | null;
   tokens_this_month: number;
@@ -1521,6 +1525,13 @@ export const getSignOn = async (): Promise<SignOnReply> => (await api.get('/sign
 export const saveSignOn = async (
   settings: Omit<SignOnSettings, 'has_client_secret'> & { client_secret?: string },
 ): Promise<string | null> => (await api.post('/sign-on', settings)).data.problem;
+
+/** The token is only in this reply. The one before ends. */
+export const startScim = async (): Promise<{ token: string; url: string }> => (await api.post('/sign-on/scim', {})).data;
+
+export const stopScim = async (): Promise<void> => {
+  await api.delete('/sign-on/scim');
+};
 
 export const listPeople = async (): Promise<Person[]> => (await api.get('/people')).data.people;
 

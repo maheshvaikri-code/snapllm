@@ -14,6 +14,7 @@ import { draftOf, isValid, limitsOf } from '../lib/limits';
 import { ROLES, roleTitle } from '../lib/roles';
 import { compactNumber } from '../lib/usage';
 import LimitFields from '../components/LimitFields';
+import ScimCard from '../components/ScimCard';
 import TeamSelect from '../components/TeamSelect';
 import { Alert, Badge, Button, Card, IconButton, Input, Select, Spinner, Textarea, Toggle } from '../components/ui';
 
@@ -64,6 +65,7 @@ export default function SignOn() {
         </Alert>
       )}
       {data && <SignOnForm saved={data} />}
+      {data?.configured && data.scim && <ScimCard scim={data.scim} />}
       {data?.configured && <People />}
     </div>
   );
@@ -310,6 +312,7 @@ function People() {
                   <td className="py-3">
                     <div className="flex items-center gap-3">
                       {person.blocked && <Badge variant="error">Blocked</Badge>}
+                      {person.deactivated && <Badge variant="error">Deactivated by the provider</Badge>}
                       <Button
                         size="sm"
                         variant="secondary"

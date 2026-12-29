@@ -1155,6 +1155,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   };
   let sent: Record<string, unknown> = {};
   let blocked = false;
+  const scim = { enabled: false, url: 'https://ai.example.com/scim/v2', accounts: 0, last_request: null };
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/sign-on', (route) => {
     if (route.request().method() === 'POST') {
@@ -1162,10 +1163,14 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
       Object.assign(settings, sent, { has_client_secret: true });
       return route.fulfill({ json: { problem: 'No connection to accounts.google.com' } });
     }
-    return route.fulfill({ json: { settings, configured: settings.issuer !== '', https_supported: true, key_required: true } });
+    return route.fulfill({ json: { settings, configured: settings.issuer !== '', https_supported: true, key_required: true, scim } });
+  });
+  await page.route('**/api/v1/sign-on/scim', (route) => {
+    scim.enabled = route.request().method() === 'POST';
+    return route.fulfill({ json: { token: 'scim_secret', url: scim.url } });
   });
   await page.route('**/api/v1/people', (route) => route.fulfill({ json: { people: [{
-    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
+    id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked, deactivated: true, team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
   }] } }));
   await page.route('**/api/v1/people/person_1', (route) => { blocked = route.request().postDataJSON().blocked; return route.fulfill({ json: {} }); });
 
@@ -1197,6 +1202,21 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   });
   await expect(page.getByLabel('Client secret')).toHaveValue('');
   await expect(page.getByLabel('Client secret')).toHaveAttribute('placeholder', /Saved/);
+
+  // The provider reports who has left
+  await expect(page.getByText('Deactivated by the provider')).toBeVisible();
+  await page.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await expect(page.getByLabel('Token', { exact: true })).toHaveValue('scim_secret');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'I have copied the token' }).click();
+  await expect(page.getByText('Waiting for the provider')).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/scim.png`, fullPage: true });
+  await page.getByRole('button', { name: 'New token' }).click();
+  await expect(page.getByText(/present token stops working at once/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Turn off' }).click();
+  await expect(page.getByRole('button', { name: 'Turn on', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Block ana@example.com' }).click();
   await expect(page.getByRole('button', { name: 'Unblock ana@example.com' })).toBeVisible();

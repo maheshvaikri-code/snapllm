@@ -145,6 +145,7 @@ until an admin allows them.
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
 | **Keys that end** (new) | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
+| **Access ends at once** (new) | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions, keys and batches. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
 | **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
@@ -185,6 +186,7 @@ until an admin allows them.
   vLLM, SGLang, Ollama or a paid cloud account.
 - Single sign-on was tested with an OpenID Connect server on the same computer, not yet by
   signing in with a Google, Microsoft Entra, Okta or Keycloak account. The desktop app does not support it.
+- SCIM was tested with the requests that Okta and Microsoft Entra describe, not yet with a real account there.
 - Costs are calculated from the prices you enter. The provider's bill decides.
 
 ---
@@ -521,7 +523,7 @@ sequenceDiagram
     Snap-->>Ana: Key, shown once
     Ana->>App: Key
     App->>Snap: Chat, with the key
-    alt Ana is blocked, or has not signed in for 30 days
+    alt Ana has left, is blocked, or has not signed in for 30 days
         Snap-->>App: Refused, with the reason
     else
         Snap->>Snap: Count it for Ana, with her limits
@@ -983,6 +985,7 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, POST | `/api/v1/me/keys` | List or create your [personal keys](DEVELOPER_GUIDE.md#personal-api-keys), after signing in |
 | DELETE | `/api/v1/me/keys/{id}` | Delete one; `POST` with `/renew` at the end gives it a new secret |
 | GET, POST | `/api/v1/sign-on` | Settings of [single sign-on](DEVELOPER_GUIDE.md#single-sign-on) |
+| POST, DELETE | `/api/v1/sign-on/scim` | Make a token with which the login provider reports [who has left](DEVELOPER_GUIDE.md#when-somebody-leaves-scim), or stop that |
 | GET | `/api/v1/people` | People who have signed in |
 | POST | `/api/v1/people/{id}` | Block or unblock a person |
 | GET, DELETE | `/api/v1/saved-replies` | What [saved answers](DEVELOPER_GUIDE.md#saved-answers) did, or delete them |

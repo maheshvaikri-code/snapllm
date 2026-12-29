@@ -33,6 +33,20 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
         allowed_networks: [], old_key: null, owner: 'person_1', owner_name: 'ana@example.com',
       }],
     }],
+    [/\/api\/v1\/sign-on$/, {
+      configured: true, https_supported: true, key_required: true,
+      scim: { enabled: true, url: 'https://ai.example.com/scim/v2', accounts: 12, last_request: 1770000000 },
+      settings: {
+        enabled: true, name: 'Okta', issuer: 'https://example.okta.com', client_id: 'id', has_client_secret: true, public_url: 'https://ai.example.com',
+        scopes: 'openid email', groups_claim: 'groups', allowed: ['example.com'], rules: [{ match: 'admins', role: 'admin', team: null }],
+        role: 'user', team: null, session_hours: 8, personal_key_days: 30, allowed_models: [], requests_per_minute: 0, tokens_per_day: 0,
+        tokens_per_month: 0, allow_cloud: false, cost_per_month: 0, tool_servers: [],
+      },
+    }],
+    [/\/api\/v1\/people$/, { people: [{
+      id: 'person_1', name: 'Ana', email: 'ana@example.com', role: 'user', last_sign_in: 1770000000, blocked: true, deactivated: true,
+      team: 'Support', tokens_this_month: 1200, cost_this_month: 0,
+    }] }],
     [/\/api\/v1\/me\/keys$/, {
       days: 30, sign_in_before: 1770000000, your_address: '10.0.0.1',
       keys: [{ id: 'k3', name: 'Editor', hint: 'abcd', created_at: 1, enabled: false, last_used_at: null, expires_at: 2, expired: true,
