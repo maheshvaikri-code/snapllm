@@ -43,7 +43,8 @@ import {
   RefreshCw,
   PanelRightOpen,
   PanelRightClose,
-  Image as ImageIcon,
+  ImagePlus,
+  X,
   StopCircle,
   PlayCircle,
   Code2,
@@ -57,10 +58,11 @@ import {
   Layers,
   Radio,
 } from 'lucide-react';
-import { listCollections, listLLMModels, sendChatMessage, StreamingClient, StreamToken, type FoundPassage } from '../lib/api';
+import { listCollections, listModels, sendChatMessage, StreamingClient, StreamToken, type FoundPassage } from '../lib/api';
 import FirstModel from '../components/FirstModel';
 import { AnswerPassages } from '../components/PassageList';
-import { loadedTextModels, resolveLoadedModelId } from '../lib/modelRouting';
+import { loadedChatModels, maySeePictures, resolveLoadedModelId } from '../lib/modelRouting';
+import { MOST_IN_MESSAGE, draft, keepPictures, messagesWithPictures, readPicture, withKeptPictures, withoutPictures } from '../lib/pictures';
 import { filterChainOfThought, extractChainOfThought, hasChainOfThought } from '../utils/chainOfThought';
 import { speed } from '../lib/format';
 import { useModelStore, useChatStore, useAppStore } from '../store';
@@ -80,7 +82,8 @@ interface Message {
   totalTokens?: number;
   latencyMs?: number;
   modelId?: string;
-  attachments?: Attachment[];
+  pictures?: string[];       // As data URLs. Only their number is saved
+  lostPictures?: number;
   feedback?: 'positive' | 'negative' | null;
   isStreaming?: boolean;
   thinking?: string | null;  // Extended thinking content
@@ -91,14 +94,6 @@ interface Message {
   speedup?: string;
   savedReply?: boolean;
   sources?: FoundPassage[];  // Passages of documents that the model got
-}
-
-interface Attachment {
-  id: string;
-  type: 'image' | 'file' | 'code';
-  name: string;
-  url?: string;
-  content?: string;
 }
 
 interface Conversation {
@@ -251,7 +246,7 @@ export default function Chat() {
       if (savedMessages) {
         const parsed = JSON.parse(savedMessages);
         // Restore Date objects
-        const restored = parsed.map((m: any) => ({
+        const restored = parsed.map((m: any) => withKeptPictures({
           ...m,
           timestamp: new Date(m.timestamp),
         }));
@@ -264,7 +259,7 @@ export default function Chat() {
           ...c,
           createdAt: new Date(c.createdAt),
           updatedAt: new Date(c.updatedAt),
-          messages: c.messages.map((m: any) => ({
+          messages: c.messages.map((m: any) => withKeptPictures({
             ...m,
             timestamp: new Date(m.timestamp),
           })),
@@ -284,7 +279,7 @@ export default function Chat() {
   useEffect(() => {
     if (messages.length > 0) {
       try {
-        localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages));
+        localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages.map(withoutPictures)));
       } catch (error) {
         console.error('[Chat] Error persisting messages:', error);
       }
@@ -306,7 +301,7 @@ export default function Chat() {
   useEffect(() => {
     if (conversations.length > 0) {
       try {
-        localStorage.setItem(STORAGE_KEYS.conversations, JSON.stringify(conversations));
+        localStorage.setItem(STORAGE_KEYS.conversations, JSON.stringify(conversations.map((conv) => ({ ...conv, messages: conv.messages.map(withoutPictures) }))));
       } catch (error) {
         console.error('[Chat] Error persisting conversations:', error);
       }
@@ -337,14 +332,14 @@ export default function Chat() {
     }
   }, [activeConversationId]); // Only run when activeConversationId changes, not conversations
 
-  // Fetch LLM models only (filtered for chat)
+  // Text and vision models
   const { data: modelsResponse, isLoading: modelsLoading } = useQuery({
-    queryKey: ['models', 'llm'],
-    queryFn: listLLMModels,
+    queryKey: ['models', 'chat'],
+    queryFn: () => listModels(),
     refetchInterval: 5000,
   });
 
-  const loadedModels = loadedTextModels(modelsResponse?.models);
+  const loadedModels = loadedChatModels(modelsResponse?.models);
 
   // Documents that answers should use
   const opened = (useLocation().state as { collection?: string } | null)?.collection;
@@ -499,8 +494,8 @@ export default function Chat() {
   }, [activeModelId, selectedModel, loadedModels]);
 
   /** Sends `text` after the `earlier` messages. The answer takes the place of `replaced`. */
-  const send = useCallback((text: string, earlier: Message[], replaced: Message[]) => {
-    if (!text.trim() || !requestModelId) return;
+  const send = useCallback((text: string, earlier: Message[], replaced: Message[], added: string[] = [], lost = 0) => {
+    if ((!text.trim() && added.length === 0) || !requestModelId) return;
     const again = replaced.length > 0;
     replacedRef.current = replaced;
 
@@ -509,13 +504,16 @@ export default function Chat() {
       role: 'user',
       content: text,
       timestamp: new Date(),
+      ...(added.length > 0 && { pictures: added }),
+      ...(lost > 0 && { lostPictures: lost }),
     };
+    if (added.length > 0) keepPictures(userMessage.id, added);
 
     // Create a new conversation if one doesn't exist
     let currentConvId = activeConversationId;
     if (!currentConvId) {
       const newConvId = crypto.randomUUID();
-      const title = text.length > 50 ? text.slice(0, 50) + '...' : text;
+      const title = text.length > 50 ? text.slice(0, 50) + '...' : text.trim() || 'Picture';
       const newConv: Conversation = {
         id: newConvId,
         title,
@@ -538,7 +536,10 @@ export default function Chat() {
     }
 
     setMessages([...earlier, userMessage]);
-    if (!again) setInput('');
+    if (!again) {
+      setInput('');
+      setPictures([]);
+    }
 
     // Limit context to prevent OOM - keep last N messages and truncate long content
     const MAX_CONTEXT_MESSAGES = 10; // Keep last 10 messages (5 turns)
@@ -711,10 +712,7 @@ export default function Chat() {
       // The server keeps the conversation loaded and shortens long ones itself.
       // Trimming here would change earlier messages and force a full re-read.
       const MAX_STREAM_MESSAGES = 200; // The server accepts 256
-      const streamMessages = [...earlier, userMessage].slice(-MAX_STREAM_MESSAGES).map(m => ({
-        role: m.role as 'user' | 'assistant' | 'system',
-        content: m.content,
-      }));
+      const streamMessages = messagesWithPictures([...earlier, userMessage].slice(-MAX_STREAM_MESSAGES));
 
       // Add system prompt if set
       if (settings.system_prompt) {
@@ -865,9 +863,11 @@ export default function Chat() {
       const currentMessage = chatMessages[chatMessages.length - 1];
 
       // Build messages array with ISON context as system message
-      const apiMessages = isonContext
+      const apiMessages = recentMessages.some(m => m.pictures?.length)
+        ? messagesWithPictures(recentMessages)
+        : isonContext
         ? [
-            { role: 'system', content: `${isonContext}\n\nRespond to the user's latest message based on the conversation history above.` },
+            { role: 'system' as const, content: `${isonContext}\n\nRespond to the user's latest message based on the conversation history above.` },
             currentMessage,
           ]
         : chatMessages;
@@ -896,7 +896,29 @@ export default function Chat() {
       });
     }
   }, [requestModelId, settings, chatMutation, streamingClient, collection, activeConversationId, putBack]);
-  const handleSend = () => send(input, messages, []);
+  // Pictures for the next message
+  const [pictures, setPictures] = useState(draft.pictures);
+  useEffect(() => { draft.pictures = pictures; }, [pictures]);
+  const [reading, setReading] = useState(0);
+  const [pictureProblem, setPictureProblem] = useState<string | null>(null);
+  const pictureInput = useRef<HTMLInputElement>(null);
+  const addPictures = async (files: File[]) => {
+    setPictureProblem(null);
+    setReading((count) => count + 1);
+    const read = await Promise.allSettled(files.map(readPicture));
+    setReading((count) => count - 1);
+    const usable = read.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    const room = MOST_IN_MESSAGE - pictures.length;
+    if (usable.length < files.length) setPictureProblem('This file cannot be used. Choose PNG, JPEG or WebP pictures.');
+    else if (usable.length > room) setPictureProblem(`A message can have at most ${MOST_IN_MESSAGE} pictures.`);
+    setPictures((all) => [...all, ...usable].slice(0, MOST_IN_MESSAGE));
+  };
+  const chatModel = loadedModels.find((model) => model.id === requestModelId);
+  const seeing = loadedModels.find((model) => model.type === 'vision');
+  // Earlier pictures are sent again with each message
+  const cannotSee = Boolean(chatModel) && !maySeePictures(chatModel) && (pictures.length > 0 || messages.some((message) => message.pictures?.length));
+  const canSend = (input.trim() !== '' || pictures.length > 0) && requestModelId !== '' && !cannotSee && reading === 0 && !chatMutation.isPending;
+  const handleSend = () => { if (canSend) send(input, messages, [], pictures); };
 
   // Handle key press
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -925,6 +947,7 @@ export default function Chat() {
   // New conversation / Clear chat
   const newConversation = () => {
     setMessages([]);
+    setPictures([]);
     setActiveConversationId(null);
     // Clear persisted messages
     try {
@@ -960,7 +983,9 @@ export default function Chat() {
     }
     if (userMessageIndex === -1) return;
 
-    send(messages[userMessageIndex].content, messages.slice(0, userMessageIndex), messages.slice(userMessageIndex));
+    const { content, pictures: shown, lostPictures } = messages[userMessageIndex];
+    if (lostPictures && !shown?.length && !content.trim()) return;
+    send(content, messages.slice(0, userMessageIndex), messages.slice(userMessageIndex), shown, lostPictures);
   };
 
 
@@ -1205,9 +1230,21 @@ export default function Chat() {
                         : 'bg-surface-100 dark:bg-surface-800 text-surface-900 dark:text-surface-100 rounded-tl-md'
                     )}>
                       {message.role === 'user' ? (
-                        <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
-                          {message.content}
-                        </p>
+                        <>
+                          {message.pictures && (
+                            <div className="flex flex-wrap justify-end gap-2 mb-2">
+                              {message.pictures.map((url, i) => (
+                                <img key={i} src={url} alt={`Picture ${i + 1} of this message`} className="max-h-64 max-w-full rounded-lg" />
+                              ))}
+                            </div>
+                          )}
+                          {!!message.lostPictures && (
+                            <p className="text-sm italic">
+                              {message.lostPictures === 1 ? 'A picture was here. Pictures are' : `${message.lostPictures} pictures were here. They are`} only kept until the page is closed.
+                            </p>
+                          )}
+                          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{message.content}</p>
+                        </>
                       ) : (
                         <MarkdownRenderer
                           content={message.content}
@@ -1391,26 +1428,66 @@ export default function Chat() {
                 </select>
               </div>
             )}
-            <div className="relative">
+            {pictures.length > 0 && (
+              <ul className="flex flex-wrap gap-2 mb-2" aria-label="Pictures to send">
+                {pictures.map((url, i) => (
+                  <li key={`${i}-${url.length}`} className="relative">
+                    <img src={url} alt={`Picture ${i + 1}`} className="h-20 w-20 object-cover rounded-lg border border-surface-200 dark:border-surface-700" />
+                    <button type="button" aria-label={`Remove picture ${i + 1}`} onClick={() => setPictures((all) => all.filter((_, k) => k !== i))}
+                      className="absolute top-1 right-1 p-1 rounded-full bg-surface-900/80 text-white hover:bg-surface-900 focus:outline-none focus:ring-2 focus:ring-brand-500">
+                      <X className="w-3.5 h-3.5" aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {reading > 0 && <p role="status" className="mb-2 text-sm text-surface-600 dark:text-surface-300">Reading the picture…</p>}
+            {pictureProblem && <p role="alert" className="mb-2 text-sm text-error-700 dark:text-error-300">{pictureProblem}</p>}
+            {cannotSee && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 mb-2 text-sm text-surface-700 dark:text-surface-300">
+                <span>{chatModel?.name} cannot see pictures.</span>
+                {seeing
+                  ? <Button variant="secondary" size="sm" onClick={() => setSelectedModel(seeing.id)}>Use {seeing.name}</Button>
+                  : <span>Load a vision model on the page Models, or start a new chat without pictures.</span>}
+              </div>
+            )}
+            <div
+              className="relative"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (requestModelId && e.dataTransfer.files.length > 0) void addPictures([...e.dataTransfer.files]);
+              }}
+            >
+              <input ref={pictureInput} type="file" accept="image/*" multiple hidden aria-label="Picture files"
+                onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = ''; }} />
               <textarea
                   aria-label="Message"
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyPress={handleKeyPress}
+                onPaste={(e) => {
+                  const files = [...e.clipboardData.files].filter((file) => file.type.startsWith('image/'));
+                  if (files.length === 0) return;  // Text is pasted as usual
+                  e.preventDefault();
+                  void addPictures(files);
+                }}
                 placeholder={requestModelId ? 'Type your message' : 'Select a loaded model to start chatting'}
                 disabled={!requestModelId || chatMutation.isPending}
                 rows={1}
-                className="w-full resize-none rounded-2xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 pr-24 text-[15px] placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full resize-none rounded-2xl border border-surface-200 dark:border-surface-700 bg-surface-50 dark:bg-surface-800 px-4 py-3 pr-28 text-[15px] placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
                 style={{ minHeight: '52px', maxHeight: '200px' }}
               />
 
               <div className="absolute right-2 bottom-2 flex items-center gap-1">
+                <IconButton icon={<ImagePlus />} label="Add pictures" disabled={!requestModelId || chatMutation.isPending}
+                  onClick={() => pictureInput.current?.click()} />
                 <Button
                   variant="primary"
                   size="sm"
                   onClick={handleSend}
-                  disabled={!input.trim() || !requestModelId || chatMutation.isPending}
+                  disabled={!canSend}
                   className="rounded-xl"
                   aria-label="Send"
                 >

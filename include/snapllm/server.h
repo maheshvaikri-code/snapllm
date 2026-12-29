@@ -329,6 +329,14 @@ private:
     ModelChoice pick_text_models(const RouteRequest& request, const Caller& caller,
                                  httplib::Response& res, bool local_only = false,
                                  bool with_cloud = false);
+    /// The loaded vision model, or an empty text.
+    std::string vision_model() const;
+    /// Leaves out the models that cannot see pictures. Sends an error and returns false if none is left.
+    bool keep_seeing_models(ModelChoice& choice, const std::string& requested, const Caller& caller,
+                            httplib::Response& res);
+    /// A chat with the vision model.
+    static void see(const std::string& name, const std::vector<ChatMessageData>& messages, const TokenCallback& callback,
+                    const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted);
     /// Chats in progress by server name; those on this computer under "".
     std::map<std::string, size_t> chats_in_progress();
     /// The models of a choice, best first at this moment.
@@ -345,6 +353,7 @@ private:
         std::function<void(const std::string& model, bool remote, const std::function<void()>& wrote)> run;
         size_t texts = 0;          ///< What a provider will charge for at most
         std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
+        size_t pictures = 0;
         int max_tokens = 0;
         const char* operation = "chat";  ///< For traces
         /// Whether the client still waits. Asked before another model is tried. Empty: always

@@ -524,6 +524,8 @@ height 512
 table.endpoints.vision
 path method description enabled
 /api/v1/vision/generate POST "Analyze image with prompt" SNAPLLM_HAS_MULTIMODAL
+/v1/chat/completions POST "Chat with image_url parts, as data URLs" always
+/v1/responses POST "Chat with input_image parts, as data URLs" always
 /v1/messages POST "Messages API with image blocks" always
 
 # Vision via dedicated endpoint

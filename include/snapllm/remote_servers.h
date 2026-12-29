@@ -79,7 +79,8 @@ public:
     void set_cloud_allowed(bool allowed);
     /// Highest price of a request, or nothing if the model is not one of a provider.
     /// `texts` is their number and `bytes` the size of all together.
-    std::optional<double> highest_cost(const std::string& model, size_t texts, size_t bytes, int max_tokens) const;
+    std::optional<double> highest_cost(const std::string& model, size_t texts, size_t bytes, int max_tokens,
+                                       size_t pictures = 0) const;
 
     /// Asks the server for its models now. Returns false if there is no such server.
     bool check(const std::string& name);

@@ -101,6 +101,7 @@ until an admin allows them.
 | **Uses your hardware** | NVIDIA GPUs with CUDA, Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
+| **Pictures in chats** (new) | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
 | **Speech** (new) | Record something or choose a sound file, and a model writes it down, also as subtitles. Another one reads texts aloud. [Details](DEVELOPER_GUIDE.md#speech-api) |
 
 ### Working with apps
@@ -111,6 +112,7 @@ until an admin allows them.
 | **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
 | **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
 | **Pictures for OpenAI apps** (new) | `/v1/images/generations` creates pictures with your own image models. [Details](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
+| **Questions about pictures** (new) | Apps send pictures in the format of OpenAI or Anthropic, to a vision model here or on a connected server. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
 | **Speech for OpenAI apps** (new) | `/v1/audio/transcriptions` and `/v1/audio/speech`, with models on this computer or on connected servers. [Details](DEVELOPER_GUIDE.md#speech-api) |
 | **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
 | **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
@@ -158,8 +160,11 @@ until an admin allows them.
   OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
-- Connected servers answer chats, compute embeddings, rank texts, and handle speech. Images, batches and contexts
-  use local models.
+- Connected servers answer chats, also with pictures, compute embeddings, rank texts, and handle speech. Creating
+  pictures, batches and contexts use local models.
+- Pictures in chats were tested with SmolVLM on a Mac and with simulated servers, not yet on NVIDIA GPUs. A local
+  vision model answers one chat at a time and reads the whole chat again for each message. Guardrails cannot check
+  what a picture shows.
 - Speech was tested on a Mac and with simulated servers, not yet on NVIDIA GPUs. Cloud providers are not used for
   it, because SnapLLM could not count their costs. Guardrails cannot check what is said in a recording.
 - Connecting servers was tested with other SnapLLM servers and simulated ones, not yet with
@@ -496,6 +501,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Speech** (29 December, after the first request): Qwen3-ASR 0.6B (Q8_0) wrote down a recording of 5 minutes in 9.5 s
   and one of 6.5 s in 0.2 to 0.3 s. Soprano 1.1 (F32) made 8.3 s of speech in 0.5 s, and Qwen3-TTS 1.7B (Q4_K_M)
   9.1 s in 4.2 s.
+- **Questions about pictures** (29 December, middle of 5 runs): with SmolVLM 500M (Q8_0), the first word came after
+  0.10 s for a picture of 640 × 420 pixels, and after 0.33 s for one of 1536 × 1024. Larger vision models take longer.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
   took 0.7 ms.
 - **Saved answers** (28 December, middle of 5 questions and 100 repeats): a question with 3,200 tokens and an
@@ -908,7 +915,7 @@ A key has a role: user, viewer, operator or admin; see
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/v1/vision/generate` | Analyze images |
+| POST | `/api/v1/vision/generate` | One question about pictures. The chat endpoints above take pictures too, see [the guide](DEVELOPER_GUIDE.md#pictures-in-chats) |
 
 #### Image Generation
 
@@ -1037,6 +1044,7 @@ Request:
 }
 ```
 
+The model can then be used in chats, see [Pictures in Chats](DEVELOPER_GUIDE.md#pictures-in-chats).
 Speech models are loaded in the same way, with their own mmproj file and without `model_type`.
 
 #### Vision Analysis
@@ -1131,7 +1139,7 @@ the server:
 flowchart TB
     http["HTTP server<br/>checks address, origin, key, role, limits of key and team"]
     http --> admin["Administration<br/>settings, keys, sign-on, routes, servers, backup"]
-    http --> choose["Model choice<br/>routes, load, budgets"]
+    http --> choose["Model choice<br/>routes, load, budgets,<br/>who can see pictures"]
     choose --> remote["Remote servers<br/>health checks, pauses, retries"]
     choose --> slots["Inference slots<br/>one kind of work at a time by default"]
     slots --> chats["Chats of a model<br/>computed together"]
@@ -1332,7 +1340,7 @@ Options:
 
 Options:
   --image PATH             Input image file
-  --vision-prompt TEXT     Prompt with <__media__> marker
+  --vision-prompt TEXT     Question. <__media__> is the place of the picture, else it is at the end
   --max-tokens N           Maximum tokens to generate
 ```
 

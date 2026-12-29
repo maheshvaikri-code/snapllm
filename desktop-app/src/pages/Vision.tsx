@@ -14,6 +14,7 @@ import { useSaved } from '../hooks/useSaved';
 import { generateVision, handleApiError } from '../lib/api';
 import { milliseconds } from '../lib/format';
 import { resolveLoadedModelId } from '../lib/modelRouting';
+import { readPicture } from '../lib/pictures';
 import { Alert, Button, Card, EmptyState, IconButton, Select, Slider, Spinner, Textarea } from '../components/ui';
 import { MarkdownRenderer } from '../components/ui/MarkdownRenderer';
 
@@ -55,13 +56,10 @@ export default function Vision() {
       setFileProblem('This file cannot be used. Choose a PNG, JPG or WebP image.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
+    readPicture(files[0]).then((url) => {
       setFileProblem(null);
-      setImage({ url: reader.result as string, name: files[0].name });
-    };
-    reader.onerror = () => setFileProblem('The file could not be read.');
-    reader.readAsDataURL(files[0]);
+      setImage({ url, name: files[0].name });
+    }, () => setFileProblem('The file could not be read.'));
   }, []);
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     noClick: true, noKeyboard: true,

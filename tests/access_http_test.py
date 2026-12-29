@@ -2750,6 +2750,105 @@ def check_guardrails(binary, home):
         near.stop()
 
 
+def check_pictures(binary, home, model):
+    """Pictures in chats: who gets them, and at which place."""
+    folder = home / "seeing"
+    models = folder / "workspace" / "models"
+    models.mkdir(parents=True)
+    near, cloud = OtherServer(), OtherServer()
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
+    chats = "/v1/chat/completions"
+    png, jpeg = (base64.b64encode(start + bytes(30)).decode() for start in (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
+
+    def call(target, body=None, key=ADMIN, method="POST"):
+        return server.call(method, target, body, key)[:2]
+
+    def picture(data=png, kind="png"):
+        return {"type": "image_url", "image_url": {"url": f"data:image/{kind};base64,{data}"}}
+
+    def text(words):
+        return {"type": "text", "text": words}
+
+    def chat(*parts, model="near/org/chat", role="user", **more):
+        return call(chats, {"model": model, "messages": [{"role": role, "content": list(parts)}], **more})
+
+    def message(reply):
+        return reply["error"]["message"] if isinstance(reply, dict) and "error" in reply else ""
+
+    try:
+        call("/api/v1/config", {"runtime": {"cloud_providers": True}})
+        call("/api/v1/servers", {"name": "near", "url": near.url, "api_key": OtherServer.KEY})
+        call("/api/v1/servers", {"name": "cloud", "url": cloud.url, "api_key": OtherServer.KEY, "cloud": True,
+                                 "cloud_models": [{"name": "org/chat", "input_price": 100, "output_price": 1},
+                                                  {"name": "org/cheap", "input_price": 0.01, "output_price": 0.01}]})
+        # The same picture and texts arrive in each format, with the type that the file has
+        expected = [text("Is"), picture(), text("like"), picture(jpeg, "jpeg"), text("?")]
+        check(chat(text("Is"), picture(kind="gif"), text("like"), picture(jpeg, "jpeg"), text("?"))[0] == 200 and
+              near.requests[-1][0]["messages"][-1]["content"] == expected, "pictures for another server", near.requests[-1][0]["messages"])
+        block = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}
+        status, reply = call("/v1/messages", {"model": "near/org/chat", "max_tokens": 9, "messages": [
+            {"role": "user", "content": [block, text("What is it?")]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "look", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": [text("Screen:"), block]}]}]})
+        sent = near.requests[-1][0]["messages"]
+        check(status == 200 and sent[-3]["content"] == [picture(), text("What is it?")] and
+              sent[-1]["content"][:2] == [text("\nTool Result: Screen:"), picture()], "pictures in /v1/messages", (reply, sent))
+        status, reply = call("/v1/responses", {"model": "near/org/chat", "input": [{"role": "user", "content": [
+            {"type": "input_text", "text": "Look"}, {"type": "input_image", "image_url": picture()["image_url"]["url"]}]}]})
+        check(status == 200 and near.requests[-1][0]["messages"][-1]["content"] == [text("Look"), picture()], "pictures in /v1/responses", reply)
+
+        count = len(near.requests)
+        for parts in ([{"type": "image_url", "image_url": {"url": f"http://127.0.0.1:{near.url.rsplit(':', 1)[1]}/x.png"}}],
+                      [picture("PHN2Zz4=", "svg+xml")], [picture("!!!!")], [picture()] * 17, [{"type": "file"}]):
+            status, reply = chat(*parts)
+            check(status == 400 and message(reply), "a picture that is refused", str(parts)[:80])
+        check(chat(picture(), role="assistant")[0] == 400 and chat(picture(), role="system")[0] == 400, "whose pictures")
+        check(call("/v1/messages", {"model": "near/org/chat", "messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1/"}}]}]})[0] == 400, "an address in /v1/messages")
+        check(len(near.requests) == count, "refused before anything is sent")
+
+        # Budgets expect a picture to cost something: 5000 tokens for 100 dollars per million
+        key = call("/api/v1/keys", {"name": "Ana", "cost_per_month": 0.3, "allow_cloud": True})[1]["api_key"]
+        body = {"model": "cloud/org/chat", "max_tokens": 5, "messages": [{"role": "user", "content": "Hi"}]}
+        check(call(chats, body, key)[0] == 200, "a text within the budget")
+        body["messages"][0]["content"] = [picture()]
+        status, reply = call(chats, body, key)
+        check(status == 429 and len(cloud.requests) == 1, "a picture over the budget", reply)
+        # Cheap models can count many more tokens, so it is at least a cent
+        key = call("/api/v1/keys", {"name": "Bo", "cost_per_month": 0.009, "allow_cloud": True})[1]["api_key"]
+        check(call(chats, {**body, "model": "cloud/org/cheap"}, key)[0] == 429, "a picture for a cheap model")
+
+        # Masking changes the texts, not the places
+        call("/api/v1/guardrails", {"applies_to": "all", "words": ["falcon"], "rules": {"words": "mask"}})
+        chat(text("The falcon"), picture(), text("and falcon"))
+        sent = near.requests[-1][0]["messages"][-1]["content"]
+        check("falcon" not in str(sent) and [part["type"] for part in sent] == ["text", "image_url", "text"] and
+              sent[1] == picture(), "masked around a picture", sent)
+        call("/api/v1/guardrails", {"rules": {"words": "off"}})
+
+        # A saved answer is for the same picture
+        call("/api/v1/config", {"runtime": {"save_replies": True}})
+        count = len(near.requests)
+        chat(picture(), text("What?")), chat(picture(), text("What?")), chat(picture(jpeg), text("What?"))
+        check(len(near.requests) == count + 2, "saved answers know the picture", len(near.requests) - count)
+
+        # Local models that only read
+        if model:
+            os.link(model, models / "reader.gguf")
+            check(call("/api/v1/models/load", {"name": "reader", "path": str(models / "reader.gguf")})[0] == 201, "loaded")
+            for name in ("reader", ""):
+                status, reply = chat(picture(), text("What?"), model=name)
+                check(status == 422 and "cannot see pictures" in message(reply), "a model that cannot see", reply)
+            call("/api/v1/routes", {"name": "looks", "models": ["reader", "near/org/chat"]})
+            status, reply = chat(picture(), text("Who?"), model="looks")
+            check(status == 200 and reply["model"] == "near/org/chat", "a route goes on to a model that may see", reply)
+            check(chat(text("Hi"), model="looks", max_tokens=2)[1]["model"] == "reader", "texts stay with the first")
+    finally:
+        near.stop()
+        cloud.stop()
+        server.stop()
+
+
 def check_saved_replies(binary, home, model):
     """The same request again gets the same answer without a model, but only when it may."""
     folder = home / "saving"
@@ -3561,6 +3660,7 @@ def main():
         check_guardrails(binary, home)
         check_speech(binary, home)
         check_saved_replies(binary, home, model)
+        check_pictures(binary, home, model)
         check_completions(binary, home)
         other_home = home / "servers"
         other_home.mkdir()

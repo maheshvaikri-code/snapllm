@@ -151,11 +151,12 @@ test('vision answers a question about a picture', async ({ page }) => {
   });
   await page.goto('/vision');
   await expect(page.getByText('Choose a picture first.')).toBeVisible();
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
   await page.locator('input[type="file"]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await page.getByRole('button', { name: 'Describe it' }).click();
   await expect(page.getByText('A red dot')).toBeVisible();
-  expect(sent).toMatchObject({ model: 'eyes', images: [png], prompt: 'Describe this image in detail.' });
+  expect(sent).toMatchObject({ model: 'eyes', prompt: 'Describe this image in detail.' });
+  expect((sent.images as string[])[0]).toMatch(/^\/9j\//);  // always a JPEG, which all models can read
 });
 
 test('speech is written down, and texts are read aloud', async ({ page }) => {
@@ -299,4 +300,58 @@ test('the microphone is asked for once and is off after recording', async ({ pag
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(page.getByText('My recording')).toBeVisible();
   expect(await seen()).toEqual({ asked: 1, open: 0 });
+});
+
+test('pictures are sent with a chat, and only to a model that can see', async ({ page }) => {
+  await connect(page, [model('tiny', { active: true }), model('eyes', { type: 'vision' })]);
+  const sent: Array<{ model: string; messages: Array<{ role: string; content: string | Array<{ type: string; image_url?: { url: string } }> }> }> = [];
+  await page.route('**/v1/chat/completions', (route) => {
+    sent.push(route.request().postDataJSON());
+    const piece = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    return route.fulfill({ contentType: 'text/event-stream', body: `${piece({ content: 'It is red.' })}${piece({}, 'stop')}data: [DONE]\n\n` });
+  });
+  await page.goto('/chat');
+  const picture = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 3000;
+    canvas.height = 1000;
+    canvas.getContext('2d')!.fillRect(0, 0, 9, 9);
+    return canvas.toDataURL('image/webp').split(',')[1];
+  });
+  const files = page.getByLabel('Picture files');
+  await files.setInputFiles([{ name: 'red.webp', mimeType: 'image/webp', buffer: Buffer.from(picture, 'base64') }]);
+  await expect(page.getByRole('img', { name: 'Picture 1' })).toBeVisible();
+  await expect(page.getByText('tiny cannot see pictures.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Use eyes' }).click();
+  await expect(page.getByText('cannot see pictures')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Message' }).fill('Which color?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('It is red.')).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Pictures to send' })).toHaveCount(0);
+  const { model: name, messages } = sent[0];
+  const parts = messages[messages.length - 1].content as Array<{ type: string; image_url?: { url: string } }>;
+  expect(name).toBe('eyes');
+  expect(parts.map(({ type }) => type)).toEqual(['image_url', 'text']);
+  expect(parts[0].image_url!.url).toMatch(/^data:image\/jpeg;base64,/);
+  const shown = page.getByRole('img', { name: 'Picture 1 of this message' });
+  expect(await shown.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1536, 512]);
+
+  const menu = page.getByRole('navigation', { name: 'Pages' });
+  // Another page and back: sent pictures and those for the next message are still there
+  await files.setInputFiles([{ name: 'red.webp', mimeType: 'image/webp', buffer: Buffer.from(picture, 'base64') }]);
+  await expect(page.getByRole('img', { name: 'Picture 1', exact: true })).toBeVisible();
+  await menu.getByRole('link', { name: 'Models', exact: true }).click();
+  await expect(page).toHaveURL(/models/);
+  await expect(page.getByLabel('Ready to use').getByRole('link', { name: 'Chat' })).toBeVisible();
+  await menu.getByRole('link', { name: 'Chat', exact: true }).click();
+  await expect(shown).toBeVisible();
+  await page.getByRole('button', { name: 'Remove picture 1' }).click();
+
+  // A file that is no picture, and what is left after the page was closed
+  await files.setInputFiles([{ name: 'x.png', mimeType: 'image/png', buffer: Buffer.from('no') }]);
+  await expect(page.getByRole('alert')).toContainText('This file cannot be used');
+  await page.reload();
+  await expect(page.getByText('A picture was here')).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage).includes('data:image'))).toBe(false);
 });

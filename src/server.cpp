@@ -26,6 +26,7 @@
 #include "snapllm/server_limits.h"
 #include "snapllm/reply_parser.h"
 #include "snapllm/server_security.h"
+#include "snapllm/chat_pictures.h"
 #include "snapllm/tool_messages.h"
 #include "snapllm/answer_format.h"
 #include "snapllm/embedding_request.h"
@@ -47,7 +48,6 @@ namespace fs = std::filesystem;
 
 #ifdef SNAPLLM_HAS_MULTIMODAL
 #include "snapllm/multimodal_bridge.h"
-#include "stb_image.h"  // For decoding base64 images in vision endpoint
 #include "gguf.h"
 #endif
 
@@ -862,6 +862,9 @@ SnapLLMServer::~SnapLLMServer() {
     stop();
     alerts_->stop();
     traces_->stop();
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    get_multimodal_bridge()->unload();  // At the end of the program the graphics library may be gone first
+#endif
 }
 
 // ============================================================================
@@ -1089,10 +1092,13 @@ std::vector<std::string> SnapLLMServer::text_models(bool with_cloud) const {
 ModelChoice SnapLLMServer::pick_text_models(
     const RouteRequest& request, const Caller& caller, httplib::Response& res, bool local_only,
     bool with_cloud) {
-    const auto loaded = local_only ? manager_->get_loaded_models() : text_models(with_cloud);
+    auto loaded = local_only ? manager_->get_loaded_models() : text_models(with_cloud);
+    const std::string seeing = request.chat ? vision_model() : std::string();
+    if (!seeing.empty()) loaded.push_back(seeing);
     if (request.requested_model.empty()) {
         const auto automatic = choose_scheduled_model(request, caller);
         if (automatic.accepted) return {{automatic.model}, {}, {}, {}};
+        if (!seeing.empty() && caller.may_use(seeing)) return {{seeing}, {}, {}, {}};
         // The key may be allowed to use routes instead of models
         for (const auto* limits : {&caller.limits, caller.team ? &caller.team->limits : nullptr}) {
             if (!limits) continue;
@@ -1132,6 +1138,10 @@ ModelChoice SnapLLMServer::pick_text_models(
     std::vector<std::string> models;
     std::string error;
     for (const auto& model : choice.models) {
+        if (!seeing.empty() && model == seeing && !manager_->is_loaded(model)) {
+            models.push_back(model);
+            continue;
+        }
         if (!manager_->is_loaded(model) && remote_->has(model)) {
             if (request.modality == "text" || request.modality == "chat" || request.modality == "embedding" ||
                 request.modality == "ranking") models.push_back(model);
@@ -1164,6 +1174,43 @@ ModelChoice SnapLLMServer::pick_text_models(
     return choice;
 }
 
+std::string SnapLLMServer::vision_model() const {
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    return get_multimodal_bridge()->get_model_name();
+#else
+    return {};
+#endif
+}
+
+void SnapLLMServer::see(const std::string& name, const std::vector<ChatMessageData>& messages, const TokenCallback& callback,
+                        const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted) {
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    get_multimodal_bridge()->chat(name, messages, callback, options, stats, wanted);
+#else
+    (void)messages, (void)callback, (void)options, (void)wanted;
+    stats.error = "The model '" + name + "' is not loaded";
+    stats.error_status = 503;
+#endif
+}
+
+bool SnapLLMServer::keep_seeing_models(ModelChoice& choice, const std::string& requested, const Caller& caller,
+                                       httplib::Response& res) {
+    // What models of other servers can do is not known here. They refuse pictures themselves
+    choice.models.erase(std::remove_if(choice.models.begin(), choice.models.end(), [&](const std::string& name) {
+        return manager_->is_loaded(name);
+    }), choice.models.end());
+    if (!choice.models.empty()) return true;
+    const std::string seeing = vision_model();
+    if (requested.empty() && !seeing.empty() && caller.may_use(seeing)) {
+        choice.models = {seeing};
+        return true;
+    }
+    send_error(res, (requested.empty() ? "The active model" : "The model '" + requested + "'") +
+                        " cannot see pictures. Load a vision model with its mmproj file" +
+                        (seeing.empty() || !caller.may_use(seeing) ? "" : ", or use '" + seeing + "'"), "route_rejected", 422);
+    return false;
+}
+
 void SnapLLMServer::run_with_fallback(
     const ModelChoice& choice, const std::string& preferred, uint64_t turn, const Attempt& attempt,
     const ChatOptions& options, ChatStats& stats, std::string& model) {
@@ -1190,7 +1237,7 @@ void SnapLLMServer::run_with_fallback(
             std::shared_ptr<void> reserved;
             std::string refusal;
             if (const auto cost = remote_->highest_cost(model, attempt.texts, place_of(model, true) == guardrails::Place::Cloud ? attempt.bytes() : 0,
-                                                         attempt.max_tokens)) {
+                                                         attempt.max_tokens, attempt.pictures)) {
                 const auto server = remote_->server_of(model);
                 reserved = usage_->reserve({options.owner, options.cost_per_month, options.team, options.team_cost_per_month},
                                            server ? server->server.name : "",
@@ -1286,6 +1333,7 @@ void SnapLLMServer::chat_with_fallback(
         if (const auto* masked = guard.masked()) for (const auto& text : *masked) masked_bytes += text.size();
         return std::max(bytes, masked_bytes);
     };
+    attempt.pictures = count_pictures(messages);
     std::vector<ChatMessageData> masked;
     const std::vector<ChatMessageData>* usable = &messages;
     ChatOptions checked = options;
@@ -1348,6 +1396,9 @@ void SnapLLMServer::chat_with_fallback(
             return callback(token, token_id, is_done);
         };
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
+        else if (!manager_->is_loaded(name) && vision_model() == name) {
+            see(name, *usable, guarded, checked, stats, [&] { return callback("", -1, false); });
+        }
         else manager_->chat(name, *usable, guarded, checked, stats);
         if (!stats.error.empty()) return;
         if (share) placement_.remember(place, name);
@@ -2727,6 +2778,7 @@ void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::R
     }
     auto models = via.empty() ? text_models(may_use_cloud(caller, req)) : manager_->get_loaded_models();
     for (auto& name : speech_models()) models.push_back(std::move(name));
+    if (auto name = vision_model(); !name.empty()) models.push_back(std::move(name));
     std::string current = manager_->get_current_model();
     int64_t timestamp = get_timestamp();
 
@@ -2938,7 +2990,8 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
             return std::nullopt;
         }
     }
-    const ModelChoice usable_models = pick_text_models(
+    route_request.chat = true;
+    ModelChoice usable_models = pick_text_models(
         route_request, caller, res, false, may_use_cloud(caller, req));
     if (usable_models.models.empty()) return std::nullopt;
     ToolRequest tool_request;
@@ -3031,6 +3084,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
         send_error(res, validation_error);
         return std::nullopt;
     }
+    if (count_pictures(chat_messages) > 0 && !keep_seeing_models(usable_models, model, caller, res)) return std::nullopt;
 
     json sources;                    // Passages of documents that the model gets
     if (body.contains("collection") && !body["collection"].is_null()) {
@@ -3818,7 +3872,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const ModelChoice usable_models = pick_text_models(
+        route_request.chat = true;
+        ModelChoice usable_models = pick_text_models(
             route_request, caller, res, false, may_use_cloud(caller, req));
         if (usable_models.models.empty()) return;
         bool stream = body.value("stream", false);
@@ -3964,9 +4019,10 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }
 
                 // Anthropic content can be string or array of content blocks
-                std::string content;
+                ChatMessageData message{role, "", {}};
+                std::string& content = message.content;
                 if (msg["content"].is_string()) {
-                    content = msg["content"].get<std::string>();
+                    content = without_marks(msg["content"].get<std::string>());
                 } else if (msg["content"].is_array()) {
                     if (msg["content"].size() > limits::kMaximumMessages) {
                         send_error(res, "Too many content blocks in a message");
@@ -3989,14 +4045,13 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                                 send_error(res, validation_error);
                                 return;
                             }
-                            content += text;
+                            content += without_marks(std::move(text));
                         } else if (block_type == "image") {
-                            send_error(
-                                res,
-                                "Image content blocks are not supported by the Messages endpoint",
-                                "not_supported",
-                                501);
-                            return;
+                            if (role != "user") validation_error = "Only messages of the user can have pictures";
+                            if (role != "user" || !add_picture_block(block, message, validation_error)) {
+                                send_error(res, validation_error);
+                                return;
+                            }
                         } else if (block_type == "tool_use") {
                             // Assistant's tool call
                             std::string tool_name = block.value("name", "");
@@ -4004,13 +4059,17 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             content += tool_call_text(tool_name, tool_input);
                         } else if (block_type == "tool_result") {
                             // User's tool result
-                            std::string tool_content;
-                            if (block.contains("content") &&
-                                !read_text_content(block["content"], tool_content)) {
-                                send_error(res, "Tool result 'content' must be a string or an array of text blocks");
+                            ChatMessageData found;
+                            if (block.contains("content") && !read_content(block["content"], found, validation_error)) {
+                                send_error(res, validation_error);
                                 return;
                             }
-                            content += tool_result_text(tool_content);
+                            if (role != "user" && !found.pictures.empty()) {
+                                send_error(res, "Only messages of the user can have pictures");
+                                return;
+                            }
+                            content += tool_result_text(found.content);
+                            message.pictures.insert(message.pictures.end(), found.pictures.begin(), found.pictures.end());
                         }
                     }
                 } else {
@@ -4024,8 +4083,14 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }
                 prompt_bytes += content.size();
 
-                chat_messages.push_back({role, content});
+                chat_messages.push_back(std::move(message));
+                if (count_pictures(chat_messages) > kMaximumChatPictures) {
+                    send_error(res, "A request can have at most " + std::to_string(kMaximumChatPictures) + " pictures");
+                    return;
+                }
             }
+            if (count_pictures(chat_messages) > 0 &&
+                !keep_seeing_models(usable_models, body.contains("model") ? model : "", caller, res)) return;
         } else {
             json error = {
                 {"type", "error"},
@@ -4145,6 +4210,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
                             if (!wanted(sink, stats)) return false;
                             if (!stats.error.empty()) return true;  // Reported below
+                            if (token.empty() && !is_done) return true;  // Only asks whether to go on
                             start_message();
                             std::string text = utf8.push(token);
                             if (is_done) text += utf8.finish();
@@ -4833,7 +4899,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         }
 #ifdef SNAPLLM_HAS_MULTIMODAL
         if (!mmproj_path.empty()) {
-            std::string proj_type = read_mmproj_projector_type(mmproj_path);
+            const std::string proj_type = read_mmproj_projector_type(mmproj_path);
             if (!proj_type.empty() && !is_supported_projector_type(proj_type)) {
                 std::string supported = format_supported_projector_types();
                 send_error(
@@ -4847,6 +4913,12 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             }
         }
 #endif
+        const bool sees = !mmproj_path.empty() && detected_type == ModelType::MULTIMODAL_VL;
+        if (sees ? manager_->is_loaded(name) : vision_model() == name) {
+            send_error(res, std::string(sees ? "A text model" : "A vision model") +
+                                " with this name is loaded. Choose another name, or unload it first", "name_in_use", 409);
+            return;
+        }
 
         LogLine() << "[Server] Loading model '" << name << "' from " << path << std::endl;
         LogLine() << "[Server] Model type string: '" << model_type_str << "'" << std::endl;
@@ -4911,7 +4983,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         {
 #ifdef SNAPLLM_HAS_MULTIMODAL
             // Check if this is a vision/multimodal model with projector
-            if (!mmproj_path.empty() && detected_type == ModelType::MULTIMODAL_VL) {
+            if (sees) {
                 LogLine() << "[Server] Routing to MultimodalBridge (vision model)..." << std::endl;
                 auto* multimodal_bridge = get_multimodal_bridge();
 
@@ -4928,7 +5000,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                         body, "n_gpu_layers", requested_gpu_layers, -1, 999,
                         multimodal_gpu_layers, validation_error) ||
                     !read_bounded_integer(
-                        body, "ctx_size", 4096, 128, 131072,
+                        body, "ctx_size", 8192, 128, 131072,
                         multimodal_context_size, validation_error) ||
                     !read_bounded_integer(
                         body, "n_threads", 4, 1, 256,
@@ -6232,11 +6304,12 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             send_error(res, validation_error);
             return;
         }
-        MultimodalSamplingParams sampling;
-        if (!read_bounded_float(body, "temperature", sampling.temperature, 0.0, 2.0, sampling.temperature, validation_error) ||
-            !read_bounded_float(body, "top_p", sampling.top_p, 0.0, 1.0, sampling.top_p, validation_error) ||
-            !read_bounded_integer(body, "top_k", sampling.top_k, 0, 1000, sampling.top_k, validation_error) ||
-            !read_bounded_float(body, "repeat_penalty", sampling.repeat_penalty, 0.0, 10.0, sampling.repeat_penalty, validation_error)) {
+        ChatOptions options;
+        options.max_tokens = max_tokens;
+        if (!read_bounded_float(body, "temperature", 0.7, 0.0, 2.0, options.temperature, validation_error) ||
+            !read_bounded_float(body, "top_p", 0.9, 0.0, 1.0, options.top_p, validation_error) ||
+            !read_bounded_integer(body, "top_k", 40, 0, 1000, options.top_k, validation_error) ||
+            !read_bounded_float(body, "repeat_penalty", 1.1, 0.0, 10.0, options.repeat_penalty, validation_error)) {
             send_error(res, validation_error);
             return;
         }
@@ -6255,86 +6328,40 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             return;
         }
 
-        // Decode all images and prepare inputs
-        std::vector<ImageInput> images;
-        for (const auto& img_b64 : image_data_list) {
-            auto decoded = limits::decode_base64_strict(img_b64);
-            if (!decoded || decoded->empty()) {
-                send_error(res, "Failed to decode base64 image data");
-                return;
-            }
-            std::vector<uint8_t> img_bytes = std::move(*decoded);
-
-            int width = 0;
-            int height = 0;
-            int channels = 0;
-            if (!stbi_info_from_memory(
-                    img_bytes.data(), static_cast<int>(img_bytes.size()),
-                    &width, &height, &channels) ||
-                !limits::is_valid_decoded_image_dimensions(width, height)) {
-                send_error(res, "Decoded image dimensions exceed the request limits");
-                return;
-            }
-
-            // Use stb_image to decode PNG/JPG to RGB
-            unsigned char* rgb_data = stbi_load_from_memory(
-                img_bytes.data(), static_cast<int>(img_bytes.size()),
-                &width, &height, &channels, 3  // Force RGB
-            );
-
-            if (!rgb_data) {
-                send_error(res, "Failed to decode image format. Supported: PNG, JPG, WebP");
-                return;
-            }
-
-            // Create ImageInput
-            ImageInput img_input;
-            img_input.width = width;
-            img_input.height = height;
-            img_input.data.assign(rgb_data, rgb_data + (width * height * 3));
-            images.push_back(std::move(img_input));
-
-            stbi_image_free(rgb_data);
-        }
-
         if (!guard_local({&prompt}, res)) return;
-        // Add image marker to prompt if not present
-        std::string full_prompt = prompt;
-        std::string marker = multimodal_bridge->get_image_marker();
-        if (!marker.empty() && full_prompt.find(marker) == std::string::npos) {
-            // Prepend marker for each image
-            for (size_t i = 0; i < images.size(); i++) {
-                full_prompt = marker + "\n" + full_prompt;
+        ChatMessageData message{"user", "", {}};
+        for (const auto& image : image_data_list) {
+            if (!add_picture(image, message, validation_error)) {
+                send_error(res, validation_error);
+                return;
             }
         }
+        message.content += "\n" + without_marks(prompt);
 
-        auto start_time = std::chrono::high_resolution_clock::now();
-        MultimodalResult result = multimodal_bridge->generate(full_prompt, images, sampling, max_tokens);
-        auto end_time = std::chrono::high_resolution_clock::now();
-
-        double generation_time = std::chrono::duration<double>(end_time - start_time).count();
-
-        if (!result.success) {
-            send_error(res, result.error_message, "generation_failed", 500);
+        std::string answer;
+        ChatStats stats;
+        multimodal_bridge->chat(vision_model, {message}, [&](const std::string& token, int, bool) {
+            answer += token;
+            return !req.is_connection_closed();
+        }, options, stats, [&] { return !req.is_connection_closed(); });
+        if (!stats.error.empty()) {
+            send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "generation_failed", stats.error_status);
             return;
         }
-
-        json response = {
-            {"status", "success"},
-            {"response", result.response},
-            {"model", vision_model},
-            {"generation_time_s", generation_time},
-            {"tokens_per_second", result.tokens_per_second}
-        };
-
-        total_tokens_ += result.tokens_generated;
+        total_tokens_ += stats.generated_tokens;
         UsageAmount used;
         used.requests = 1;
-        used.input_tokens = static_cast<uint64_t>(result.prompt_tokens);
-        used.output_tokens = static_cast<uint64_t>(result.tokens_generated);
-        used.latency_ms = generation_time * 1000.0;
+        used.input_tokens = stats.prompt_tokens;
+        used.output_tokens = stats.generated_tokens;
+        used.latency_ms = stats.prefill_ms + stats.generation_ms;
         record_usage(caller, vision_model, used);
-        send_json(res, dump_response(response));
+        send_json(res, dump_response({
+            {"status", "success"},
+            {"response", answer},
+            {"model", vision_model},
+            {"generation_time_s", used.latency_ms / 1000.0},
+            {"tokens_per_second", stats.generation_ms > 0.0 ? static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms : 0.0}
+        }));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");

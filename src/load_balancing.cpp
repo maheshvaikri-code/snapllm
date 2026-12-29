@@ -20,6 +20,10 @@ std::vector<uint64_t> beginnings(const std::vector<ChatMessageData>& messages) {
     for (const auto& message : messages) {
         add(message.role);
         add(message.content);
+        for (const auto& picture : message.pictures) {  // Enough to tell them apart, and fast
+            add(std::to_string(picture->bytes.size()));
+            add(picture->bytes.substr(picture->bytes.size() - std::min<size_t>(picture->bytes.size(), 16384)));
+        }
         hashes.push_back(hash);
     }
     return hashes;
@@ -78,7 +82,7 @@ std::vector<ChatMessageData> pieces_of_text(const std::string& owner, const std:
     constexpr size_t kFirst = 64;
     if (text.size() < kFirst) return {};
     // Many files begin alike, and not everybody should end up on the same server
-    std::vector<ChatMessageData> pieces{{owner, text.substr(0, kFirst)}};
+    std::vector<ChatMessageData> pieces{{owner, text.substr(0, kFirst), {}}};
     for (size_t size = kFirst; size <= text.size() / 2; size *= 2) pieces.push_back({"", text.substr(size, size)});
     return pieces;
 }

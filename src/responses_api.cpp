@@ -31,8 +31,7 @@ std::string read_text(const json& content, const std::string& where) {
     for (const auto& part : content) {
         const std::string type = text_of(part, "type");
         if (type == "input_image" || type == "input_file" || type == "input_audio") {
-            throw RequestError{where + ": SnapLLM only takes text here, not '" + type + "'. Send images to "
-                               "/api/v1/vision/generate"};
+            throw RequestError{where + ": SnapLLM does not take '" + type + "' here"};
         }
         const char* field = type == "refusal" ? "refusal" : "text";
         const bool known = type == "input_text" || type == "output_text" || type == "text" || type == "refusal";
@@ -43,6 +42,23 @@ std::string read_text(const json& content, const std::string& where) {
         text += part[field].get<std::string>();
     }
     return text;
+}
+
+/// The content of a message or a result: a text, or parts for a chat if there are pictures.
+json read_parts(const json& content, const std::string& where) {
+    const auto is_picture = [](const json& part) { return text_of(part, "type") == "input_image"; };
+    if (!content.is_array() || std::none_of(content.begin(), content.end(), is_picture)) return read_text(content, where);
+    json parts = json::array();
+    for (const auto& part : content) {
+        if (!is_picture(part)) {
+            parts.push_back({{"type", "text"}, {"text", read_text(json::array({part}), where)}});
+        } else if (!text_of(part, "image_url").empty()) {
+            parts.push_back({{"type", "image_url"}, {"image_url", {{"url", part["image_url"]}}}});
+        } else {
+            throw RequestError{where + " has a picture without 'image_url'. SnapLLM does not store files, so send the picture itself"};
+        }
+    }
+    return parts;
 }
 
 /// The messages of a chat. Text and calls of one reply become one message, as the model wrote them.
@@ -64,9 +80,9 @@ json read_input(const json& input) {
                 throw RequestError{where + " must have the role 'user', 'assistant', 'system' or 'developer'"};
             }
             if (!has(item, "content")) throw RequestError{where + " must have 'content'"};
-            std::string text = read_text(item["content"], where);
+            json text = role == "user" ? read_parts(item["content"], where) : json(read_text(item["content"], where));
             if (role == "assistant" && same_reply && !messages.back().contains("tool_calls")) {
-                messages.back()["content"] = messages.back()["content"].get<std::string>() + "\n\n" + text;
+                messages.back()["content"] = messages.back()["content"].get<std::string>() + "\n\n" + text.get<std::string>();
                 continue;
             }
             messages.push_back({{"role", role}, {"content", std::move(text)}});
@@ -83,7 +99,7 @@ json read_input(const json& input) {
         } else if (type == "function_call_output") {
             if (!has(item, "output")) throw RequestError{where + " must have an 'output'"};
             messages.push_back({{"role", "tool"}, {"tool_call_id", text_of(item, "call_id")},
-                                {"content", read_text(item["output"], where)}});
+                                {"content", read_parts(item["output"], where)}});
             same_reply = false;
         } else if (type == "item_reference") {
             throw RequestError{where + " refers to an earlier reply, but SnapLLM does not store replies. "

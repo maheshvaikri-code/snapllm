@@ -350,7 +350,7 @@ export interface BatchGenerateResponse {
 
 export interface StreamMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
 }
 
 export interface StreamRequest {
@@ -952,7 +952,7 @@ export const getFolderScan = async (path: string): Promise<FolderScan> => {
 
 export const sendChatMessage = async (params: {
   model?: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: StreamMessage[];
   max_tokens?: number;
   temperature?: number;
   top_p?: number;
