@@ -277,6 +277,8 @@ private:
     // Requests wait within the configured request budget; overload is rejected
     // after the bounded HTTP queue is full.
     InferenceGate inference_gate_;
+    std::atomic<size_t> batches_waiting_{0};  ///< Of the waiting requests, those of batches
+    std::atomic<size_t> batches_here_{0};     ///< Requests of batches with a model on this computer
     /// Chats name their model as `group`, because they are computed together.
     bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {});
     void release_inference_gate(const std::string& group = {});
@@ -459,6 +461,10 @@ private:
     /// Whom a batch belongs to, with the rights of this moment. Nothing if there is nobody any more.
     std::optional<Caller> owner_of(const batches::Batch& batch, std::string& paused) const;
     batches::Answer answer_in_background(const batches::Batch& batch, const std::string& body, const std::function<bool()>& wanted);
+    /// Whether a request for this model would leave the local models to people.
+    bool may_begin(const batches::Batch& batch, const std::string& model);
+    /// Sends an error and returns false while batches cannot be used.
+    bool batches_ready(httplib::Response& res);
     /// Handles a request that did not come over the network, with everything that belongs to one.
     void handle_for(const Caller& caller, const httplib::Request& req, httplib::Response& res);
     void handle_file_add(const httplib::Request& req, httplib::Response& res);
@@ -469,6 +475,7 @@ private:
     void handle_batch_create(const httplib::Request& req, httplib::Response& res);
     void handle_batches_list(const httplib::Request& req, httplib::Response& res);
     void handle_batch_get(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_batch_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_batch_cancel(const httplib::Request& req, httplib::Response& res, const std::string& id);
 
     // Guardrails (server_guardrails.cpp)

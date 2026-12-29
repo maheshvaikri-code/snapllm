@@ -90,6 +90,7 @@ path method description
 /v1/batches GET "Your batches (limit, after; all=true for admins)"
 /v1/batches POST "Answer the requests of a file in the background: input_file_id, endpoint, completion_window, metadata"
 /v1/batches/{id} GET "How far a batch is, and what it waits for"
+/v1/batches/{id} DELETE "Delete a batch that has ended, with its files"
 /v1/batches/{id}/cancel POST "Stop a batch"
 /mcp POST "Tools of connected servers over the Model Context Protocol: initialize, server/discover, tools/list, tools/call"
 /api/v1/tools GET "Tools that the key may use"

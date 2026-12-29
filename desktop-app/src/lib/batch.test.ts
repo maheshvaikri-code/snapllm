@@ -34,6 +34,7 @@ describe('large files', () => {
     expect(readRequestFile('\uFEFFWho?\r\n\r\n  Why?  \n')).toEqual({ count: 2, plain: true, endpoint: '/v1/chat/completions' });
     expect(readRequestFile('{"custom_id":"a","url":"/v1/embeddings"}').endpoint).toBe('/v1/embeddings');
     expect(readRequestFile('{"a": 1} is what?').plain).toBe(true);
+    expect(() => readRequestFile('{"prompt": "a"}')).toThrow('not requests');
     expect(readRequestFile('42').plain).toBe(true);
     expect(() => readRequestFile(' \n ')).toThrow('empty');
     expect(() => readRequestFile('x\n'.repeat(MOST_REQUESTS + 1))).toThrow('50,001');
@@ -60,10 +61,20 @@ describe('large files', () => {
       '"line-1","A, ""B""","-5",""\r\n"line-2","Why?","","It was cancelled"\r\n"line-3","C","\'=HYPERLINK(""x"")\nmore",""\r\n');
   });
 
+  it('names answers that are cut off or empty', () => {
+    const chat = (id: string, content: string | null, finish_reason: string) => answer(id, { choices: [{ message: { content }, finish_reason }] });
+    const table = toCsv('', [
+      chat('a', 'Half an', 'length'), chat('b', '', 'length'), chat('c', null, 'tool_calls'), chat('d', ' ', 'stop'), chat('e', 'Fine', 'stop'),
+      answer('f', { type: 'message', content: [{ type: 'text', text: 'Half' }], stop_reason: 'max_tokens' }),
+    ].join('\n'), '');
+    for (const text of ['"a","","Half an","The answer is cut off', '"b","","","The model needed all tokens', '"c","","","The model wants to use a tool',
+      '"d",""," ","The answer is empty"', '"e","","Fine",""', '"f","","Half","The answer is cut off']) expect(table).toContain(text);
+  });
+
   it('reads the answers of all endpoints', () => {
     const table = toCsv('', [
       answer('a', { choices: [{ text: 'one' }] }),
-      answer('b', { output: [{ type: 'reasoning' }, { content: [{ type: 'output_text', text: 'two' }] }] }),
+      answer('b', { output: [{ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'Hm' }] }, { type: 'message', content: [{ type: 'output_text', text: 'two' }] }] }),
       answer('c', { type: 'message', content: [{ type: 'text', text: 'three' }] }),
       answer('d', { data: [1] }), answer('e', { error: { message: 'busy' } }, 503),
     ].join('\n'), '');

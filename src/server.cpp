@@ -874,6 +874,10 @@ SnapLLMServer::~SnapLLMServer() {
 #endif
 }
 
+/// While this thread works on a request of a batch
+static thread_local const Caller* background_caller = nullptr;
+static thread_local const httplib::Request* background_request = nullptr;
+
 // ============================================================================
 // Inference Gate: HTTP-level concurrency control
 // Prevents GPU OOM by limiting how many requests enter inference simultaneously.
@@ -881,7 +885,11 @@ SnapLLMServer::~SnapLLMServer() {
 // ============================================================================
 
 bool SnapLLMServer::acquire_inference_gate(int timeout_ms, const std::string& group) {
-    return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    if (!background_caller) return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    ++batches_waiting_;                // People do not wait for each other because of these
+    const bool acquired = inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    --batches_waiting_;
+    return acquired;
 }
 
 void SnapLLMServer::release_inference_gate(const std::string& group) {
@@ -1282,7 +1290,8 @@ void SnapLLMServer::run_with_fallback(
     };
     /// Nobody waits for the reply, so no other model has to do the work, or gets to see the request.
     const auto client_left = [&] {
-        if (stats.error_status != 499 && (!attempt.wanted || attempt.wanted())) return false;
+        const bool wanted = background_request ? !background_request->is_connection_closed() : !attempt.wanted || attempt.wanted();
+        if (stats.error_status != 499 && wanted) return false;
         stats.error = "The client has gone";
         stats.error_status = 499;
         return true;
@@ -1307,6 +1316,7 @@ void SnapLLMServer::run_with_fallback(
     }
     // Something may have been restarting, or busy for a moment
     if (!again.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
+        if (client_left()) return;
         std::this_thread::sleep_for(std::chrono::seconds(1));
         for (const auto& name : again) {
             if (client_left()) return;
@@ -1532,10 +1542,14 @@ bool SnapLLMServer::start() {
     }
 
     running_ = true;
-    start_batches();
-    bool result = svr_->listen(config_.host.c_str(), config_.port);
+    bool result = svr_->bind_to_port(config_.host, config_.port);
+    if (result) {
+        start_batches();
+        result = svr_->listen_after_bind();
+    }
     running_ = false;
-    batches_->stop();
+    // Nobody else uses other servers any more, so the requests of batches need not wait for them
+    batches_->stop([this] { remote_->cancel(); });
 
     if (!result) {
         std::cerr << "[SnapLLM Server] Failed to start server on "
@@ -1572,8 +1586,6 @@ namespace {
 /// Who sent the request that this thread works on. Set when access is checked: the
 /// request itself can replace the key that it was sent with.
 thread_local std::string current_key_id;
-/// While this thread works on a request of a batch
-thread_local const Caller* background_caller = nullptr;
 }  // namespace
 
 void SnapLLMServer::setup_middleware() {
@@ -1618,9 +1630,15 @@ void SnapLLMServer::setup_middleware() {
 
 void SnapLLMServer::handle_for(const Caller& caller, const httplib::Request& req, httplib::Response& res) {
     struct Background {
-        explicit Background(const Caller& caller) { background_caller = &caller; }
-        ~Background() { background_caller = nullptr; }
-    } background(caller);
+        Background(const Caller& caller, const httplib::Request& req) {
+            background_caller = &caller;
+            background_request = &req;
+        }
+        ~Background() {
+            background_caller = nullptr;
+            background_request = nullptr;
+        }
+    } background(caller, req);
     current_key_id = caller.key_id;
     traces::active().reset();
     res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
@@ -2596,6 +2614,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get(R"(/v1/batches/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_batch_get(req, res, req.matches[1]);
+    });
+    svr_->Delete(R"(/v1/batches/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_batch_delete(req, res, req.matches[1]);
     });
     svr_->Get("/api/v1/tools", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;

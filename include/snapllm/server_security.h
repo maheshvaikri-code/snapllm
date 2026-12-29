@@ -27,6 +27,24 @@ std::string generate_api_key();
 bool write_private_file(const std::filesystem::path& path, std::string_view content);
 
 /** Append to a file that only its owner can read. Creates it and its folder. */
+/// Whoever holds it is the only one, also among other programs. It ends with the program.
+class FileLock {
+public:
+    enum class State { Taken, Busy, Failed };
+    FileLock() = default;
+    ~FileLock();
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+    State take(const std::filesystem::path& path);
+
+private:
+#ifdef _WIN32
+    void* handle_ = nullptr;
+#else
+    int file_ = -1;
+#endif
+};
+
 bool append_private_file(const std::filesystem::path& path, std::string_view content);
 
 /**

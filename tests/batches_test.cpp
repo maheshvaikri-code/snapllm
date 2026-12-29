@@ -1,6 +1,7 @@
 #include "snapllm/batches.h"
 #include "snapllm/server_security.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -94,11 +95,16 @@ struct Place {
         std::error_code ignored;
         fs::remove_all(folder, ignored);
     }
-    std::unique_ptr<Queue> open() { return std::make_unique<Queue>(folder / "batches", keys, [this] { return time.load(); }); }
+    std::unique_ptr<Queue> closed() { return std::make_unique<Queue>(folder / "batches", keys, [this] { return time.load(); }); }
+    std::unique_ptr<Queue> open() {
+        auto queue = closed();
+        check(queue->open() && queue->not_ready().empty(), "open", queue->not_ready());
+        return queue;
+    }
     size_t count() const {
         size_t files = 0;
         std::error_code error;
-        for (const auto& entry : fs::directory_iterator(folder / "batches", error)) files += entry.is_regular_file();
+        for (const auto& entry : fs::directory_iterator(folder / "batches", error)) files += entry.path().filename() != ".lock";
         return files;
     }
     std::string all() const {
@@ -129,16 +135,16 @@ Answer done(int status = 200, const std::string& body = "{\"ok\":true}") {
 }
 
 std::string upload(Queue& queue, const std::string& owner, const std::string& text) {
-    std::string error;
-    const auto file = queue.add_file(owner, "in.jsonl", text, error);
-    check(file.has_value(), "upload", error);
+    Problem problem;
+    const auto file = queue.add_file(owner, "in.jsonl", text, problem);
+    check(file.has_value(), "upload", problem.message);
     return file ? file->id : "";
 }
 
 Batch create(Queue& queue, Place& place, const std::string& text, const std::string& owner = "one") {
-    std::string error;
-    const auto batch = queue.create(wish(owner, upload(queue, owner, text), place.time + 1000), error);
-    check(batch.has_value(), "create", error);
+    Problem problem;
+    const auto batch = queue.create(wish(owner, upload(queue, owner, text), place.time + 1000), problem);
+    check(batch.has_value(), "create", problem.message);
     return batch.value_or(Batch{});
 }
 
@@ -149,7 +155,7 @@ bool ends(const Queue& queue, const std::string& id, Status status) {
     return ok;
 }
 
-const auto always = [] { return true; };
+const auto always = [](const Batch&, const std::string&) { return true; };
 
 void check_files() {
     Place place("files");
@@ -159,10 +165,11 @@ void check_files() {
     check(queue->content("one", id) == "hello secret words", "read by its owner");
     check(!queue->content("two", id) && !queue->file("two", id) && queue->files("two").empty() && !queue->remove_file("two", id), "not by others");
     check(!queue->content("one", "../secret") && !queue->content("one", "file-"), "ids are not paths");
+    queue.reset();
     queue = place.open();
     check(queue->content("one", id) == "hello secret words" && queue->files("one").size() == 1, "after a restart");
-    std::string error;
-    check(!queue->create(wish("two", id, place.time + 10), error) && !error.empty(), "a batch with the file of somebody else");
+    Problem problem;
+    check(!queue->create(wish("two", id, place.time + 10), problem) && problem.status == 404, "a batch with the file of somebody else");
     // Somebody exchanges two files
     const std::string other = upload(*queue, "one", "other content");
     fs::copy_file(place.folder / "batches" / (id + ".data"), place.folder / "batches" / (other + ".data"), fs::copy_options::overwrite_existing);
@@ -176,16 +183,35 @@ void check_files() {
 void check_limits() {
     Place place("limits");
     auto queue = place.open();
-    std::string error;
+    Problem problem;
     const std::string id = upload(*queue, "one", line("a"));
-    for (size_t i = 0; i < kMaxActiveOfOwner; ++i) check(queue->create(wish("one", id, place.time + 10), error).has_value(), "one more batch", error);
+    for (size_t i = 0; i < kMaxActiveOfOwner; ++i) check(queue->create(wish("one", id, place.time + 10), problem).has_value(), "one more batch", problem.message);
     const size_t before = place.count();
-    check(!queue->create(wish("one", id, place.time + 10), error) && error.find("At most") == 0, "too many batches", error);
+    check(!queue->create(wish("one", id, place.time + 10), problem) && problem.status == 429, "too many batches", problem.message);
     check(place.count() == before, "nothing is left of it");
-    for (size_t i = 1; i < kMaxFilesOfOwner; ++i) queue->add_file("one", "x", "x", error);
-    error.clear();
-    check(!queue->add_file("one", "x", "x", error) && !error.empty(), "too many files");
-    check(queue->add_file("two", "x", "x", error).has_value(), "others have their own limit");
+    for (size_t i = 1; i < kMaxFilesOfOwner; ++i) queue->add_file("one", "x", "x", problem);
+    problem = {};
+    check(!queue->add_file("one", "x", "x", problem) && problem.status == 400, "too many files");
+    check(queue->add_file("two", "x", "x", problem).has_value(), "others have their own limit");
+    for (const auto& batch : queue->list("one")) queue->cancel(batch.id);
+    problem = {};
+    queue->start([](const auto&, const auto&, const auto&) { return Answer{}; }, [](const auto&, const auto&) { return true; }, 1);
+    check(wait_for([&] {
+        const auto all = queue->list("one");
+        return std::none_of(all.begin(), all.end(), [](const Batch& batch) { return batch.active(); });
+    }), "all are cancelled");
+    check(!queue->create(wish("one", id, place.time + 10), problem) && problem.status == 400, "no room for results", problem.message);
+
+    const std::string wrong = upload(*queue, "two", "oops");
+    std::string first, second;
+    for (size_t i = 0; i < kMaxBatchesOfOwner + 1; ++i) {
+        ++place.time;
+        const auto batch = queue->create(wish("two", wrong, place.time + 10), problem);
+        if (i == 0 && batch) first = batch->id;
+        if (i == 1 && batch) second = batch->id;
+    }
+    check(queue->list("two").size() == kMaxBatchesOfOwner && !queue->find(first) && queue->find(second), "the oldest makes room",
+          std::to_string(queue->list("two").size()));
 }
 
 void check_answers() {
@@ -240,9 +266,16 @@ void check_answers() {
     check(!queue->content("two", end.output_file), "results of others");
     check(place.count() == 2 + 1 + 4, "the parts are deleted", std::to_string(place.count()));
     check(!queue->cancel(batch.id), "it has ended");
+    const std::string input = end.input_file;
+    Problem problem;
+    const auto twin = queue->create(wish("one", input, place.time + 1000), problem);
+    ends(*queue, twin->id, Status::Completed);
+    check(!queue->remove("two", twin->id) && queue->remove("one", twin->id) && !queue->find(twin->id), "delete a batch");
+    check(queue->file("one", input) && !queue->file("one", twin->output_file) && !queue->file("one", twin->error_file), "its results, but not the shared input");
 
     const Batch wrong = create(*queue, place, line("a") + "oops\n");
     check(wrong.status == Status::Failed && wrong.problems.size() == 1 && wrong.problems[0].line == 2, "a wrong line");
+    queue.reset();
     queue = place.open();
     check(queue->find(wrong.id)->problems.size() == 1 && queue->find(batch.id)->completed == 63 &&
               queue->list().size() == 2 && queue->list("two").empty(), "after a restart");
@@ -270,12 +303,12 @@ void check_restart() {
     check(wait_for([&] { return sent == 5; }), "the first five");
     queue->stop();
     check(queue->find(batch.id)->completed == 5 && queue->find(batch.id)->active(), "stopped in the middle");
-    queue.reset();
     {   // A result that was cut off while it was being written
         std::ofstream results(place.folder / "batches" / (batch.id + ".results"), std::ios::binary | std::ios::app);
         results << std::string("\x50\0\0\0half", 8);
     }
     hold = false;
+    queue.reset();
     queue = place.open();
     check(queue->find(batch.id)->completed == 5, "known after the restart", std::to_string(queue->find(batch.id)->completed));
     queue->start(run, always, 1);
@@ -283,6 +316,128 @@ void check_restart() {
     check(sent == 10, "nothing is sent twice", std::to_string(sent));
     check(lines_of(queue->content("one", queue->find(batch.id)->output_file).value_or("")).size() == 10, "all ten results");
     check(!queue->content("one", batch.id), "a batch is not a file");
+}
+
+/// After a power cut the end of a file can be zeros, and a disk can lose parts of it.
+void check_damage() {
+    Place place("damage");
+    const auto answer = [](const Batch&, const std::string&, const std::function<bool()>&) { return done(); };
+    std::string text;
+    for (int i = 0; i < 6; ++i) text += line(std::to_string(i));
+    auto queue = place.open();
+    const Batch batch = create(*queue, place, text);
+    std::atomic<int> sent{0};
+    queue->start([&](const Batch&, const std::string& body, const std::function<bool()>& wanted) {
+        while (sent >= 3 && wanted()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Answer stopped;
+        stopped.kind = Answer::Kind::Stopped;
+        if (!wanted()) return stopped;
+        ++sent;
+        return answer({}, body, wanted);
+    }, always, 1);
+    check(wait_for([&] { return queue->find(batch.id)->completed == 3; }), "three answers");
+    queue.reset();
+    const fs::path results = place.folder / "batches" / (batch.id + ".results"), requests = place.folder / "batches" / (batch.id + ".requests");
+    const auto spoil = [](const fs::path& file, std::streamoff at) {
+        std::fstream bytes(file, std::ios::binary | std::ios::in | std::ios::out);
+        bytes.seekp(at);
+        bytes << "XX";
+    };
+    spoil(results, 60);                                                          // The first answer
+    spoil(requests, static_cast<std::streamoff>(fs::file_size(requests)) - 30);  // The last request
+    { std::ofstream(results, std::ios::binary | std::ios::app) << std::string(301, '\0'); }
+    { std::ofstream(place.folder / "batches" / (batch.id + ".info.tmp.7")) << "half"; }
+    queue = place.open();
+    check(queue->find(batch.id) && queue->find(batch.id)->completed == 2, "the others are still there");
+    check(!fs::exists(place.folder / "batches" / (batch.id + ".info.tmp.7")), "half written files are deleted");
+    queue->start(answer, always, 2);
+    ends(*queue, batch.id, Status::Completed);
+    const Batch end = *queue->find(batch.id);
+    const auto good = lines_of(queue->content("one", end.output_file).value_or(""));
+    const auto bad = lines_of(queue->content("one", end.error_file).value_or(""));
+    check(good.size() == 5 && good[0]["custom_id"] == "0" && good[4]["custom_id"] == "4" && bad.size() == 1 && bad[0]["error"]["code"] == "server_error",
+          "only the lost request fails", std::to_string(good.size()) + " " + std::to_string(bad.size()));
+}
+
+/// Another program with the same workspace must not touch anything.
+void check_one_owner() {
+    Place place("owner");
+    auto first = place.open();
+    const Batch batch = create(*first, place, line("a"));
+    auto second = place.closed();
+    check(!second->open() && second->not_ready().find("Another") == 0, "only one works in the folder", second->not_ready());
+    std::atomic<int> sent{0};
+    const auto run = [&](const Batch&, const std::string&, const std::function<bool()>&) { ++sent; return done(); };
+    second->start(run, always, 2);
+    Problem problem;
+    check(second->list().empty() && !second->add_file("one", "x", "x", problem) && problem.status == 503, "and it says so");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    check(sent == 0, "nothing is sent");
+    first.reset();
+    check(wait_for([&] { return second->not_ready().empty(); }), "it takes over");
+    ends(*second, batch.id, Status::Completed);
+    check(sent == 1, "once");
+}
+
+/// A server that is down costs no request its attempts. A request that always fails has three.
+void check_outage() {
+    Place place("outage");
+    auto queue = place.open();
+    std::atomic<int> calls{0}, poison{0};
+    std::atomic<bool> down{true};
+    queue->start([&](const Batch&, const std::string& body, const std::function<bool()>&) {
+        ++calls;
+        const bool bad = json::parse(body)["n"] == "bad";
+        if (bad && !down) ++poison;
+        Answer answer = done(down || bad ? 502 : 200);
+        if (answer.status == 502) answer.kind = Answer::Kind::Again;
+        answer.wait = std::chrono::seconds(0);
+        return answer;
+    }, always, 2);
+    std::string text = line("bad");
+    for (int i = 0; i < 30; ++i) text += line(std::to_string(i));
+    const Batch batch = create(*queue, place, text);
+    check(wait_for([&] { return calls > 200; }), "many attempts");
+    check(queue->find(batch.id)->failed == 0, "nothing is given up", std::to_string(queue->find(batch.id)->failed));
+    down = false;
+    ends(*queue, batch.id, Status::Completed);
+    check(queue->find(batch.id)->completed == 30 && queue->find(batch.id)->failed == 1, "all but the bad one");
+    check(poison <= 3, "which is not tried forever", std::to_string(poison));
+}
+
+/// A batch with a slow model leaves room for another one.
+void check_shares() {
+    Place place("shares");
+    auto queue = place.open();
+    std::string text;
+    for (int i = 0; i < 300; ++i) text += line(std::to_string(i));
+    const Batch slow = create(*queue, place, text, "one"), fast = create(*queue, place, text, "two");
+    queue->start([&](const Batch& batch, const std::string&, const std::function<bool()>& wanted) {
+        for (int i = 0; batch.owner == "one" && i < 500 && wanted(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return done();
+    }, always, 2);
+    check(ends(*queue, fast.id, Status::Completed) && queue->find(slow.id)->completed < 30, "the fast one", std::to_string(queue->find(slow.id)->completed));
+}
+
+/// Fewer places than threads: a refused request must not hold up the others.
+void check_places() {
+    Place place("places");
+    auto queue = place.open();
+    std::atomic<int> here{0}, most{0};
+    queue->start([&](const Batch&, const std::string&, const std::function<bool()>&) {
+        const int now = ++here;
+        if (now > most) most = now;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        --here;
+        return done();
+    }, [&](const Batch&, const std::string&) { return here < 3; }, 4);
+    std::string text;
+    for (int i = 0; i < 150; ++i) text += line(std::to_string(i));
+    const auto begin = std::chrono::steady_clock::now();
+    const Batch batch = create(*queue, place, text);
+    ends(*queue, batch.id, Status::Completed);
+    const auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    check(took < 4, "all places are used", std::to_string(took));  // One after another with pauses takes 30 s
 }
 
 void check_stopping() {
@@ -301,7 +456,7 @@ void check_stopping() {
         if (!wanted()) return answer;
         ++sent;
         return done();
-    }, [&] { return !people; }, 2);
+    }, [&](const Batch&, const std::string&) { return !people; }, 2);
     const std::string text = line("a") + line("b") + line("c", "other");
     const auto errors = [&](const std::string& id) { return lines_of(queue->content("one", queue->find(id)->error_file).value_or("")); };
 
@@ -389,6 +544,11 @@ int main() {
     check_answers();
     check_restart();
     check_stopping();
+    check_damage();
+    check_one_owner();
+    check_outage();
+    check_shares();
+    check_places();
     check_turns();
     check_full_disk();
     if (failures == 0) std::cout << "batches: ok\n";

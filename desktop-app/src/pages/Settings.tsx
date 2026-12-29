@@ -926,7 +926,7 @@ export default function SettingsPage() {
                   value={formState?.batch_parallel || ''}
                   onChange={(event) => updateField('batch_parallel', event.target.value)}
                   error={errors.batch_parallel}
-                  hint="For large files on the Batch page. Raise it when a fast server answers them."
+                  hint="For large files on the Batch page. Raise it when connected servers answer them. On this computer, one of the chats at the same time stays free."
                 />
                 <Input
                   label="Chat Memory (full conversations)"

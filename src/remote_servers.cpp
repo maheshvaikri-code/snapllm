@@ -276,7 +276,7 @@ struct RemoteServers::Reply {
 RemoteServers::Reply RemoteServers::send(
     const RemoteServer& server, const std::string& method, const std::string& path, const std::string& body,
     const std::string& via, bool cloud_allowed, bool local_only, int read_seconds,
-    const std::function<bool(const char*, size_t)>& receive, const char* cache_wish, const std::string& content_type) {
+    const std::function<bool(const char*, size_t)>& receive, const char* cache_wish, const std::string& content_type) const {
     Reply reply;
     if (!server.unreadable_key.empty()) {
         reply.problem = "The saved API key cannot be decrypted. Enter it again.";
@@ -339,6 +339,18 @@ RemoteServers::Reply RemoteServers::send(
         reply.error_body.append(data, std::min(length, kMaxErrorBytes - reply.error_body.size()));
         return reply.error_body.size() < kMaxErrorBytes;
     };
+    struct Open {                      // For cancel()
+        const RemoteServers& servers;
+        httplib::Client* client;
+        Open(const RemoteServers& all, httplib::Client* one) : servers(all), client(one) {
+            std::lock_guard<std::mutex> lock(servers.connections_mutex_);
+            servers.connections_.insert(client);
+        }
+        ~Open() {
+            std::lock_guard<std::mutex> lock(servers.connections_mutex_);
+            servers.connections_.erase(client);
+        }
+    } open(*this, &client);
     const auto result = client.send(request);
     reply.complete = static_cast<bool>(result);
     if (reply.status == 0) {
@@ -361,6 +373,11 @@ RemoteServers::Reply RemoteServers::send(
         }
     }
     return reply;
+}
+
+void RemoteServers::cancel() {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    for (auto* client : connections_) client->stop();
 }
 
 bool RemoteServers::https_supported() {

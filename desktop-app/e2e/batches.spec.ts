@@ -68,6 +68,11 @@ test('a file with questions is answered in the background', async ({ page }) => 
   const download = await downloading;
   expect(download.suggestedFilename()).toBe('questions-answers.csv');
   expect(readFileSync(await download.path(), 'utf8')).toBe('\uFEFFid,question,answer,problem\r\n"line-1","Capital?","Vienna, \u00fc",""\r\n"line-2","2+2?","Four",""\r\n"line-3","Last?","","Too late"\r\n');
+
+  await page.route('**/v1/batches/batch_1', (route) => { expect(route.request().method()).toBe('DELETE'); jobs = []; return json(route, { id: 'batch_1', object: 'batch', deleted: true }); });
+  await card.getByRole('button', { name: 'Delete questions.txt' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(card).toHaveCount(0);
 });
 
 test('an admin sees and stops the files of others, and wrong lines are named', async ({ page }) => {

@@ -566,8 +566,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
 - **Questions about pictures** (29 December, middle of 5 runs): with SmolVLM 500M (Q8_0), the first word came after
   0.10 s for a picture of 640 × 420 pixels, and after 0.33 s for one of 1536 × 1024. Larger vision models take longer.
 - **Batches** (29 December, one run): 40 questions with answers of 60 tokens and Qwen3 0.6B (Q8_0) took 15.6 s one
-  after another (154 tokens/s), 8.7 s with two at once, which is the default (275 tokens/s), and 5.0 s with four
-  (479 tokens/s). A short chat took 0.15 to 0.18 s while a batch ran with two at once, instead of 0.13 s.
+  after another (154 tokens/s), 8.7 s with two at once, which is the default (275 tokens/s), and 5.4 s with four
+  (441 tokens/s; one place stays free for chats). A short chat took 0.15 to 0.23 s while a batch ran with two at once, instead of 0.13 s.
 - **Tools** (29 December, middle of 100 calls): using a tool that returns its text took 1.1 ms with the official MCP
   reference server on the same computer, for both together.
 - **Guardrails** (28 December, middle of 5 runs): checking 32 KB of text with all rules and 20 own words
@@ -994,7 +994,7 @@ Many requests in one file, answered in the background; see [Batches](DEVELOPER_G
 | GET, POST | `/v1/files` | List your files, or upload one |
 | GET, DELETE | `/v1/files/{id}` | Show or delete a file; `/content` at the end downloads it |
 | GET, POST | `/v1/batches` | List your batches, or start one |
-| GET | `/v1/batches/{id}` | How far a batch is |
+| GET, DELETE | `/v1/batches/{id}` | How far a batch is, or delete one that has ended |
 | POST | `/v1/batches/{id}/cancel` | Stop a batch |
 
 #### Vision (Multimodal)

@@ -73,7 +73,11 @@ export const readRequestFile = (text: string): RequestFile => {
   } catch {
     // A question
   }
-  const isRequest = typeof first === 'object' && first !== null && 'custom_id' in first && typeof first.url === 'string';
+  const isObject = typeof first === 'object' && first !== null;
+  const isRequest = isObject && 'custom_id' in first! && typeof first!.url === 'string';
+  if (isObject && !isRequest) {
+    throw new Error('These lines are not requests for a batch. Each needs custom_id, method, url and body. Or use a text file with one question on each line.');
+  }
   return { count: lines.length, plain: !isRequest, endpoint: isRequest ? first!.url as string : '/v1/chat/completions' };
 };
 
@@ -94,9 +98,19 @@ const textOf = (content: unknown): string =>
 const answerOf = (body: any): string => {
   const choice = body?.choices?.[0];
   if (choice) return textOf(choice.message?.content ?? choice.text);
-  if (Array.isArray(body?.output)) return body.output.map((item: any) => textOf(item?.content)).join('');
+  if (Array.isArray(body?.output)) return body.output.map((item: any) => (item?.type === 'message' ? textOf(item.content) : '')).join('');
   if (body?.type === 'message') return textOf(body.content);
   return JSON.stringify(body);
+};
+
+/** What somebody who reads only the table would miss */
+const problemOf = (body: any, answer: string): string => {
+  const reason = body?.choices?.[0]?.finish_reason ?? body?.stop_reason ?? body?.incomplete_details?.reason;
+  if (reason === 'length' || reason === 'max_tokens' || reason === 'max_output_tokens') {
+    return answer ? 'The answer is cut off. Allow longer answers' : 'The model needed all tokens for thinking. Allow longer answers';
+  }
+  if (reason === 'tool_calls' || reason === 'tool_use') return 'The model wants to use a tool';
+  return answer.trim() ? '' : 'The answer is empty';
 };
 
 const questionOf = (body: any): string => {
@@ -120,8 +134,9 @@ export const toCsv = (requests: string, answers: string, errors: string): string
   const rows = linesOf(`${answers}\n${errors}`).map((line) => {
     const { custom_id: id, response, error } = JSON.parse(line);
     const good = response && response.status_code < 300;
-    const problem = good ? '' : error?.message ?? response?.body?.error?.message ?? 'No answer';
-    return { id: id as string, answer: good ? answerOf(response.body) : '', problem: String(problem) };
+    const answer = good ? answerOf(response.body) : '';
+    const problem = good ? problemOf(response.body, answer) : error?.message ?? response?.body?.error?.message ?? 'No answer';
+    return { id: id as string, answer, problem: String(problem) };
   });
   rows.sort((a, b) => (questions.get(a.id)?.index ?? 0) - (questions.get(b.id)?.index ?? 0));
   // The first characters tell Excel that it is UTF-8

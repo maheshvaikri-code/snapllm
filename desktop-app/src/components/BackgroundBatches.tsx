@@ -2,13 +2,13 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileText, Play, X } from 'lucide-react';
+import { Download, FileText, Play, Trash2, X } from 'lucide-react';
 import { useModels } from '../hooks/useApi';
-import { cancelBatch, getFileText, handleApiError, listBatches, startBatch, type BatchJob } from '../lib/api';
+import { cancelBatch, deleteBatch, getFileText, handleApiError, listBatches, startBatch, type BatchJob } from '../lib/api';
 import { MOST_FILE_BYTES, MOST_REQUESTS, readRequestFile, toCsv, toRequests, type RequestFile } from '../lib/batch';
 import { loadedChatModels, resolveLoadedModelId } from '../lib/modelRouting';
 import { useMe } from '../lib/roles';
-import { Alert, Badge, Button, Card, Input, Progress, Select, Spinner, Textarea, Toggle, type BadgeVariant } from './ui';
+import { Alert, Badge, Button, Card, Input, Modal, Progress, Select, Spinner, Textarea, Toggle, type BadgeVariant } from './ui';
 
 const STATES: Record<BatchJob['status'], { label: string; variant: BadgeVariant }> = {
   in_progress: { label: 'Running', variant: 'info' },
@@ -78,8 +78,11 @@ function NewJob({ onStarted }: { onStarted: () => void }) {
   const tokensFit = Number.isInteger(tokens) && tokens >= 1 && tokens <= 32768;
 
   const start = useMutation({
-    mutationFn: ({ name, text, info }: NonNullable<typeof file>) =>
-      startBatch(new Blob([info.plain ? toRequests(text, model, instruction, tokens) : text]), name, info.endpoint, window),
+    mutationFn: async ({ name, text, info }: NonNullable<typeof file>) => {
+      const requests = new Blob([info.plain ? toRequests(text, model, instruction, tokens) : text]);
+      if (requests.size > MOST_FILE_BYTES) throw new Error('With the instruction, which goes with each question, this is too much. Shorten it, or split the file.');
+      return startBatch(requests, name, info.endpoint, window);
+    },
     onSuccess: () => { setFile(null); onStarted(); },
   });
 
@@ -156,6 +159,8 @@ function Job({ job, onChanged }: { job: BatchJob; onChanged: () => void }) {
       save(toCsv(requests, answers, errors), `${start}-answers.csv`, 'text/csv');
     },
   });
+  const [deleting, setDeleting] = useState(false);
+  const remove = useMutation({ mutationFn: () => deleteBatch(job.id), onSuccess: () => { setDeleting(false); onChanged(); } });
   const wrong = job.errors?.data ?? [];
 
   return (
@@ -187,6 +192,11 @@ function Job({ job, onChanged }: { job: BatchJob; onChanged: () => void }) {
               <X className="w-4 h-4" /> Stop
             </Button>
           )}
+          {mine && !isActive(job) && (
+            <Button size="sm" variant="secondary" onClick={() => { remove.reset(); setDeleting(true); }} aria-label={`Delete ${name}`}>
+              <Trash2 className="w-4 h-4" /> Delete
+            </Button>
+          )}
         </div>
       </div>
       {isActive(job) && <Progress value={completed + failed} max={Math.max(total, 1)} size="sm" />}
@@ -198,6 +208,18 @@ function Job({ job, onChanged }: { job: BatchJob; onChanged: () => void }) {
         </Alert>
       )}
       {(cancel.error || download.error) && <Alert variant="error">{handleApiError(cancel.error ?? download.error)}</Alert>}
+      <Modal
+        isOpen={deleting} onClose={() => setDeleting(false)} title={`Delete ${name}?`}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setDeleting(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => remove.mutate()} isLoading={remove.isPending}>Delete</Button>
+          </>
+        )}
+      >
+        <p className="text-surface-600 dark:text-surface-300">The questions and answers are deleted from the server. What you have downloaded stays.</p>
+        {remove.error && <Alert variant="error" className="mt-4">{handleApiError(remove.error)}</Alert>}
+      </Modal>
     </Card>
   );
 }

@@ -1343,19 +1343,24 @@ did not work, both in the order of the requests. Models, routes and connected se
 
 ### When Requests Are Sent
 
-- **Chats go first.** A batch starts no new request while another request waits for a local model. One that already runs is
-  finished, so a chat with a different model can wait for it.
+- **Chats go first.** A batch starts no new request to a local model while somebody else waits for one, and it leaves
+  one of the places (`parallel_chats`) free. A request that already runs is finished, so a chat with a different
+  model can wait for it. Requests to connected servers do not wait for local models.
 - **Two requests at the same time** by default. Change this with *Background Requests at the Same Time* in Settings
   (`batch_parallel`, 1 to 32). Batches take turns, so a large one does not hold up the others.
 - **The rights of this moment count.** Role, models, limits, budgets and guardrails are checked for each request, not only at
   the start. If a limit is reached, the key is switched off or a model is not loaded, the batch waits, and
   `waiting_for` says why. If the key is deleted, the batch ends.
-- **After errors:** status 429 and 503 wait and try again. For 502 and 504, there are three attempts. Other errors go
-  to the error file at once.
+- **After errors:** status 429, 503 and 529 wait and try again. After 502 and 504, the model gets a pause that grows from
+  10 seconds to 5 minutes. A request is given up after three attempts while others with its model work, or after
+  20 in all. So a server that is down for a while costs no answers. Other errors go to the error file at once.
 - **After `completion_window`** (`24h`, or `7d`, which OpenAI does not have), requests without an answer get the error
   `batch_expired`. Finished answers stay available.
-- **A restart** loses nothing: each answer is saved as soon as it is there. Requests that were running are sent
-  again. If SnapLLM ends without warning between an answer and saving it, that request is also computed and counted twice.
+- **A restart** keeps all finished answers: each one is saved as soon as it is there. Requests that were running are sent
+  again from the beginning, and what they had written before counts for usage and costs too. After a power cut, the last
+  answers may be missing on the disk; those requests are sent again as well.
+- **One SnapLLM for each workspace.** If a second one uses the same workspace, only the first works on batches.
+  The other answers these endpoints with status 503.
 
 ### Limits and Privacy
 
@@ -1364,14 +1369,15 @@ did not work, both in the order of the requests. Models, routes and connected se
 | Requests in a batch | 50,000 |
 | Size of a file | 32 MB |
 | Answers of a batch | 128 MB; later requests get the error `output_too_long` |
-| Files of a key | 500, with 1 GB in all |
-| Batches in progress for a key | 20 |
+| Files of a key | 500, with 1 GB in all. When this is reached, delete some before the next file or batch |
+| Batches of a key | 20 in progress, 500 in all; then the oldest finished one is removed from the list |
 | Kept | Files for 30 days, or until you delete them. The list of finished batches for 30 days |
 
 - Files, requests and answers are encrypted on disk, in `batches` in the workspace. They are not part of a backup.
 - Only the key or person that uploaded a file can read it. Admins see the batches of everybody with `?all=true`,
   with their names and progress, and can stop them, but cannot read their files.
 - With the header `X-SnapLLM-Local-Only: 1` when the batch starts, none of its requests goes to a cloud provider.
+- `DELETE /v1/batches/{id}` deletes a batch that has ended, with its answers and its input file. OpenAI does not have this.
 - `stream` cannot be used. The Files API has only the purpose `batch`.
 
 ---
@@ -2684,7 +2690,7 @@ demote_context(context_id, "cold")
 | `/v1/rerank`, `/v2/rerank` | POST | Texts sorted by how well they answer a question (Cohere, Jina) |
 | `/v1/messages` | POST | Messages API (Anthropic) |
 | `/v1/files` | GET, POST | List or upload files for batches; `/v1/files/{id}` and `/content` for one |
-| `/v1/batches` | GET, POST | List or start batches; `/v1/batches/{id}` and `/cancel` for one |
+| `/v1/batches` | GET, POST | List or start batches; `/v1/batches/{id}` (GET, DELETE) and `/cancel` for one |
 | `/api/v1/models` | GET | List models (extended) |
 | `/api/v1/models/load` | POST | Load a model |
 | `/api/v1/models/switch` | POST | Switch active model |

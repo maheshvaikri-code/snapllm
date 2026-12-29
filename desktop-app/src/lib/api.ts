@@ -2046,6 +2046,11 @@ export const listBatches = async (all: boolean): Promise<BatchJob[]> =>
 export const cancelBatch = async (id: string): Promise<BatchJob> =>
   (await api.post(`/v1/batches/${encodeURIComponent(id)}/cancel`, {}, atRoot)).data;
 
+/** Also deletes its files */
+export const deleteBatch = async (id: string): Promise<void> => {
+  await api.delete(`/v1/batches/${encodeURIComponent(id)}`, atRoot);
+};
+
 export const getFileText = async (id: string): Promise<string> =>
   (await api.get<Blob>(`/v1/files/${encodeURIComponent(id)}/content`, { ...atRoot, responseType: 'blob' })).data.text();
 

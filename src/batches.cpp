@@ -2,7 +2,6 @@
 
 #include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
-#include "snapllm/server_security.h"
 
 #include <algorithm>
 #include <cstring>
@@ -12,6 +11,7 @@
 #include <iterator>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace snapllm::batches {
 namespace {
@@ -29,7 +29,10 @@ constexpr const char* kBatchStart = "batch_";
 constexpr size_t kIdLength = 24;
 constexpr size_t kMaxProblems = 20;
 constexpr size_t kMaxIdBytes = 512;
-constexpr int kMaxAttempts = 3;
+constexpr int kMaxAttempts = 3;        ///< While other requests to the model work
+constexpr int kMaxAttemptsInAll = 20;
+constexpr std::chrono::seconds kLongestPause{300};
+constexpr std::chrono::milliseconds kLook{200};  ///< Whether a model is free now
 constexpr std::chrono::seconds kDiskWait{5};   ///< Until it is tried again
 constexpr size_t kRecordHead = 4;      ///< Its length
 
@@ -175,10 +178,38 @@ std::optional<std::vector<Request>> read_requests(const std::string& text, const
 
 Queue::Queue(fs::path folder, DocumentKeys& keys, Clock clock)
     : folder_(std::move(folder)), keys_(keys), clock_(clock ? std::move(clock) : [] { return static_cast<int64_t>(std::time(nullptr)); }) {
-    load();
 }
 
 Queue::~Queue() { stop(); }
+
+bool Queue::open() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ready_) return true;
+    }
+    std::error_code ignored;
+    fs::create_directories(folder_, ignored);
+    const auto state = lock_.take(folder_ / ".lock");
+    if (state != security::FileLock::State::Taken) {
+        const std::string reason = state == security::FileLock::State::Busy
+            ? "Another SnapLLM with the same workspace works on the batches" : "The folder for batches cannot be used";
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (why_not_ != reason) LogLine(std::cerr) << "[Batches] " << reason << ": " << folder_ << std::endl;
+        why_not_ = reason;
+        return false;
+    }
+    load();                            // Nobody else looks before `ready_`
+    std::lock_guard<std::mutex> lock(mutex_);
+    ready_ = true;
+    why_not_.clear();
+    changed_.notify_all();
+    return true;
+}
+
+std::string Queue::not_ready() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return why_not_;
+}
 
 bool Queue::save_info(const std::string& id, const json& info, std::string& error) const {
     const auto sealed = keys_.seal(dump(info), context_of(id, kInfo, 0), error);
@@ -221,8 +252,14 @@ void Queue::load() {
     std::set<std::string> known;
     std::vector<std::pair<std::string, fs::path>> infos;
     for (const auto& entry : fs::directory_iterator(folder_, error)) {
-        const std::string id = entry.path().stem().string();
+        const std::string name = entry.path().filename().string();
+        const std::string id = name.substr(0, name.find('.'));
         if (!is_id(id, kFileStart) && !is_id(id, kBatchStart)) continue;
+        if (name.find(".tmp") != std::string::npos) {  // SnapLLM was stopped while it was written
+            std::error_code ignored;
+            fs::remove(entry.path(), ignored);
+            continue;
+        }
         if (entry.path().extension() == kInfo) infos.emplace_back(id, entry.path());
         else left_over.push_back(id);
     }
@@ -237,7 +274,7 @@ void Queue::load() {
             }
             auto work = std::make_shared<Work>();
             work->batch = batch_from(id, *info);
-            if (work->batch.active() && !resume(*work)) throw std::runtime_error("its requests cannot be read");
+            if (work->batch.active()) resume(*work);
             batches_.emplace(id, std::move(work));
         } catch (const std::exception& e) {
             LogLine(std::cerr) << "[Batches] " << file << " could not be read: " << e.what() << std::endl;
@@ -247,27 +284,33 @@ void Queue::load() {
     for (const auto& id : left_over) if (known.count(id) == 0) erase_file(id);
 }
 
-std::optional<File> Queue::add_file(const std::string& owner, const std::string& name, const std::string& content, std::string& error) {
+bool Queue::is_full(const std::string& owner, uint64_t more, Problem& problem) const {
+    size_t count = 0;
+    uint64_t bytes = more;
+    for (const auto& [id, file] : files_) {
+        if (file.owner != owner) continue;
+        ++count;
+        bytes += file.bytes;
+    }
+    if (count < kMaxFilesOfOwner && bytes <= kMaxBytesOfOwner) return false;
+    problem = {400, "There are too many files. Delete some first: at most " + std::to_string(kMaxFilesOfOwner) + " with 1 GB in all"};
+    return true;
+}
+
+std::optional<File> Queue::add_file(const std::string& owner, const std::string& name, const std::string& content, Problem& problem) {
     File file{new_id(kFileStart), owner, name, "batch", content.size(), now(), now() + kKeepSeconds};
-    const auto fits = [&] {
-        size_t count = 0;
-        uint64_t bytes = content.size();
-        for (const auto& [id, other] : files_) {
-            if (other.owner != owner) continue;
-            ++count;
-            bytes += other.bytes;
-        }
-        if (count < kMaxFilesOfOwner && bytes <= kMaxBytesOfOwner) return true;
-        error = "There are too many files. Delete some first: at most " + std::to_string(kMaxFilesOfOwner) + " with 1 GB in all";
-        return false;
-    };
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!fits()) return std::nullopt;
+        if (!ready_) problem = {503, why_not_};
+        if (!ready_ || is_full(owner, content.size(), problem)) return std::nullopt;
     }
-    if (!save_file(file, content, error)) return std::nullopt;
+    std::string error;
+    if (!save_file(file, content, error)) {
+        problem = {507, error};
+        return std::nullopt;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!fits()) {                     // Others were faster
+    if (is_full(owner, content.size(), problem)) {  // Others were faster
         erase_file(file.id);
         return std::nullopt;
     }
@@ -320,24 +363,34 @@ std::string Queue::read_record(const std::string& id, const char* ending, Place 
     return std::move(*plain);
 }
 
-std::optional<Batch> Queue::create(Batch batch, std::string& error) {
-    const auto text = content(batch.owner, batch.input_file);
-    if (!text) {
-        error = "The input file was not found";
-        return std::nullopt;
-    }
-    const auto too_many = [&] {
+std::optional<Batch> Queue::create(Batch batch, Problem& problem) {
+    const auto refused = [&] {
+        if (!ready_) {
+            problem = {503, why_not_};
+            return true;
+        }
         const auto count = std::count_if(batches_.begin(), batches_.end(), [&](const auto& one) {
             return one.second->batch.owner == batch.owner && one.second->batch.active();
         });
-        if (static_cast<size_t>(count) < kMaxActiveOfOwner) return false;
-        error = "At most " + std::to_string(kMaxActiveOfOwner) + " batches can be in progress. Wait for one to finish";
+        if (static_cast<size_t>(count) < kMaxActiveOfOwner) return is_full(batch.owner, 0, problem);  // Its results need room
+        problem = {429, "At most " + std::to_string(kMaxActiveOfOwner) + " batches can be in progress. Wait for one to finish"};
         return true;
     };
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (too_many()) return std::nullopt;
+        if (refused()) return std::nullopt;
     }
+    const auto text = content(batch.owner, batch.input_file);
+    if (!text) {
+        problem = {404, "The input file was not found"};
+        return std::nullopt;
+    }
+    std::string error;
+    const auto not_saved = [&] {
+        erase_file(batch.id);
+        problem = {507, error};
+        return std::nullopt;
+    };
     batch.id = new_id(kBatchStart);
     batch.output_file = new_id(kFileStart);
     batch.error_file = new_id(kFileStart);
@@ -353,39 +406,49 @@ std::optional<Batch> Queue::create(Batch batch, std::string& error) {
             const Request& request = (*requests)[i];
             const auto sealed = keys_.seal(dump({{"custom_id", request.custom_id}, {"model", request.model}, {"body", request.body}}),
                                            context_of(batch.id, kRequests, i), error);
-            if (!sealed) return std::nullopt;
+            if (!sealed) return not_saved();
             work->requests.push_back({records.size() + kRecordHead, static_cast<uint32_t>(sealed->size())});
             records += with_length(*sealed);
             const auto known = model_numbers.emplace(request.model, static_cast<uint32_t>(work->models.size()));
-            if (known.second) work->models.push_back({request.model, {}, {}, {}});
+            if (known.second) work->models.push_back({request.model, {}, {}, {}, 0, 0, false});
             work->model_of.push_back(known.first->second);
             work->models[known.first->second].waiting.push_back(static_cast<uint32_t>(i));
         }
         if (!security::write_private_file(path(batch.id, kRequests), records)) {
             error = "The batch could not be saved. Is the disk full?";
-            return std::nullopt;
+            return not_saved();
         }
     } else {
         batch.status = Status::Failed;
         batch.ended_at = now();
     }
-    if (!save_batch(batch, error)) {
+    if (!save_batch(batch, error)) return not_saved();
+    work->batch = batch;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (refused()) {                   // Others were faster
         erase_file(batch.id);
         return std::nullopt;
     }
-    work->batch = batch;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (batch.active() && too_many()) {
-        erase_file(batch.id);
-        return std::nullopt;
+    size_t count = 1;
+    auto oldest = batches_.end();
+    for (auto it = batches_.begin(); it != batches_.end(); ++it) {
+        const Batch& other = it->second->batch;
+        if (other.owner != batch.owner) continue;
+        ++count;
+        if (!other.active() && (oldest == batches_.end() || other.ended_at < oldest->second->batch.ended_at)) oldest = it;
+    }
+    if (count > kMaxBatchesOfOwner && oldest != batches_.end()) {
+        erase_file(oldest->first);
+        batches_.erase(oldest);
     }
     batches_.emplace(batch.id, std::move(work));
     changed_.notify_all();
     return batch;
 }
 
-/// Finds the records of a batch that was not finished, and what is still to do.
-bool Queue::resume(Work& work) const {
+/// Finds the records of a batch that was not finished, and what is still to do. After a power cut or
+/// an error of the disk some cannot be read. The others still count.
+void Queue::resume(Work& work) const {
     const Batch& batch = work.batch;
     const auto places = [&](const char* ending, uint64_t& end) {
         std::vector<Place> found;
@@ -403,36 +466,55 @@ bool Queue::resume(Work& work) const {
         }
         return found;
     };
+    const auto read = [&](const char* ending, Place place, size_t number) {
+        try {
+            return json::parse(read_record(batch.id, ending, place, number));
+        } catch (const std::exception&) {
+            return json();
+        }
+    };
     uint64_t end = 0;
     work.requests = places(kRequests, end);
-    if (work.requests.size() != batch.total) return false;
+    work.requests.resize(batch.total);
     const auto results = places(kResults, work.results_end);
     std::error_code error;             // Without the part that was being written, new ones can follow
     if (const auto size = fs::file_size(path(batch.id, kResults), error); !error && size > work.results_end) {
         fs::resize_file(path(batch.id, kResults), work.results_end);
     }
+    work.records = results.size();
     std::vector<bool> done(batch.total, false);
     work.batch.completed = work.batch.failed = 0;
+    size_t unreadable = 0;
     for (size_t i = 0; i < results.size(); ++i) {
-        const json item = json::parse(read_record(batch.id, kResults, results[i], i));
+        const json item = read(kResults, results[i], i);
+        if (!item.is_object()) {
+            ++unreadable;
+            continue;
+        }
         const auto request = item.at("request").get<uint32_t>();
         const bool good = item.at("good").get<bool>();
-        if (request >= batch.total || done[request]) return false;
+        if (request >= batch.total || done[request]) continue;
         done[request] = true;
-        work.results.push_back({request, good, results[i]});
+        work.results.push_back({request, good, results[i], i});
         work.result_bytes += results[i].size;
         ++(good ? work.batch.completed : work.batch.failed);
     }
     std::map<std::string, uint32_t> model_numbers;
     for (uint32_t i = 0; i < batch.total; ++i) {
         std::string name;
-        if (!done[i]) name = json::parse(read_record(batch.id, kRequests, work.requests[i], i)).at("model").get<std::string>();
+        if (!done[i]) {
+            const json item = read(kRequests, work.requests[i], i);
+            if (item.is_object()) name = item.at("model").get<std::string>();
+            else ++unreadable;
+        }
         const auto known = model_numbers.emplace(name, static_cast<uint32_t>(work.models.size()));
-        if (known.second) work.models.push_back({name, {}, {}, {}});
+        if (known.second) work.models.push_back({name, {}, {}, {}, 0, 0, false});
         work.model_of.push_back(known.first->second);
         if (!done[i]) work.models[known.first->second].waiting.push_back(i);
     }
-    return true;
+    if (unreadable > 0) {
+        LogLine(std::cerr) << "[Batches] " << unreadable << " records of " << batch.id << " cannot be read. Lost answers are asked for again" << std::endl;
+    }
 }
 
 std::vector<Batch> Queue::list(const std::string& owner) const {
@@ -468,6 +550,27 @@ bool Queue::cancel(const std::string& id) {
     return true;
 }
 
+bool Queue::remove(const std::string& owner, const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = batches_.find(id);
+    if (found == batches_.end() || found->second->batch.owner != owner || found->second->batch.active()) return false;
+    const Batch batch = found->second->batch;
+    batches_.erase(found);
+    const auto erase = [&](const std::string& file) {
+        const auto known = files_.find(file);
+        if (known == files_.end() || known->second.owner != owner) return;
+        files_.erase(known);
+        erase_file(file);
+    };
+    erase(batch.output_file);
+    erase(batch.error_file);
+    if (std::none_of(batches_.begin(), batches_.end(), [&](const auto& one) { return one.second->batch.input_file == batch.input_file; })) {
+        erase(batch.input_file);
+    }
+    erase_file(id);
+    return true;
+}
+
 // =============================================================================
 // Work
 // =============================================================================
@@ -475,13 +578,14 @@ bool Queue::cancel(const std::string& id) {
 bool Queue::save_result(Work& work, Work::Result result, const std::string& line) {
     std::string error;
     const auto sealed = keys_.seal(dump({{"request", result.request}, {"good", result.good}, {"line", line}}),
-                                   context_of(work.batch.id, kResults, work.results.size()), error);
+                                   context_of(work.batch.id, kResults, work.records), error);
     if (!sealed) return false;
     if (!security::append_private_file(path(work.batch.id, kResults), with_length(*sealed))) {
         std::error_code ignored;       // A part of it may be there
         fs::resize_file(path(work.batch.id, kResults), work.results_end, ignored);
         return false;
     }
+    result.number = work.records++;
     result.place = {work.results_end + kRecordHead, static_cast<uint32_t>(sealed->size())};
     work.results_end += kRecordHead + sealed->size();
     work.result_bytes += sealed->size();
@@ -491,8 +595,8 @@ bool Queue::save_result(Work& work, Work::Result result, const std::string& line
 
 void Queue::add_result(Work& work, uint32_t request, bool good, const std::string& line) {
     ++(good ? work.batch.completed : work.batch.failed);
-    if (work.unsaved.empty() && save_result(work, {request, good, {}}, line)) return;
-    work.unsaved.push_back({{request, good, {}}, line});  // It may have cost money, so it is not thrown away
+    if (work.unsaved.empty() && save_result(work, {request, good, {}, 0}, line)) return;
+    work.unsaved.push_back({{request, good, {}, 0}, line});  // It may have cost money, so it is not thrown away
     work.reason = "The results cannot be saved. Is the disk full?";
     work.from = Steady::now() + kDiskWait;
 }
@@ -506,7 +610,11 @@ bool Queue::needs_closing(const Work& work) const {
 bool Queue::begin_next(WorkPtr& work, uint32_t& request) {
     if (batches_.empty()) return false;
     const auto time = Steady::now();
-    // Each batch gets a turn, so a large one does not hold up the others
+    // Batches take turns, and the one with the fewest requests at work comes first. So neither a
+    // large one nor one with a slow model holds up the others
+    WorkPtr best;
+    std::string best_id;
+    size_t best_model = 0;
     auto next = batches_.upper_bound(last_);
     for (size_t i = 0; i < batches_.size(); ++i, ++next) {
         if (next == batches_.end()) next = batches_.begin();
@@ -518,21 +626,45 @@ bool Queue::begin_next(WorkPtr& work, uint32_t& request) {
             continue;
         }
         one.batch.waits_for.clear();
-        for (auto& model : one.models) {
+        for (size_t number = 0; number < one.models.size(); ++number) {
+            const auto& model = one.models[number];
             if (model.waiting.empty()) continue;
             if (time < model.from) {
                 one.batch.waits_for = model.reason;
                 continue;
             }
-            request = model.waiting.front();
-            model.waiting.pop_front();
-            ++one.running;
-            work = next->second;
-            last_ = next->first;
-            return true;
+            if (!best || one.running < best->running) {
+                best = next->second;
+                best_id = next->first;
+                best_model = number;
+            }
+            break;
         }
     }
-    return false;
+    if (!best) return false;
+    auto& waiting = best->models[best_model].waiting;
+    request = waiting.front();
+    waiting.pop_front();
+    ++best->running;
+    last_ = best_id;
+    work = std::move(best);
+    return true;
+}
+
+void Queue::put_back(Work& work, uint32_t request, bool to_the_end) {
+    auto& waiting = work.models[work.model_of[request]].waiting;
+    if (to_the_end) waiting.push_back(request);
+    else waiting.push_front(request);
+}
+
+/// While a server is down nothing works, and that must not cost any request its attempts. If others
+/// with the same model are answered, it is because of this one.
+bool Queue::gives_up(Work& work, uint32_t request) {
+    const auto& model = work.models[work.model_of[request]];
+    auto& tried = work.attempts[request];
+    if (tried.all == 0 || model.answered > tried.answered) ++tried.alone;
+    tried.answered = model.answered;
+    return ++tried.all >= kMaxAttemptsInAll || tried.alone >= kMaxAttempts;
 }
 
 void Queue::close(const WorkPtr& work, std::unique_lock<std::mutex>& lock) {
@@ -566,11 +698,26 @@ void Queue::close(const WorkPtr& work, std::unique_lock<std::mutex>& lock) {
             if (result_of[i] >= 0) {
                 const auto number = static_cast<size_t>(result_of[i]);
                 const auto& result = one.results[number];
-                (result.good ? good : bad) += json::parse(read_record(batch.id, kResults, result.place, number)).at("line").get<std::string>() + "\n";
+                std::string line;
+                try {
+                    line = json::parse(read_record(batch.id, kResults, result.place, result.number)).at("line").get<std::string>();
+                } catch (const std::exception&) {
+                    line = result_line("", nullptr, {{"code", "server_error"}, {"message", "The saved answer of request " + std::to_string(i + 1) + " cannot be read"}});
+                    if (result.good) {
+                        --batch.completed;
+                        ++batch.failed;
+                    }
+                    bad += line + "\n";
+                    continue;
+                }
+                (result.good ? good : bad) += line + "\n";
                 continue;
             }
             ++left_out;
-            const std::string id = json::parse(read_record(batch.id, kRequests, one.requests[i], i)).at("custom_id").get<std::string>();
+            std::string id;
+            try {
+                id = json::parse(read_record(batch.id, kRequests, one.requests[i], i)).at("custom_id").get<std::string>();
+            } catch (const std::exception&) {}  // The error still counts
             bad += result_line(id, nullptr, cancelled ? json{{"code", "batch_cancelled"}, {"message", "The batch was cancelled before this request was sent"}}
                                                       : json{{"code", "batch_expired"}, {"message", "This request was not answered in time"}}) + "\n";
         }
@@ -624,6 +771,14 @@ void Queue::clean_up() {
 
 void Queue::work_loop(size_t number) {
     std::unique_lock<std::mutex> lock(mutex_);
+    while (!stopping_ && !ready_) {
+        if (number == 0) {
+            lock.unlock();
+            open();
+            lock.lock();
+        }
+        if (!ready_ && !stopping_) changed_.wait_for(lock, std::chrono::seconds(1));
+    }
     while (!stopping_) {
         clean_up();
         const auto ready = std::find_if(batches_.begin(), batches_.end(), [&](const auto& one) { return needs_closing(*one.second); });
@@ -639,17 +794,28 @@ void Queue::work_loop(size_t number) {
         }
         WorkPtr work;
         uint32_t request = 0;
-        lock.unlock();                 // It may ask others
-        const bool may_begin = may_begin_();
-        lock.lock();
-        if (stopping_) break;
-        if (number >= parallel_ || !may_begin || !begin_next(work, request)) {
-            changed_.wait_for(lock, std::chrono::milliseconds(may_begin ? 500 : 100));
+        if (number >= parallel_ || !begin_next(work, request)) {
+            changed_.wait_for(lock, kLook);
             continue;
         }
         const Batch batch = work->batch;
         const Place place = work->requests[request];
         const bool too_long = work->result_bytes > kMaxResultBytes;
+        const std::string name = work->models[work->model_of[request]].name;
+        lock.unlock();                 // It may ask others
+        if (!may_begin_(batch, name)) {
+            lock.lock();
+            --work->running;
+            put_back(*work, request);
+            const size_t number_of_model = work->model_of[request];
+            auto& model = work->models[number_of_model];
+            model.from = Steady::now() + kLook;
+            model.reason.clear();
+            if (!std::exchange(model.refused, true)) refused_.emplace_back(work, number_of_model);
+            continue;
+        }
+        lock.lock();
+        ++running_;
         lock.unlock();
 
         Answer answer;
@@ -675,9 +841,15 @@ void Queue::work_loop(size_t number) {
 
         lock.lock();
         --work->running;
-        const auto put_back = [&] { work->models[work->model_of[request]].waiting.push_front(request); };
+        --running_;
+        for (const auto& [other, number_of_model] : std::exchange(refused_, {})) {
+            if (number_of_model >= other->models.size()) continue;  // The batch has ended
+            other->models[number_of_model].refused = false;
+            other->models[number_of_model].from = {};
+        }
+        auto& model = work->models[work->model_of[request]];
         auto kind = answer.kind;
-        if (kind == Answer::Kind::Again && ++work->attempts[request] >= kMaxAttempts) kind = Answer::Kind::Done;
+        if (kind == Answer::Kind::Again && gives_up(*work, request)) kind = Answer::Kind::Done;
         switch (kind) {
         case Answer::Kind::Done: {
             const bool good = problem.is_null() && answer.status >= 200 && answer.status < 300;
@@ -686,31 +858,37 @@ void Queue::work_loop(size_t number) {
                 response = {{"status_code", answer.status}, {"request_id", answer.request_id}, {"body", body.is_discarded() ? json(answer.body) : std::move(body)}};
             }
             work->attempts.erase(request);
+            if (answer.status < 500) {
+                ++model.answered;
+                model.failed_in_row = 0;
+            }
             add_result(*work, request, good, result_line(custom_id, response, problem));
             break;
         }
         case Answer::Kind::ModelMissing:
-        case Answer::Kind::Again: {
-            put_back();
-            auto& model = work->models[work->model_of[request]];
+            put_back(*work, request);
             model.from = Steady::now() + answer.wait;
             model.reason = answer.reason;
             break;
-        }
+        case Answer::Kind::Again:
+            put_back(*work, request, true);
+            model.from = Steady::now() + std::min(answer.wait * (1 << std::min<size_t>(model.failed_in_row++, 5)), kLongestPause);
+            model.reason = answer.reason;
+            break;
         case Answer::Kind::Wait:
-            put_back();
+            put_back(*work, request);
             work->from = Steady::now() + answer.wait;
             work->batch.waits_for = answer.reason;
             break;
         case Answer::Kind::OwnerGone:
-            put_back();
+            put_back(*work, request);
             if (work->batch.status == Status::InProgress) {
                 work->batch.status = Status::Cancelling;
                 work->batch.cancelling_at = now();
             }
             break;
         case Answer::Kind::Stopped:
-            put_back();
+            put_back(*work, request);
             break;
         }
         if (!work->reason.empty() && !work->unsaved.empty()) work->batch.waits_for = work->reason;
@@ -718,7 +896,7 @@ void Queue::work_loop(size_t number) {
     }
 }
 
-void Queue::start(Run run, std::function<bool()> may_begin, size_t parallel) {
+void Queue::start(Run run, MayBegin may_begin, size_t parallel) {
     std::lock_guard<std::mutex> lock(mutex_);
     run_ = std::move(run);
     may_begin_ = std::move(may_begin);
@@ -741,8 +919,17 @@ void Queue::cancel_running() {
     changed_.notify_all();
 }
 
-void Queue::stop() {
+void Queue::stop(const std::function<void()>& hurry) {
     cancel_running();
+    if (hurry) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (running_ > 0) {
+            lock.unlock();
+            hurry();
+            lock.lock();
+            changed_.wait_for(lock, std::chrono::milliseconds(20));
+        }
+    }
     std::vector<std::thread> threads;
     {
         std::lock_guard<std::mutex> lock(mutex_);

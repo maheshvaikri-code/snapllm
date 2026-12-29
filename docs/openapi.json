@@ -479,6 +479,7 @@
           "403": {"$ref": "#/components/responses/403"},
           "413": {"$ref": "#/components/responses/413"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"},
           "507": {
             "description": "There is no more room for files",
@@ -524,6 +525,7 @@
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -543,6 +545,7 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       },
@@ -572,6 +575,7 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -592,6 +596,7 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -626,6 +631,11 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
+          "507": {
+            "description": "There is no more room for files",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
           "default": {"$ref": "#/components/responses/500"}
         }
       },
@@ -672,6 +682,7 @@
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -692,6 +703,36 @@
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Batches"],
+        "operationId": "deleteBatch",
+        "summary": "Delete one of your batches that has ended",
+        "description": "Also deletes its answers, and its input file unless another batch has the same one. Not in the OpenAI API.",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "description": "Id of the batch", "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "object", "deleted"],
+                  "properties": {"id": {"type": "string"}, "object": {"const": "batch"}, "deleted": {"const": true}}
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -713,6 +754,7 @@
           "404": {"$ref": "#/components/responses/404"},
           "409": {"$ref": "#/components/responses/409"},
           "429": {"$ref": "#/components/responses/429"},
+          "503": {"$ref": "#/components/responses/503"},
           "default": {"$ref": "#/components/responses/500"}
         }
       }

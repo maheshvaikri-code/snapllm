@@ -16,6 +16,7 @@
   of OpenAI, with local models, routes, connected servers and allowed providers. The page Batch Processing takes a text
   file with one question on each line and returns a table. Chats go first, limits and budgets count for each
   request, a restart loses nothing, and everything is encrypted on disk.
+- A route whose client has gone is not tried a second time after an error.
 - Add pictures in chats. Vision models can be chosen in the chat of the web UI, which takes pictures by button, pasting
   and dropping. `/v1/chat/completions`, `/v1/responses` and `/v1/messages` take them in the format of OpenAI and
   Anthropic, for a vision model on this computer or models of connected servers.

@@ -3154,6 +3154,7 @@ def check_batches(binary, home, model=None):
         output = state["output_file_id"]
         for target in (f"/v1/files/{output}", f"/v1/files/{output}/content", f"/v1/batches/{batch['id']}"):
             check(call(target, key=ben)[0] == 404, "not for others", target)
+        check(call(f"/v1/batches/{batch['id']}", method="DELETE")[0] == 404, "an admin cannot delete it")
         check(call(f"/v1/files/{output}", key=ben, method="DELETE")[0] == 404 and call(f"/v1/files/{output}/content")[0] == 404,
               "an admin cannot read them either")
         check(call(f"/v1/batches/{batch['id']}/cancel", {}, ben)[0] == 404 and call(f"/v1/batches/{batch['id']}/cancel", {}, ann)[0] == 409, "cancel")
@@ -3224,7 +3225,7 @@ def check_batches(binary, home, model=None):
         check(near.started.wait(10), "the slow one runs")
         begin = time.time()
         server.stop()
-        check(time.time() - begin < 18, "it stops soon", time.time() - begin)
+        check(time.time() - begin < 6, "it does not wait for the other server", time.time() - begin)
         near.go_on.set()
         stored = b"".join(p.read_bytes() for p in (folder / "workspace" / "batches").iterdir())
         check(b"Say hello" not in stored and b"in.jsonl" not in stored and b"near" not in stored, "encrypted")
@@ -3237,13 +3238,41 @@ def check_batches(binary, home, model=None):
         sent = [body["model"] for body, _ in near.requests]
         check(sent.count("org/chat") == 4 and sent.count("slow") == 2, "only the interrupted one is sent again", sent)
 
-        # Cancelling ends a request that runs
+        # Another SnapLLM with the same workspace does not touch them
+        other = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        try:
+            status, reply, headers = other.call("GET", "/v1/batches", key=ADMIN)
+            check(status == 503 and "Another SnapLLM" in reply["error"]["message"] and headers["Retry-After"], "a second one", reply)
+        finally:
+            other.stop()
+
+        # A busy model is waited for, also when the error has the status of Anthropic
+        near.go_on.clear()
+        waiting = start(line("b", "near/busy", url="/v1/messages", max_tokens=9, messages=[{"role": "user", "content": "x"}]), url="/v1/messages")
+        state = until(waiting, lambda state: state["waiting_for"])
+        check(state["request_counts"]["failed"] == 0, "busy is not an error", state)
+        check(call("/v1/batches/" + waiting["id"], method="DELETE")[0] == 409, "delete a running batch")
+        call(f"/v1/batches/{waiting['id']}/cancel", {})
+
+        # An answer that was cut off by the end is not an answer
+        near.requests.clear()
         batch = start(line("e", "near/endless"))
-        until(batch, lambda state: near.requests[-1][0]["model"] == "endless")
+        until(batch, lambda state: near.requests and near.requests[-1][0]["model"] == "endless")
+        time.sleep(0.3)
+        server.stop()
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        state = until(batch, lambda state: len(near.requests) == 2)
+        check(state["request_counts"]["completed"] == 0, "cut off, and sent again", state)
+        # Cancelling ends a request that runs
         call(f"/v1/batches/{batch['id']}/cancel", {})
-        check(results(batch)[0]["status"] == "cancelled" and near.cancelled.wait(10), "the request ends, too")
+        state, answers, errors = results(batch)
+        check(state["status"] == "cancelled" and not answers and errors["e"]["error"]["code"] == "batch_cancelled" and near.cancelled.wait(10),
+              "the request ends, too", state)
+        check(call("/v1/batches/" + batch["id"], method="DELETE")[0] == 200 and call("/v1/batches/" + batch["id"])[0] == 404 and
+              call("/v1/files/" + state["error_file_id"])[0] == 404 and call("/v1/files/" + state["input_file_id"])[0] == 404, "delete a batch")
         check(call("/api/v1/config", {"batch_parallel": 0})[0] == 400 and call("/api/v1/config", {"batch_parallel": 5})[0] == 200 and
               '"batch_parallel": 5' in json.dumps(call("/api/v1/config")[1]), "the setting")
+        call("/v1/files")
         text = call("/api/v1/metrics")[1]
         check('"/v1/batches/{name}"' in text and '"/v1/files"' in text, "metrics")
     finally:
