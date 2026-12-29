@@ -2,6 +2,9 @@
 
 #include "snapllm/remote_servers.h"
 #include "snapllm/json_input.h"
+#include "snapllm/chat_pictures.h"
+
+#include "snapllm/traces.h"
 #include "snapllm/log_line.h"
 
 #include "snapllm/embedding_request.h"
@@ -40,6 +43,8 @@ constexpr int kPauseSeconds = 30;           // Doubles each time
 constexpr int kMaxPauseSeconds = 300;
 constexpr int kBusySeconds = 5;             // If the server does not say how long
 constexpr int kMaxBusySeconds = 60;
+
+std::string dump(const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); }
 
 double elapsed_ms(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -264,13 +269,14 @@ struct RemoteServers::Reply {
     std::string error_body;
     std::string problem;        ///< Why there was no answer
     int retry_after = 0;        ///< Seconds, 0 if not given
+    std::string content_type;
 };
 
 /// Sends a request and passes the body of a successful answer to `receive`.
 RemoteServers::Reply RemoteServers::send(
     const RemoteServer& server, const std::string& method, const std::string& path, const std::string& body,
     const std::string& via, bool cloud_allowed, bool local_only, int read_seconds,
-    const std::function<bool(const char*, size_t)>& receive, const char* cache_wish) {
+    const std::function<bool(const char*, size_t)>& receive, const char* cache_wish, const std::string& content_type) {
     Reply reply;
     if (!server.unreadable_key.empty()) {
         reply.problem = "The saved API key cannot be decrypted. Enter it again.";
@@ -307,9 +313,10 @@ RemoteServers::Reply RemoteServers::send(
     httplib::Request request;
     request.method = method;
     request.path = url->path + path;
-    request.headers = {{"Accept", "application/json, text/event-stream"},
+    request.headers = {{"Accept", "application/json, text/event-stream, audio/*"},
                        {"User-Agent", "SnapLLM"}};
     if (!server.cloud) request.set_header(RemoteServers::kViaHeader, via);
+    if (const auto parent = traces::outgoing_parent(); !server.cloud && !parent.empty()) request.set_header("traceparent", parent);
     if (!server.cloud && *cache_wish) request.set_header("Cache-Control", cache_wish);  // It may be another SnapLLM
     if (local_only) request.set_header(RemoteServers::kLocalOnlyHeader, "1");
     if (url->host == "api.anthropic.com" && method == "GET") {  // Its list needs its own headers
@@ -319,10 +326,11 @@ RemoteServers::Reply RemoteServers::send(
     if (!server.api_key.empty()) request.set_header("Authorization", "Bearer " + server.api_key);
     if (!body.empty()) {
         request.body = body;
-        request.set_header("Content-Type", "application/json");
+        request.set_header("Content-Type", content_type);
     }
     request.response_handler = [&](const httplib::Response& response) {
         reply.status = response.status;
+        reply.content_type = response.get_header_value("Content-Type");
         reply.retry_after = read_seconds_header(response.get_header_value("Retry-After"));
         return true;
     };
@@ -791,8 +799,8 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     }
     size_t prompt_bytes = 0;
     for (const auto& message : messages) {
-        prompt_bytes += message.content.size();
-        if (!options.plain) body["messages"].push_back({{"role", message.role}, {"content", message.content}});
+        prompt_bytes += message.content.size() + message.pictures.size() * 4000;  // About 1000 tokens for a picture
+        if (!options.plain) body["messages"].push_back({{"role", message.role}, {"content", openai_content(message)}});
     }
     if (options.plain) {
         body.erase("messages");
@@ -840,71 +848,124 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
     callback("", -1, true);
 }
 
-void RemoteServers::ask(const std::string& model, const std::string& path, json body, size_t bytes,
-                        const char* expected, const std::function<bool(const std::string&, size_t&)>& read,
+void RemoteServers::ask(const std::string& model, const Question& question,
+                        const std::function<Failure(std::string&, const Reply&)>& read,
                         const ChatOptions& options, ChatStats& stats) {
     const auto target = find_target(model, options, stats);
     if (!target) return;
-    body["model"] = target->model;
 
     const auto start = Clock::now();
     std::string received;
     bool too_much = false;
-    const Reply reply = send(target->slot.entry.server, "POST", path,
-                             body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
+    const Reply reply = send(target->slot.entry.server, "POST", question.path, question.body(target->model), via(options),
                              cloud_allowed_, !options.allow_cloud, timeout_seconds_,
                              [&](const char* data, size_t length) {
                                  too_much = received.size() + length > kMaxReplyBytes;
                                  if (!too_much) received.append(data, length);
                                  return !too_much;
-                             });
+                             }, "", question.content_type);
     if (reply.status != 200) return fail(*target, failure_of(reply), stats);
-    const bool valid = reply.complete && read(received, stats.prompt_tokens);
+    const Failure problem = reply.complete ? read(received, reply) : Failure{};
     // Limits must also count for servers that do not report tokens
-    if (stats.prompt_tokens == 0) stats.prompt_tokens = bytes / 4 + 1;
+    if (stats.prompt_tokens == 0) stats.prompt_tokens = question.bytes / 4 + 1;
     if (target->priced) stats.cost = target->priced->cost(stats.prompt_tokens, 0, 0);
-    if (too_much) return fail(*target, {"sent too much data. Send fewer texts at once", 502}, stats);
+    if (too_much) return fail(*target, {"sent too much data. Send less at once", 502}, stats);
     if (!reply.complete) return fail(*target, {"stopped in the middle of the reply", 502, true}, stats);
-    if (!valid) return fail(*target, {std::string("sent something that is not ") + expected, 502, true}, stats);
+    if (!problem.reason.empty()) return fail(*target, problem, stats);
     stats.prefill_ms = elapsed_ms(start);
     chat_worked(target->slot.revision);
 }
 
 void RemoteServers::embed(const std::string& model, const std::vector<std::string>& texts, size_t dimensions,
                           const ChatOptions& options, std::vector<std::vector<float>>& vectors, ChatStats& stats) {
-    json body = {{"model", ""}, {"input", texts}, {"encoding_format", "float"}};
-    if (dimensions > 0) body["dimensions"] = dimensions;
     size_t bytes = 0;
     for (const auto& text : texts) bytes += text.size();
-    ask(model, "/v1/embeddings", std::move(body), bytes, "a list of embeddings",
-        [&](const std::string& reply, size_t& tokens) {
-            return read_embedding_reply(reply, texts.size(), vectors, tokens);
+    ask(model, {"/v1/embeddings", [&](const std::string& name) {
+            json body = {{"model", name}, {"input", texts}, {"encoding_format", "float"}};
+            if (dimensions > 0) body["dimensions"] = dimensions;
+            return dump(body);
+        }, bytes},
+        [&](const std::string& reply, const Reply&) {
+            return read_embedding_reply(reply, texts.size(), vectors, stats.prompt_tokens)
+                ? Failure{} : Failure{"sent something that is not a list of embeddings", 502, true};
         }, options, stats);
 }
 
 void RemoteServers::rank(const std::string& model, const std::string& query, const std::vector<std::string>& documents,
                          size_t max_document_tokens, const ChatOptions& options, std::vector<float>& scores,
                          ChatStats& stats) {
-    json body = {{"model", ""}, {"query", query}, {"documents", documents}, {"top_n", documents.size()},
-                 {"return_documents", false}};
-    if (max_document_tokens > 0) body["max_tokens_per_doc"] = max_document_tokens;
     size_t bytes = 0;
     for (const auto& document : documents) bytes += query.size() + document.size();
-    ask(model, "/v1/rerank", std::move(body), bytes, "a ranking of all documents",
-        [&](const std::string& reply, size_t& tokens) {
-            return read_ranking_reply(reply, documents.size(), scores, tokens);
+    ask(model, {"/v1/rerank", [&](const std::string& name) {
+            json body = {{"model", name}, {"query", query}, {"documents", documents}, {"top_n", documents.size()},
+                         {"return_documents", false}};
+            if (max_document_tokens > 0) body["max_tokens_per_doc"] = max_document_tokens;
+            return dump(body);
+        }, bytes},
+        [&](const std::string& reply, const Reply&) {
+            return read_ranking_reply(reply, documents.size(), scores, stats.prompt_tokens)
+                ? Failure{} : Failure{"sent something that is not a ranking of all documents", 502, true};
+        }, options, stats);
+}
+
+void RemoteServers::transcribe(const std::string& model, const TranscriptionRequest& request, const std::string& file,
+                               const std::string& file_name, const ChatOptions& options, Transcript& transcript,
+                               ChatStats& stats) {
+    // Servers recognise the format by the ending. The name itself is nobody's business
+    std::string ending = file_name.substr(std::min(file_name.rfind('.'), file_name.size() - 1) + 1);
+    if (ending.empty() || ending.size() > 5 || !std::all_of(ending.begin(), ending.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        })) ending = "wav";
+    const httplib::MultipartFormDataWriter form;
+    ask(model, {"/v1/audio/transcriptions", [&](const std::string& name) {
+            httplib::UploadFormDataItems items = {{"model", name, "", ""},
+                                                  {"response_format", request.needs_times() ? "verbose_json" : "json", "", ""}};
+            if (request.needs_times()) items.push_back({"timestamp_granularities[]", "segment", "", ""});
+            if (!request.language.empty()) items.push_back({"language", request.language, "", ""});
+            if (!request.prompt.empty()) items.push_back({"prompt", request.prompt, "", ""});
+            if (request.temperature > 0.0) items.push_back({"temperature", dump(request.temperature), "", ""});
+            items.push_back({"file", file, "recording." + ending, "application/octet-stream"});
+            return form.serialize(items);
+        }, request.prompt.size(), form.content_type()},
+        [&](const std::string& reply, const Reply&) -> Failure {
+            std::string error;
+            if (read_transcription_reply(reply, request.needs_times(), transcript, stats.prompt_tokens, stats.generated_tokens, error)) return {};
+            return {error, 502};
+        }, options, stats);
+}
+
+void RemoteServers::speak(const std::string& model, const SpeechRequest& request, const ChatOptions& options,
+                          std::string& sound, std::string& type, ChatStats& stats) {
+    ask(model, {"/v1/audio/speech", [&](const std::string& name) {
+            json body = {{"model", name}, {"input", request.input}};
+            for (const auto& [field, value] : {std::pair{"voice", &request.voice}, {"language", &request.language},
+                                               {"instructions", &request.instructions}, {"response_format", &request.format}}) {
+                if (!value->empty()) body[field] = *value;
+            }
+            if (request.speed != 1.0) body["speed"] = request.speed;
+            return dump(body);
+        }, request.input.size()},
+        [&](std::string& reply, const Reply& about) -> Failure {
+            // A browser could run other types
+            type = sound_type(about.content_type);
+            if (type.empty() || reply.empty()) return {"sent something that is not a sound", 502, true};
+            sound = std::move(reply);
+            return {};
         }, options, stats);
 }
 
 std::optional<double> RemoteServers::highest_cost(const std::string& model, size_t texts, size_t bytes,
-                                                  int max_tokens) const {
+                                                  int max_tokens, size_t pictures) const {
     const auto entry = server_of(model);
     if (!entry || !entry->server.cloud) return std::nullopt;
     const std::string name = model.substr(entry->server.name.size() + 1);
     for (const auto& priced : entry->server.cloud_models) {
         // Text rarely has more than one token for every two bytes
         if (priced.name == name) {
-            return priced.cost((bytes + texts * 16) / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens)));
+            const double picture = priced.cost(5000, 0, 0);
+            return priced.cost((bytes + texts * 16) / 2 + 1, 0, static_cast<size_t>(std::max(0, max_tokens))) +
+                   // Cheap models can count ten times as many tokens for a picture, which costs less than a cent
+                   (picture > 0.0 ? std::max(picture, 0.01) : 0.0) * static_cast<double>(pictures);
         }
     }
     return 0.0;  // Refused later

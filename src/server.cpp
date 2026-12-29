@@ -20,12 +20,14 @@
 #include <unistd.h>
 #endif
 
+#include "snapllm/cpu_threads.h"
 #include "snapllm/server.h"
 #include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/reply_parser.h"
 #include "snapllm/server_security.h"
+#include "snapllm/chat_pictures.h"
 #include "snapllm/tool_messages.h"
 #include "snapllm/answer_format.h"
 #include "snapllm/embedding_request.h"
@@ -47,7 +49,6 @@ namespace fs = std::filesystem;
 
 #ifdef SNAPLLM_HAS_MULTIMODAL
 #include "snapllm/multimodal_bridge.h"
-#include "stb_image.h"  // For decoding base64 images in vision endpoint
 #include "gguf.h"
 #endif
 
@@ -796,6 +797,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
+    speech_ = std::make_unique<SpeechEngine>();
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
     remote_->set_cloud_allowed(config_.cloud_providers);
@@ -848,6 +850,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         return alert_situation();
     });
 
+    traces_ = std::make_unique<traces::Exporter>(access_dir / "traces.json",
+        json{{"service.name", "snapllm"}, {"service.version", SNAPLLM_VERSION}, {"service.instance.id", instance_id_}}, *secrets_);
+    traces_->start();
+
     setup_middleware();
     setup_routes();
 }
@@ -856,6 +862,10 @@ SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
     alerts_->stop();
+    traces_->stop();
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    get_multimodal_bridge()->unload();  // At the end of the program the graphics library may be gone first
+#endif
 }
 
 // ============================================================================
@@ -898,6 +908,7 @@ void SnapLLMServer::record_usage(const Caller& caller, const std::string& model_
                                  const UsageAmount& amount) {
     if (model_id.empty()) return;
     usage_->record(caller.key_id, model_id, amount, caller.limits.team);
+    trace_usage(model_id, amount);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     auto& metrics = model_metrics_[model_id];
     metrics.requests += amount.requests;
@@ -1082,10 +1093,13 @@ std::vector<std::string> SnapLLMServer::text_models(bool with_cloud) const {
 ModelChoice SnapLLMServer::pick_text_models(
     const RouteRequest& request, const Caller& caller, httplib::Response& res, bool local_only,
     bool with_cloud) {
-    const auto loaded = local_only ? manager_->get_loaded_models() : text_models(with_cloud);
+    auto loaded = local_only ? manager_->get_loaded_models() : text_models(with_cloud);
+    const std::string seeing = request.chat ? vision_model() : std::string();
+    if (!seeing.empty()) loaded.push_back(seeing);
     if (request.requested_model.empty()) {
         const auto automatic = choose_scheduled_model(request, caller);
         if (automatic.accepted) return {{automatic.model}, {}, {}, {}};
+        if (!seeing.empty() && caller.may_use(seeing)) return {{seeing}, {}, {}, {}};
         // The key may be allowed to use routes instead of models
         for (const auto* limits : {&caller.limits, caller.team ? &caller.team->limits : nullptr}) {
             if (!limits) continue;
@@ -1106,6 +1120,11 @@ ModelChoice SnapLLMServer::pick_text_models(
                             "/v1/completions, /v1/responses, /v1/messages, /v1/embeddings and /v1/rerank", "route_rejected", 422);
             return {};
         }
+        if (const auto kind = speech_->find(request.requested_model); kind && caller.may_use(request.requested_model)) {
+            send_error(res, "The model '" + request.requested_model + "' is for speech. Use it with /v1/audio/" +
+                                (*kind == SpeechKind::Listens ? "transcriptions" : "speech"), "route_rejected", 422);
+            return {};
+        }
         if (!with_cloud && choice.problem == ModelChoice::Problem::NotLoaded &&
             !resolve_model(request.requested_model, text_models(), caller).models.empty()) {
             send_error(res, "This API key may not use models of cloud providers", "permission_error", 403);
@@ -1120,6 +1139,10 @@ ModelChoice SnapLLMServer::pick_text_models(
     std::vector<std::string> models;
     std::string error;
     for (const auto& model : choice.models) {
+        if (!seeing.empty() && model == seeing && !manager_->is_loaded(model)) {
+            models.push_back(model);
+            continue;
+        }
         if (!manager_->is_loaded(model) && remote_->has(model)) {
             if (request.modality == "text" || request.modality == "chat" || request.modality == "embedding" ||
                 request.modality == "ranking") models.push_back(model);
@@ -1152,6 +1175,43 @@ ModelChoice SnapLLMServer::pick_text_models(
     return choice;
 }
 
+std::string SnapLLMServer::vision_model() const {
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    return get_multimodal_bridge()->get_model_name();
+#else
+    return {};
+#endif
+}
+
+void SnapLLMServer::see(const std::string& name, const std::vector<ChatMessageData>& messages, const TokenCallback& callback,
+                        const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted) {
+#ifdef SNAPLLM_HAS_MULTIMODAL
+    get_multimodal_bridge()->chat(name, messages, callback, options, stats, wanted);
+#else
+    (void)messages, (void)callback, (void)options, (void)wanted;
+    stats.error = "The model '" + name + "' is not loaded";
+    stats.error_status = 503;
+#endif
+}
+
+bool SnapLLMServer::keep_seeing_models(ModelChoice& choice, const std::string& requested, const Caller& caller,
+                                       httplib::Response& res) {
+    // What models of other servers can do is not known here. They refuse pictures themselves
+    choice.models.erase(std::remove_if(choice.models.begin(), choice.models.end(), [&](const std::string& name) {
+        return manager_->is_loaded(name);
+    }), choice.models.end());
+    if (!choice.models.empty()) return true;
+    const std::string seeing = vision_model();
+    if (requested.empty() && !seeing.empty() && caller.may_use(seeing)) {
+        choice.models = {seeing};
+        return true;
+    }
+    send_error(res, (requested.empty() ? "The active model" : "The model '" + requested + "'") +
+                        " cannot see pictures. Load a vision model with its mmproj file" +
+                        (seeing.empty() || !caller.may_use(seeing) ? "" : ", or use '" + seeing + "'"), "route_rejected", 422);
+    return false;
+}
+
 void SnapLLMServer::run_with_fallback(
     const ModelChoice& choice, const std::string& preferred, uint64_t turn, const Attempt& attempt,
     const ChatOptions& options, ChatStats& stats, std::string& model) {
@@ -1164,7 +1224,13 @@ void SnapLLMServer::run_with_fallback(
         const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
         stats = {};
         bool wrote = false;
-        const auto mark = [&wrote] { wrote = true; };
+        std::optional<std::chrono::steady_clock::time_point> first_word;
+        const std::string span = trace_model_started();
+        const auto began = std::chrono::steady_clock::now();
+        const auto mark = [&] {
+            wrote = true;
+            first_word = std::chrono::steady_clock::now();
+        };
         const bool remote = !manager_->is_loaded(model) && remote_->server_of(model);
         if (attempt.begin && attempt.begin(model, remote, mark)) {
             // Answered or refused
@@ -1172,7 +1238,7 @@ void SnapLLMServer::run_with_fallback(
             std::shared_ptr<void> reserved;
             std::string refusal;
             if (const auto cost = remote_->highest_cost(model, attempt.texts, place_of(model, true) == guardrails::Place::Cloud ? attempt.bytes() : 0,
-                                                         attempt.max_tokens)) {
+                                                         attempt.max_tokens, attempt.pictures)) {
                 const auto server = remote_->server_of(model);
                 reserved = usage_->reserve({options.owner, options.cost_per_month, options.team, options.team_cost_per_month},
                                            server ? server->server.name : "",
@@ -1192,6 +1258,7 @@ void SnapLLMServer::run_with_fallback(
             const InferenceGateGuard gate_guard(true, [this, group = model] { release_inference_gate(group); });
             attempt.run(model, false, mark);
         }
+        trace_model_ended(span, attempt, model, remote, began, first_word, stats);
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
@@ -1207,6 +1274,13 @@ void SnapLLMServer::run_with_fallback(
         }
         return false;
     };
+    /// Nobody waits for the reply, so no other model has to do the work, or gets to see the request.
+    const auto client_left = [&] {
+        if (stats.error_status != 499 && (!attempt.wanted || attempt.wanted())) return false;
+        stats.error = "The client has gone";
+        stats.error_status = 499;
+        return true;
+    };
 
     std::vector<std::string> models;
     {
@@ -1218,6 +1292,7 @@ void SnapLLMServer::run_with_fallback(
     std::vector<std::string> again;
     for (size_t i = 0; i < models.size(); ++i) {
         if (i > 0) {
+            if (client_left()) return;
             model = models[i];
             model_request_started(model);
         }
@@ -1228,6 +1303,7 @@ void SnapLLMServer::run_with_fallback(
     if (!again.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         for (const auto& name : again) {
+            if (client_left()) return;
             model = name;
             model_request_started(model);
             if (try_model()) return;
@@ -1246,6 +1322,7 @@ void SnapLLMServer::chat_with_fallback(
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
+    if (options.plain) attempt.operation = "text_completion";
     attempt.max_tokens = options.max_tokens;
     std::vector<std::string_view> texts;
     for (const auto& message : messages) texts.push_back(message.content);
@@ -1257,6 +1334,7 @@ void SnapLLMServer::chat_with_fallback(
         if (const auto* masked = guard.masked()) for (const auto& text : *masked) masked_bytes += text.size();
         return std::max(bytes, masked_bytes);
     };
+    attempt.pictures = count_pictures(messages);
     std::vector<ChatMessageData> masked;
     const std::vector<ChatMessageData>* usable = &messages;
     ChatOptions checked = options;
@@ -1319,6 +1397,9 @@ void SnapLLMServer::chat_with_fallback(
             return callback(token, token_id, is_done);
         };
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
+        else if (!manager_->is_loaded(name) && vision_model() == name) {
+            see(name, *usable, guarded, checked, stats, [&] { return callback("", -1, false); });
+        }
         else manager_->chat(name, *usable, guarded, checked, stats);
         if (!stats.error.empty()) return;
         if (share) placement_.remember(place, name);
@@ -1458,6 +1539,7 @@ bool SnapLLMServer::start() {
 void SnapLLMServer::stop() {
     if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
     alerts_->cancel();                 // A test could wait for a webhook
+    traces_->cancel();
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -1488,13 +1570,14 @@ void SnapLLMServer::setup_middleware() {
          "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; "
          "img-src 'self' blob: data: http://localhost:* http://127.0.0.1:*; "
          "style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; "
-         "worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
+         "media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
          "base-uri 'self'; form-action 'self'"},
         {"X-Frame-Options", "DENY"},
         {"X-Content-Type-Options", "nosniff"},
         {"Referrer-Policy", "no-referrer"}});
     svr_->set_pre_routing_handler([](const httplib::Request&, httplib::Response& res) {
         current_key_id.clear();
+        traces::active().reset();
         res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
         return httplib::Server::HandlerResponse::Unhandled;
     });
@@ -1503,6 +1586,7 @@ void SnapLLMServer::setup_middleware() {
         recorder_.request(req.method, req.path, res.status);
         // The status of a stream is sent before anything can fail, so streams count that themselves
         if (is_model_endpoint(req.method, req.path)) count_model_failure(res.status);
+        end_trace(res);
     });
 
     // Exception handler
@@ -1561,6 +1645,13 @@ Caller SnapLLMServer::with_team(Caller caller) const {
     return caller;
 }
 
+static bool is_context_question(const httplib::Request& req) {
+    static constexpr std::string_view kStart = "/api/v1/contexts/", kEnd = "/query";
+    const std::string_view path = req.path;
+    return req.method == "POST" && path.size() > kStart.size() + kEnd.size() && path.substr(0, kStart.size()) == kStart &&
+           path.substr(path.size() - kEnd.size()) == kEnd;
+}
+
 bool SnapLLMServer::authorize_request(
     const httplib::Request& req,
     httplib::Response& res,
@@ -1583,7 +1674,7 @@ bool SnapLLMServer::authorize_request(
             return false;
         }
         res.set_header("Access-Control-Allow-Origin", origin);
-        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-SnapLLM-Saved-Reply");
+        res.set_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-SnapLLM-Saved-Reply, X-SnapLLM-Model");
         res.set_header("Vary", "Origin");
     }
 
@@ -1609,6 +1700,7 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     current_key_id = caller.key_id;
+    if (is_model_endpoint(req.method, req.path) || is_context_question(req)) begin_trace(req, res, caller);
     if (!role_allows(caller.role, req.method, req.path)) {
         const bool person = sign_on_->person(caller.key_id).has_value();
         send_error(res, std::string(person ? "Your role (" : "The role of this API key (") + role_name(caller.role) +
@@ -1716,6 +1808,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_guardrails_test(req, res);
         return true;
     }
+    if (path == "/api/v1/traces") {
+        handle_traces_save(req, res);
+        return true;
+    }
+    if (path == "/api/v1/traces/test") {
+        handle_traces_test(req, res);
+        return true;
+    }
     if (path == "/api/v1/alerts") {
         handle_alerts_save(req, res);
         return true;
@@ -1792,6 +1892,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/v1/images/generations") {
         handle_images(req, res);
+        return true;
+    }
+    if (path == "/v1/audio/transcriptions") {
+        handle_transcription(req, res);
+        return true;
+    }
+    if (path == "/v1/audio/speech") {
+        handle_speech(req, res);
         return true;
     }
     if (path == "/v1/rerank" || path == "/v2/rerank") {
@@ -1882,6 +1990,7 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/teams/", "team.delete"},
     {"POST", "/api/v1/guardrails", "guardrails.save"},
     {"DELETE", "/api/v1/saved-replies", "saved_replies.clear"},
+    {"POST", "/api/v1/traces", "traces.save"},
     {"POST", "/api/v1/alerts", "alerts.save"},
     {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
     {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
@@ -1981,6 +2090,11 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         }
         // Not the words, since more people can read the log
         if (body.contains("words") && body["words"].is_array()) add(std::to_string(body["words"].size()) + " words");
+        return changes;
+    }
+    if (action == "traces.save") {  // Never the headers, which can have an API key
+        std::string changes = body.contains("enabled") && body["enabled"].is_boolean() ? (body["enabled"].get<bool>() ? "on" : "off") : "changed";
+        if (body.contains("url") && body["url"].is_string()) changes += ", to " + alerts::shown_address(body["url"].get<std::string>());
         return changes;
     }
     if (action == "alerts.save") {
@@ -2316,6 +2430,10 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_guardrails_get(req, res);
     });
+    svr_->Get("/api/v1/traces", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_traces_get(req, res);
+    });
     svr_->Get("/api/v1/alerts", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_alerts_get(req, res);
@@ -2486,6 +2604,12 @@ void SnapLLMServer::setup_routes() {
             LogLine() << "[Server] Unloaded vision model: " << name << std::endl;
         }
 #endif
+
+        if (const auto kind = unloaded ? std::nullopt : speech_->find(name)) {
+            unloaded = speech_->unload(name);
+            model_type = *kind == SpeechKind::Listens ? "transcription" : "speech";
+            LogLine() << "[Server] Unloaded speech model: " << name << std::endl;
+        }
 
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded) {
@@ -2658,6 +2782,8 @@ void SnapLLMServer::handle_models_openai(const httplib::Request& req, httplib::R
         return;
     }
     auto models = via.empty() ? text_models(may_use_cloud(caller, req)) : manager_->get_loaded_models();
+    for (auto& name : speech_models()) models.push_back(std::move(name));
+    if (auto name = vision_model(); !name.empty()) models.push_back(std::move(name));
     std::string current = manager_->get_current_model();
     int64_t timestamp = get_timestamp();
 
@@ -2767,6 +2893,15 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
         }
     }
 
+    for (const auto& model : speech_->models()) {
+        const char* type = model.kind == SpeechKind::Listens ? "transcription" : "speech";
+        if (!caller.may_use(model.name) || (!type_filter.empty() && type_filter != type)) continue;
+        models_array.push_back({
+            {"id", model.name}, {"name", model.name}, {"type", type}, {"active", false},
+            {"status", "loaded"}, {"engine", "mtmd"}, {"device", model.on_gpu ? "gpu" : "cpu"}
+        });
+    }
+
 #ifdef SNAPLLM_HAS_DIFFUSION
     // Add diffusion models (from shared DiffusionBridge)
     auto* diffusion_bridge_ptr = get_diffusion_bridge(config_.workspace_root);
@@ -2860,7 +2995,8 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
             return std::nullopt;
         }
     }
-    const ModelChoice usable_models = pick_text_models(
+    route_request.chat = true;
+    ModelChoice usable_models = pick_text_models(
         route_request, caller, res, false, may_use_cloud(caller, req));
     if (usable_models.models.empty()) return std::nullopt;
     ToolRequest tool_request;
@@ -2953,6 +3089,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
         send_error(res, validation_error);
         return std::nullopt;
     }
+    if (count_pictures(chat_messages) > 0 && !keep_seeing_models(usable_models, model, caller, res)) return std::nullopt;
 
     json sources;                    // Passages of documents that the model gets
     if (body.contains("collection") && !body["collection"].is_null()) {
@@ -3539,6 +3676,8 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     bill_to(options, caller, req);
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
+    attempt.operation = "embeddings";
+    attempt.wanted = [&req] { return !req.is_connection_closed(); };
     attempt.texts = texts.size();
     auto guard = guardrails_->check({texts.begin(), texts.end()});
     attempt.bytes = [&] {
@@ -3566,6 +3705,10 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
     run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
                       attempt, options, stats, model);
+}
+
+bool SnapLLMServer::came_in_circle(const httplib::Request& req) const {
+    return is_circle(req.get_header_value(RemoteServers::kViaHeader), instance_id_);
 }
 
 void SnapLLMServer::handle_embeddings(const httplib::Request& req, httplib::Response& res) {
@@ -3624,6 +3767,8 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = documents.size();
+    attempt.operation = "rerank";
+    attempt.wanted = [&req] { return !req.is_connection_closed(); };
     std::vector<std::string_view> texts(documents.begin(), documents.end());
     texts.push_back(query);
     auto guard = guardrails_->check(std::move(texts));
@@ -3732,7 +3877,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         }
         RouteRequest route_request;
         route_request.requested_model = model;
-        const ModelChoice usable_models = pick_text_models(
+        route_request.chat = true;
+        ModelChoice usable_models = pick_text_models(
             route_request, caller, res, false, may_use_cloud(caller, req));
         if (usable_models.models.empty()) return;
         bool stream = body.value("stream", false);
@@ -3878,9 +4024,10 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }
 
                 // Anthropic content can be string or array of content blocks
-                std::string content;
+                ChatMessageData message{role, "", {}};
+                std::string& content = message.content;
                 if (msg["content"].is_string()) {
-                    content = msg["content"].get<std::string>();
+                    content = without_marks(msg["content"].get<std::string>());
                 } else if (msg["content"].is_array()) {
                     if (msg["content"].size() > limits::kMaximumMessages) {
                         send_error(res, "Too many content blocks in a message");
@@ -3903,14 +4050,13 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                                 send_error(res, validation_error);
                                 return;
                             }
-                            content += text;
+                            content += without_marks(std::move(text));
                         } else if (block_type == "image") {
-                            send_error(
-                                res,
-                                "Image content blocks are not supported by the Messages endpoint",
-                                "not_supported",
-                                501);
-                            return;
+                            if (role != "user") validation_error = "Only messages of the user can have pictures";
+                            if (role != "user" || !add_picture_block(block, message, validation_error)) {
+                                send_error(res, validation_error);
+                                return;
+                            }
                         } else if (block_type == "tool_use") {
                             // Assistant's tool call
                             std::string tool_name = block.value("name", "");
@@ -3918,13 +4064,17 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                             content += tool_call_text(tool_name, tool_input);
                         } else if (block_type == "tool_result") {
                             // User's tool result
-                            std::string tool_content;
-                            if (block.contains("content") &&
-                                !read_text_content(block["content"], tool_content)) {
-                                send_error(res, "Tool result 'content' must be a string or an array of text blocks");
+                            ChatMessageData found;
+                            if (block.contains("content") && !read_content(block["content"], found, validation_error)) {
+                                send_error(res, validation_error);
                                 return;
                             }
-                            content += tool_result_text(tool_content);
+                            if (role != "user" && !found.pictures.empty()) {
+                                send_error(res, "Only messages of the user can have pictures");
+                                return;
+                            }
+                            content += tool_result_text(found.content);
+                            message.pictures.insert(message.pictures.end(), found.pictures.begin(), found.pictures.end());
                         }
                     }
                 } else {
@@ -3938,8 +4088,14 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 }
                 prompt_bytes += content.size();
 
-                chat_messages.push_back({role, content});
+                chat_messages.push_back(std::move(message));
+                if (count_pictures(chat_messages) > kMaximumChatPictures) {
+                    send_error(res, "A request can have at most " + std::to_string(kMaximumChatPictures) + " pictures");
+                    return;
+                }
             }
+            if (count_pictures(chat_messages) > 0 &&
+                !keep_seeing_models(usable_models, body.contains("model") ? model : "", caller, res)) return;
         } else {
             json error = {
                 {"type", "error"},
@@ -4059,6 +4215,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                         [&](const std::string& token, int /*token_id*/, bool is_done) {
                             if (!wanted(sink, stats)) return false;
                             if (!stats.error.empty()) return true;  // Reported below
+                            if (token.empty() && !is_done) return true;  // Only asks whether to go on
                             start_message();
                             std::string text = utf8.push(token);
                             if (is_done) text += utf8.finish();
@@ -4695,12 +4852,16 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             detected_type = ModelType::IMAGE_DIFFUSION;
         } else if (model_type_str == "vision" || model_type_str == "vl") {
             detected_type = ModelType::MULTIMODAL_VL;
+        } else if (model_type_str == "transcription") {
+            detected_type = ModelType::AUDIO_STT;
+        } else if (model_type_str == "speech") {
+            detected_type = ModelType::AUDIO_TTS;
         } else if (model_type_str == "video") {
             detected_type = ModelType::VIDEO_DIFFUSION;
         } else {
             send_error(
                 res,
-                "'model_type' must be auto, llm, text, embedding, diffusion, sd, vision, vl, or video");
+                "'model_type' must be auto, llm, text, embedding, diffusion, sd, vision, vl, transcription, speech, or video");
             return;
         }
 
@@ -4726,9 +4887,24 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             send_error(res, "Vision projector not found: " + mmproj_path, "not_found", 404);
             return;
         }
+        const bool wants_speech = detected_type == ModelType::AUDIO_STT || detected_type == ModelType::AUDIO_TTS;
+        if (const auto kind = mmproj_path.empty() ? std::nullopt : SpeechEngine::kind_of(mmproj_path)) {
+            load_speech_model({name, path, mmproj_path}, *kind, requested_gpu_layers, body, res);
+            return;
+        }
+        if (wants_speech) {
+            send_error(res, mmproj_path.empty() ? "Models for speech have a second file. Name it in 'mmproj_path'"
+                                                : "The file in 'mmproj_path' is not one for speech");
+            return;
+        }
+        if (speech_->find(name)) {
+            send_error(res, "A speech model with this name is loaded. Choose another name, or unload it first",
+                       "name_in_use", 409);
+            return;
+        }
 #ifdef SNAPLLM_HAS_MULTIMODAL
         if (!mmproj_path.empty()) {
-            std::string proj_type = read_mmproj_projector_type(mmproj_path);
+            const std::string proj_type = read_mmproj_projector_type(mmproj_path);
             if (!proj_type.empty() && !is_supported_projector_type(proj_type)) {
                 std::string supported = format_supported_projector_types();
                 send_error(
@@ -4742,6 +4918,12 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             }
         }
 #endif
+        const bool sees = !mmproj_path.empty() && detected_type == ModelType::MULTIMODAL_VL;
+        if (sees ? manager_->is_loaded(name) : vision_model() == name) {
+            send_error(res, std::string(sees ? "A text model" : "A vision model") +
+                                " with this name is loaded. Choose another name, or unload it first", "name_in_use", 409);
+            return;
+        }
 
         LogLine() << "[Server] Loading model '" << name << "' from " << path << std::endl;
         LogLine() << "[Server] Model type string: '" << model_type_str << "'" << std::endl;
@@ -4806,7 +4988,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
         {
 #ifdef SNAPLLM_HAS_MULTIMODAL
             // Check if this is a vision/multimodal model with projector
-            if (!mmproj_path.empty() && detected_type == ModelType::MULTIMODAL_VL) {
+            if (sees) {
                 LogLine() << "[Server] Routing to MultimodalBridge (vision model)..." << std::endl;
                 auto* multimodal_bridge = get_multimodal_bridge();
 
@@ -4823,7 +5005,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                         body, "n_gpu_layers", requested_gpu_layers, -1, 999,
                         multimodal_gpu_layers, validation_error) ||
                     !read_bounded_integer(
-                        body, "ctx_size", 4096, 128, 131072,
+                        body, "ctx_size", 8192, 128, 131072,
                         multimodal_context_size, validation_error) ||
                     !read_bounded_integer(
                         body, "n_threads", 4, 1, 256,
@@ -4921,6 +5103,42 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
     }
 }
 
+void SnapLLMServer::load_speech_model(const SpeechFiles& files, SpeechKind kind, int gpu_layers,
+                                      const json& body, httplib::Response& res) {
+    int threads = 4;
+    std::string error;
+    if (!read_bounded_integer(body, "n_threads", 4, 1, 256, threads, error)) {
+        send_error(res, error);
+        return;
+    }
+    if (manager_->is_loaded(files.name)) {
+        send_error(res, "A model with this name is loaded. Choose another name, or unload it first", "name_in_use", 409);
+        return;
+    }
+    // A model that speaks is tried at once, which needs its turn like every request
+    if (!acquire_inference_gate(config_.timeout_seconds * 1000, files.name)) {
+        send_error(res, "Server busy - too many concurrent inference requests. Please retry.", "server_busy", 503);
+        return;
+    }
+    const InferenceGateGuard gate_guard(true, [&] { release_inference_gate(files.name); });
+    const auto start = std::chrono::steady_clock::now();
+    manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
+    error = speech_->load(files.name, files.path, files.projector_path, gpu_layers, inference_threads(threads));
+    if (!error.empty()) {
+        LogLine(std::cerr) << "[Server] Speech model '" << files.name << "': " << error << std::endl;
+        send_error(res, error, "load_failed", 422);
+        return;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    LogLine() << "[Server] Speech model '" << files.name << "' loaded in " << ms << "ms" << std::endl;
+    send_json(res, dump_response({
+        {"status", "success"}, {"message", "Model loaded: " + files.name}, {"model", files.name},
+        {"model_type", model_type_to_string(kind == SpeechKind::Listens ? ModelType::AUDIO_STT : ModelType::AUDIO_TTS)},
+        {"load_time_ms", ms}, {"cache_only", false},
+        {"strategy", gpu_layers == 0 ? "cpu" : (gpu_layers == 999 ? "gpu" : "auto")},
+        {"n_gpu_layers", gpu_layers}, {"active", false}}), 201);
+}
+
 void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Response& res) {
     try {
         json body = json::parse(req.body);
@@ -4939,7 +5157,7 @@ void SnapLLMServer::handle_switch_model(const httplib::Request& req, httplib::Re
         }
 
         const ModelType made_for = manager_->get_model_type(name);
-        if (made_for == ModelType::EMBEDDING || made_for == ModelType::RANKING) {
+        if (made_for == ModelType::EMBEDDING || made_for == ModelType::RANKING || speech_->find(name)) {
             send_error(res, "The model '" + name + "' cannot write text, so it cannot be the active model",
                        "invalid_request_error", 422);
             return;
@@ -5014,6 +5232,12 @@ void SnapLLMServer::handle_unload_model(const httplib::Request& req, httplib::Re
             LogLine() << "[Server] Unloaded vision model: " << name << std::endl;
         }
 #endif
+
+        if (const auto kind = unloaded ? std::nullopt : speech_->find(name)) {
+            unloaded = speech_->unload(name);
+            model_type = *kind == SpeechKind::Listens ? "transcription" : "speech";
+            LogLine() << "[Server] Unloaded speech model: " << name << std::endl;
+        }
 
         // If not a diffusion or vision model, try unloading from LLM manager
         if (!unloaded && manager_->is_loaded(name)) {
@@ -6085,11 +6309,12 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             send_error(res, validation_error);
             return;
         }
-        MultimodalSamplingParams sampling;
-        if (!read_bounded_float(body, "temperature", sampling.temperature, 0.0, 2.0, sampling.temperature, validation_error) ||
-            !read_bounded_float(body, "top_p", sampling.top_p, 0.0, 1.0, sampling.top_p, validation_error) ||
-            !read_bounded_integer(body, "top_k", sampling.top_k, 0, 1000, sampling.top_k, validation_error) ||
-            !read_bounded_float(body, "repeat_penalty", sampling.repeat_penalty, 0.0, 10.0, sampling.repeat_penalty, validation_error)) {
+        ChatOptions options;
+        options.max_tokens = max_tokens;
+        if (!read_bounded_float(body, "temperature", 0.7, 0.0, 2.0, options.temperature, validation_error) ||
+            !read_bounded_float(body, "top_p", 0.9, 0.0, 1.0, options.top_p, validation_error) ||
+            !read_bounded_integer(body, "top_k", 40, 0, 1000, options.top_k, validation_error) ||
+            !read_bounded_float(body, "repeat_penalty", 1.1, 0.0, 10.0, options.repeat_penalty, validation_error)) {
             send_error(res, validation_error);
             return;
         }
@@ -6108,86 +6333,40 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
             return;
         }
 
-        // Decode all images and prepare inputs
-        std::vector<ImageInput> images;
-        for (const auto& img_b64 : image_data_list) {
-            auto decoded = limits::decode_base64_strict(img_b64);
-            if (!decoded || decoded->empty()) {
-                send_error(res, "Failed to decode base64 image data");
-                return;
-            }
-            std::vector<uint8_t> img_bytes = std::move(*decoded);
-
-            int width = 0;
-            int height = 0;
-            int channels = 0;
-            if (!stbi_info_from_memory(
-                    img_bytes.data(), static_cast<int>(img_bytes.size()),
-                    &width, &height, &channels) ||
-                !limits::is_valid_decoded_image_dimensions(width, height)) {
-                send_error(res, "Decoded image dimensions exceed the request limits");
-                return;
-            }
-
-            // Use stb_image to decode PNG/JPG to RGB
-            unsigned char* rgb_data = stbi_load_from_memory(
-                img_bytes.data(), static_cast<int>(img_bytes.size()),
-                &width, &height, &channels, 3  // Force RGB
-            );
-
-            if (!rgb_data) {
-                send_error(res, "Failed to decode image format. Supported: PNG, JPG, WebP");
-                return;
-            }
-
-            // Create ImageInput
-            ImageInput img_input;
-            img_input.width = width;
-            img_input.height = height;
-            img_input.data.assign(rgb_data, rgb_data + (width * height * 3));
-            images.push_back(std::move(img_input));
-
-            stbi_image_free(rgb_data);
-        }
-
         if (!guard_local({&prompt}, res)) return;
-        // Add image marker to prompt if not present
-        std::string full_prompt = prompt;
-        std::string marker = multimodal_bridge->get_image_marker();
-        if (!marker.empty() && full_prompt.find(marker) == std::string::npos) {
-            // Prepend marker for each image
-            for (size_t i = 0; i < images.size(); i++) {
-                full_prompt = marker + "\n" + full_prompt;
+        ChatMessageData message{"user", "", {}};
+        for (const auto& image : image_data_list) {
+            if (!add_picture(image, message, validation_error)) {
+                send_error(res, validation_error);
+                return;
             }
         }
+        message.content += "\n" + without_marks(prompt);
 
-        auto start_time = std::chrono::high_resolution_clock::now();
-        MultimodalResult result = multimodal_bridge->generate(full_prompt, images, sampling, max_tokens);
-        auto end_time = std::chrono::high_resolution_clock::now();
-
-        double generation_time = std::chrono::duration<double>(end_time - start_time).count();
-
-        if (!result.success) {
-            send_error(res, result.error_message, "generation_failed", 500);
+        std::string answer;
+        ChatStats stats;
+        multimodal_bridge->chat(vision_model, {message}, [&](const std::string& token, int, bool) {
+            answer += token;
+            return !req.is_connection_closed();
+        }, options, stats, [&] { return !req.is_connection_closed(); });
+        if (!stats.error.empty()) {
+            send_error(res, stats.error, stats.error_status < 500 ? "invalid_request_error" : "generation_failed", stats.error_status);
             return;
         }
-
-        json response = {
-            {"status", "success"},
-            {"response", result.response},
-            {"model", vision_model},
-            {"generation_time_s", generation_time},
-            {"tokens_per_second", result.tokens_per_second}
-        };
-
-        total_tokens_ += result.tokens_generated;
+        total_tokens_ += stats.generated_tokens;
         UsageAmount used;
         used.requests = 1;
-        used.input_tokens = static_cast<uint64_t>(result.prompt_tokens);
-        used.output_tokens = static_cast<uint64_t>(result.tokens_generated);
-        used.latency_ms = generation_time * 1000.0;
+        used.input_tokens = stats.prompt_tokens;
+        used.output_tokens = stats.generated_tokens;
+        used.latency_ms = stats.prefill_ms + stats.generation_ms;
         record_usage(caller, vision_model, used);
-        send_json(res, dump_response(response));
+        send_json(res, dump_response({
+            {"status", "success"},
+            {"response", answer},
+            {"model", vision_model},
+            {"generation_time_s", used.latency_ms / 1000.0},
+            {"tokens_per_second", stats.generation_ms > 0.0 ? static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms : 0.0}
+        }));
 
     } catch (const json::exception&) {
         send_error(res, "Invalid JSON request body");

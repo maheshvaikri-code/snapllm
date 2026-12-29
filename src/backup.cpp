@@ -4,6 +4,7 @@
 #include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
 #include "snapllm/guardrails.h"
+#include "snapllm/trace_format.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
@@ -142,6 +143,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "traces") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = traces::write(traces::read(content, secrets), secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     if (part == "guardrails") {
         try {
             return guardrails::write(guardrails::read(content));
@@ -176,7 +188,7 @@ Backup::~Backup() {
 
 std::optional<size_t> Backup::count(const std::string& part) const {
     const auto found = parts.find(part);
-    if (found == parts.end() || part == "settings") return std::nullopt;
+    if (found == parts.end() || part == "settings" || part == "traces") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
     const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys"
                      : part == "alerts" ? "webhooks" : part == "guardrails" ? "words" : part.c_str();
@@ -226,6 +238,13 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = alerts::write_plain(settings);
             }
+            if (part == "traces") {
+                const auto settings = traces::read(content, secrets);
+                if (!settings.unreadable_headers.empty()) {
+                    throw Failure("The headers for traces cannot be decrypted. Enter them again first.");
+                }
+                content = traces::write_plain(settings);
+            }
             if (part == "document_keys") content = DocumentKeys::to_backup(content, secrets);
             const json parsed = json::parse(content, nullptr, false);
             if (!parsed.is_object()) throw Failure(file.filename().string() + " is damaged");
@@ -248,7 +267,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json, sign_on.json, alerts.json or document_keys.json is damaged";  // Only reading them throws something else
+        error = "servers.json, sign_on.json, alerts.json, traces.json or document_keys.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }

@@ -1,6 +1,7 @@
 #include "snapllm/tool_messages.h"
 
 #include "snapllm/json_input.h"
+#include "snapllm/chat_pictures.h"
 #include "snapllm/server_limits.h"
 
 #include <algorithm>
@@ -83,7 +84,7 @@ bool require_tool(const std::string& name, ToolRequest& request, std::string& er
 
 bool read_text_content(const json& value, std::string& text) {
     if (value.is_string()) {
-        text = value.get<std::string>();
+        text = without_marks(value.get<std::string>());
         return true;
     }
     if (!value.is_array()) return false;
@@ -94,7 +95,7 @@ bool read_text_content(const json& value, std::string& text) {
             return false;
         }
         if (!text.empty()) text += "\n\n";
-        text += block["text"].get<std::string>();
+        text += without_marks(block["text"].get<std::string>());
     }
     return true;
 }
@@ -113,7 +114,7 @@ std::string tool_instructions(const std::vector<ToolDefinition>& tools, bool req
     text += required
         ? "You must use a tool now. Respond only with the tool call, without any other text.\n\n"
         : "Only use tools when necessary. If you can answer without tools, do so directly.\n\n";
-    return text;
+    return without_marks(std::move(text));
 }
 
 std::string tool_call_text(const std::string& name, const json& input) {
@@ -235,20 +236,24 @@ bool read_openai_messages(const json& messages, const std::string& instructions,
     }
 
     std::map<std::string, size_t> call_order;
-    std::vector<std::pair<size_t, std::string>> tool_results;
+    std::vector<std::pair<size_t, ChatMessageData>> tool_results;
     // The results of parallel calls become one message, in the order of the calls:
     // clients may send them in any order, and the model does not see their ids
     const auto add_tool_results = [&] {
         if (tool_results.empty()) return;
         std::stable_sort(tool_results.begin(), tool_results.end(),
                          [](const auto& a, const auto& b) { return a.first < b.first; });
-        std::string text;
-        for (const auto& [position, content] : tool_results) text += tool_result_text(content);
-        result.push_back({"user", std::move(text)});
+        ChatMessageData all{"user", "", {}};
+        for (auto& [position, one] : tool_results) {
+            all.content += tool_result_text(one.content);
+            all.pictures.insert(all.pictures.end(), one.pictures.begin(), one.pictures.end());
+        }
+        result.push_back(std::move(all));
         tool_results.clear();
     };
 
     size_t total = instructions.size();
+    size_t pictures = 0;
     for (const auto& message : messages) {
         if (!message.is_object()) {
             error = "Each message must be an object";
@@ -266,10 +271,17 @@ bool read_openai_messages(const json& messages, const std::string& instructions,
         if (role == "developer") role = "system";
         const bool calls_tools = role == "assistant" && has(message, "tool_calls");
 
-        std::string text;
+        ChatMessageData read;
+        std::string& text = read.content;
         if (has(message, "content")) {
-            if (!read_text_content(message["content"], text)) {
-                error = "Message 'content' must be a string or an array of text parts";
+            if (!read_content(message["content"], read, error)) return false;
+            if (!read.pictures.empty() && role != "user" && role != "tool") {
+                error = "Only messages of the user and results of tools can have pictures";
+                return false;
+            }
+            pictures += read.pictures.size();
+            if (pictures > kMaximumChatPictures) {
+                error = "A request can have at most " + std::to_string(kMaximumChatPictures) + " pictures";
                 return false;
             }
         } else if (!calls_tools) {
@@ -290,11 +302,12 @@ bool read_openai_messages(const json& messages, const std::string& instructions,
         if (role == "tool") {
             const json id = message.value("tool_call_id", json());
             const auto call = id.is_string() ? call_order.find(id.get<std::string>()) : call_order.end();
-            tool_results.emplace_back(call == call_order.end() ? call_order.size() : call->second, std::move(text));
+            tool_results.emplace_back(call == call_order.end() ? call_order.size() : call->second, std::move(read));
             continue;
         }
         add_tool_results();
-        result.push_back({std::move(role), std::move(text)});
+        read.role = std::move(role);
+        result.push_back(std::move(read));
     }
     add_tool_results();
 
@@ -303,7 +316,7 @@ bool read_openai_messages(const json& messages, const std::string& instructions,
             std::string& system = result.front().content;
             system += (system.empty() ? "" : "\n\n") + instructions;
         } else {
-            result.insert(result.begin(), {"system", instructions});
+            result.insert(result.begin(), {"system", instructions, {}});
         }
     }
     return true;

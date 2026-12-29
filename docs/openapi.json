@@ -16,6 +16,7 @@
     {"name": "Chat", "description": "Use models"},
     {"name": "Documents", "description": "Search your documents and ask about them"},
     {"name": "Images", "description": "Create and describe images"},
+    {"name": "Speech", "description": "Turn speech into text, and text into speech"},
     {"name": "Models", "description": "Load and unload models"},
     {"name": "Contexts", "description": "Documents that a model has read"},
     {"name": "Routes", "description": "Names that stand for several models"},
@@ -357,6 +358,92 @@
           "429": {"$ref": "#/components/responses/429"},
           "501": {"$ref": "#/components/responses/501"},
           "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/audio/transcriptions": {
+      "post": {
+        "tags": ["Speech"],
+        "operationId": "createTranscription",
+        "summary": "Turn speech into text",
+        "description": "With Qwen3-ASR on this computer, which reads WAV, MP3 and FLAC of up to 60 minutes, or with a model on a connected server. Models of cloud providers are not used. The guardrails check the prompt, but cannot check what is said in a recording. Fields of OpenAI that are not listed here are ignored.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {"multipart/form-data": {"schema": {"$ref": "#/components/schemas/TranscriptionRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "What was said, in the format of `response_format`",
+            "headers": {
+              "X-SnapLLM-Model": {"description": "The model that did it", "schema": {"type": "string"}}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Transcription"}},
+              "text/plain": {"schema": {"type": "string"}},
+              "application/x-subrip": {"schema": {"type": "string"}},
+              "text/vtt": {"schema": {"type": "string"}},
+              "text/event-stream": {
+                "schema": {"type": "string", "description": "Events with JSON after `data: `"},
+                "x-event-schema": {"$ref": "#/components/schemas/TranscriptionEvent"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/v1/audio/speech": {
+      "post": {
+        "tags": ["Speech"],
+        "operationId": "createSpeech",
+        "summary": "Turn text into speech",
+        "description": "With Soprano (English) or Qwen3-TTS (ten languages) on this computer, or with a model on a connected server. Models of cloud providers are not used. Models on this computer make wav or pcm, and have one voice.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SpeechRequest"},
+              "example": {"model": "soprano", "input": "The train leaves at seven.", "response_format": "wav"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The sound. Connected servers can also send other types",
+            "headers": {
+              "X-SnapLLM-Model": {"description": "The model that did it", "schema": {"type": "string"}}
+            },
+            "content": {
+              "audio/wav": {"schema": {"type": "string", "format": "binary"}},
+              "audio/pcm": {"schema": {"type": "string", "format": "binary", "description": "16 bits, mono. The type says the rate, for example `audio/pcm;rate=24000`"}},
+              "audio/mpeg": {"schema": {"type": "string", "format": "binary"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "422": {"$ref": "#/components/responses/422"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "508": {
+            "description": "Connected servers lead back to this one",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
           "default": {"$ref": "#/components/responses/500"}
         }
       }
@@ -723,6 +810,8 @@
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
           "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "422": {"$ref": "#/components/responses/422"},
           "429": {"$ref": "#/components/responses/429"},
           "501": {"$ref": "#/components/responses/501"},
           "default": {"$ref": "#/components/responses/500"}
@@ -2110,6 +2199,129 @@
         }
       }
     },
+    "/api/v1/traces": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getTraces",
+        "summary": "Where traces are sent",
+        "description": "Traces tell a monitoring tool how long each request to a model took and which models were tried. They never have prompts, replies or keys.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "percent", "headers", "headers_unreadable", "sends_to", "last_success", "problem", "waiting", "sent", "dropped", "https_supported"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "percent": {"type": "integer", "description": "How many of 100 requests are recorded"},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"},
+                    "sends_to": {"type": ["string", "null"], "description": "The complete address"},
+                    "last_success": {"type": ["integer", "null"], "description": "Unix time, or null if nothing arrived since the start"},
+                    "problem": {"type": ["string", "null"], "description": "Why the last try did not work"},
+                    "waiting": {"type": "integer", "description": "Requests that are not sent yet, at most 2000"},
+                    "sent": {"type": "integer", "description": "Requests since the start"},
+                    "dropped": {"type": "integer", "description": "Requests that could not be sent or were refused"},
+                    "https_supported": {"type": "boolean", "description": "False if this build cannot use https:// addresses"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveTraces",
+        "summary": "Choose where traces are sent",
+        "description": "Changes only the fields that are sent. If the address changes to another server, `headers` are needed again.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "url": {"type": "string", "description": "A tool that reads OTLP over HTTP with JSON. `/v1/traces` is added if there is no path", "maxLength": 2000},
+                  "percent": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100},
+                  "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "For example an API key of the tool. Replaces all of them. They are stored encrypted", "maxProperties": 10}
+                }
+              },
+              "example": {"enabled": true, "url": "http://localhost:4318", "headers": {"Authorization": "Bearer key-of-that-tool"}}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "percent", "headers", "headers_unreadable"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "percent": {"type": "integer", "description": "How many of 100 requests are recorded"},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/traces/test": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "testTraces",
+        "summary": "Send a test trace now",
+        "description": "Waits up to 20 seconds for the answer.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "problem": {"type": ["string", "null"], "description": "Why it did not arrive"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "tags": ["Access"],
@@ -3180,6 +3392,53 @@
         ],
         "description": "Text, or a list of text parts"
       },
+      "ChatContent": {
+        "oneOf": [
+          {"type": "string"},
+          {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["type", "text"],
+                  "properties": {"type": {"const": "text"}, "text": {"type": "string"}}
+                },
+                {
+                  "type": "object",
+                  "required": ["type", "image_url"],
+                  "properties": {
+                    "type": {"const": "image_url"},
+                    "image_url": {
+                      "type": "object",
+                      "required": ["url"],
+                      "properties": {
+                        "url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`. Addresses are not loaded"},
+                        "detail": {"type": "string", "description": "Makes no difference"}
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["type", "source"],
+                  "properties": {"type": {"const": "image"}, "source": {"$ref": "#/components/schemas/PictureSource"}}
+                }
+              ]
+            }
+          }
+        ],
+        "description": "Text, or a list of texts and pictures. Only messages of the user and results of tools can have pictures, at most 16 in a request"
+      },
+      "PictureSource": {
+        "type": "object",
+        "required": ["type", "data"],
+        "properties": {
+          "type": {"const": "base64", "description": "Addresses and stored files are not loaded"},
+          "media_type": {"type": "string", "description": "Makes no difference. SnapLLM looks at the file"},
+          "data": {"type": "string", "description": "A PNG, JPEG, GIF or WebP file as base64. Models on this computer cannot read WebP"}
+        }
+      },
       "ToolCall": {
         "type": "object",
         "required": ["id", "type", "function"],
@@ -3205,7 +3464,7 @@
             "default": "user"
           },
           "content": {
-            "oneOf": [{"$ref": "#/components/schemas/TextContent"}, {"type": "null"}],
+            "oneOf": [{"$ref": "#/components/schemas/ChatContent"}, {"type": "null"}],
             "description": "May only be left out if there are `tool_calls`"
           },
           "tool_calls": {
@@ -3767,9 +4026,22 @@
                   {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": ["type", "text"],
-                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": ["type", "text"],
+                          "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                        },
+                        {
+                          "type": "object",
+                          "required": ["type", "image_url"],
+                          "properties": {
+                            "type": {"const": "input_image"},
+                            "image_url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`"},
+                            "detail": {"type": "string", "description": "Makes no difference"}
+                          }
+                        }
+                      ]
                     }
                   }
                 ]
@@ -3798,9 +4070,22 @@
                   {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": ["type", "text"],
-                      "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": ["type", "text"],
+                          "properties": {"type": {"enum": ["input_text", "output_text", "text"]}, "text": {"type": "string"}}
+                        },
+                        {
+                          "type": "object",
+                          "required": ["type", "image_url"],
+                          "properties": {
+                            "type": {"const": "input_image"},
+                            "image_url": {"type": "string", "description": "The picture itself, as `data:image/png;base64,...`"},
+                            "detail": {"type": "string", "description": "Makes no difference"}
+                          }
+                        }
+                      ]
                     }
                   }
                 ]
@@ -4277,14 +4562,15 @@
         "properties": {
           "type": {
             "type": "string",
-            "description": "`text`, `tool_use` or `tool_result`. Images are refused; use `/api/v1/vision/generate`."
+            "description": "`text`, `image`, `tool_use` or `tool_result`"
           },
           "text": {"type": "string"},
           "id": {"type": "string"},
           "name": {"type": "string"},
           "input": {"type": "object"},
           "tool_use_id": {"type": "string"},
-          "content": {"$ref": "#/components/schemas/TextContent"},
+          "source": {"$ref": "#/components/schemas/PictureSource"},
+          "content": {"$ref": "#/components/schemas/ChatContent"},
           "is_error": {"type": "boolean"}
         }
       },
@@ -4454,7 +4740,7 @@
               "properties": {
                 "id": {"type": "string"},
                 "name": {"type": "string"},
-                "type": {"type": "string", "enum": ["llm", "embedding", "ranking", "diffusion", "vision"]},
+                "type": {"type": "string", "enum": ["llm", "embedding", "ranking", "transcription", "speech", "diffusion", "vision"]},
                 "active": {"type": "boolean", "description": "Answers if a request names no model"},
                 "throughput_toks": {"type": "number", "description": "Tokens per second of the last answer"},
                 "status": {"const": "loaded"},
@@ -4480,12 +4766,12 @@
           "path": {"type": "string", "description": "Same as `file_path`"},
           "model_type": {
             "type": "string",
-            "enum": ["auto", "llm", "text", "embedding", "diffusion", "sd", "vision", "vl", "video"],
+            "enum": ["auto", "llm", "text", "embedding", "diffusion", "sd", "vision", "vl", "transcription", "speech", "video"],
             "default": "auto"
           },
           "strategy": {"type": "string", "enum": ["auto", "cpu", "gpu"], "default": "auto"},
           "n_gpu_layers": {"type": "integer", "minimum": -1, "maximum": 999},
-          "mmproj_path": {"type": "string", "description": "Projector file of a vision model"},
+          "mmproj_path": {"type": "string", "description": "Second file (mmproj) of a vision or speech model"},
           "vision_projector": {"type": "string", "description": "Same as `mmproj_path`"},
           "use_gpu": {"type": "boolean", "description": "For vision models"},
           "vae_path": {"type": "string", "description": "For image models with several files"},
@@ -4881,6 +5167,108 @@
           "seed": {"type": "integer", "description": "Of the first picture. The next ones count on from it"}
         }
       },
+      "TranscriptionRequest": {
+        "type": "object",
+        "required": ["file", "model"],
+        "properties": {
+          "file": {"type": "string", "format": "binary", "description": "The recording"},
+          "model": {"type": "string", "description": "A model that listens, or a route"},
+          "language": {"type": "string", "description": "What is spoken, such as `en`. Without it the model finds out"},
+          "prompt": {"type": "string", "description": "Names and words that can occur"},
+          "response_format": {"enum": ["json", "text", "srt", "vtt", "verbose_json"], "default": "json"},
+          "temperature": {"type": "string", "description": "From 0 to 1", "default": "0"},
+          "stream": {"enum": ["true", "false"], "description": "Sends the text while it is written. Only for json and text", "default": "false"},
+          "timestamp_granularities[]": {"const": "segment"}
+        }
+      },
+      "Transcription": {
+        "type": "object",
+        "required": ["text", "usage"],
+        "properties": {
+          "text": {"type": "string"},
+          "usage": {
+            "oneOf": [
+              {"$ref": "#/components/schemas/TranscriptionTokens"},
+              {
+                "type": "object",
+                "required": ["type", "seconds"],
+                "properties": {"type": {"const": "duration"}, "seconds": {"type": "integer"}}
+              }
+            ]
+          },
+          "task": {"const": "transcribe", "description": "This and the next ones only with verbose_json"},
+          "language": {"type": "string", "description": "Such as `english`, or empty if unknown"},
+          "duration": {"type": "number", "description": "Seconds"},
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "start", "end", "text"],
+              "properties": {
+                "id": {"type": "integer"},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "text": {"type": "string"}
+              }
+            }
+          }
+        }
+      },
+      "TranscriptionTokens": {
+        "type": "object",
+        "required": ["type", "input_tokens", "output_tokens", "total_tokens"],
+        "properties": {
+          "type": {"const": "tokens"},
+          "input_tokens": {"type": "integer"},
+          "output_tokens": {"type": "integer"},
+          "total_tokens": {"type": "integer"}
+        }
+      },
+      "TranscriptionEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "delta"],
+            "properties": {"type": {"const": "transcript.text.delta"}, "delta": {"type": "string"}}
+          },
+          {
+            "type": "object",
+            "required": ["type", "text", "model", "usage"],
+            "properties": {
+              "type": {"const": "transcript.text.done"},
+              "text": {"type": "string"},
+              "model": {"type": "string"},
+              "usage": {"$ref": "#/components/schemas/TranscriptionTokens"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "error"],
+            "properties": {
+              "type": {"const": "error"},
+              "error": {
+                "type": "object",
+                "required": ["message", "type", "code"],
+                "properties": {"message": {"type": "string"}, "type": {"type": "string"}, "code": {"type": "integer"}}
+              }
+            }
+          }
+        ]
+      },
+      "SpeechRequest": {
+        "type": "object",
+        "required": ["model", "input"],
+        "properties": {
+          "model": {"type": "string", "description": "A model that speaks, or a route"},
+          "input": {"type": "string", "description": "What to say", "minLength": 1, "maxLength": 4096},
+          "voice": {"description": "Only for connected servers. Models on this computer have one voice"},
+          "language": {"type": ["string", "null"], "description": "Such as `de`. Without it the letters decide, and those that several languages share count as English. Not in the API of OpenAI"},
+          "instructions": {"type": ["string", "null"], "description": "How to say it. Only for connected servers"},
+          "response_format": {"enum": ["wav", "pcm", "mp3", "opus", "aac", "flac", null], "description": "Models on this computer make wav and pcm. Without it they make wav"},
+          "speed": {"type": ["number", "null"], "description": "Only for connected servers", "minimum": 0.25, "maximum": 4, "default": 1},
+          "stream_format": {"enum": ["audio", null]}
+        }
+      },
       "ImageRequest": {
         "type": "object",
         "required": ["prompt"],
@@ -4933,7 +5321,7 @@
           "prompt": {"type": "string", "minLength": 1},
           "images": {
             "type": "array",
-            "description": "PNG, JPG or WebP",
+            "description": "PNG, JPEG or GIF",
             "items": {"type": "string", "contentEncoding": "base64"},
             "minItems": 1,
             "maxItems": 8
@@ -6660,7 +7048,7 @@
           "problem": {"type": ["string", "null"], "description": "Why the rules could not be read. Nothing is sent to other servers then"}
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails"]}
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails", "traces"]}
     }
   }
 }

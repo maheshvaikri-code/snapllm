@@ -449,6 +449,7 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     text.sample(count(gate.limit));
     text.family("snapllm_model_loaded", "gauge", "Models in memory; always 1");
     for (const auto& name : manager_->get_loaded_models()) text.sample(1, {{"model", name}});
+    for (const auto& name : speech_models()) text.sample(1, {{"model", name}});
 
     std::map<std::string, ModelRuntimeMetrics> models;
     {
@@ -624,7 +625,9 @@ void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response&
 
 void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
-    const auto loaded = text_models();
+    auto loaded = text_models();
+    for (auto& name : speech_models()) loaded.push_back(std::move(name));
+    if (auto name = vision_model(); !name.empty()) loaded.push_back(std::move(name));
     json routes = json::array();
     for (const auto& route : routes_->list()) {
         json models = json::array();

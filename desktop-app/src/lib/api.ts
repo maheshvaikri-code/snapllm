@@ -96,7 +96,7 @@ export const getRuntimeApiKeyValidationError = (apiKey: string): string | null =
 // Model Type Detection (mirrors server-side logic)
 // ============================================================================
 
-export type ModelType = 'llm' | 'embedding' | 'ranking' | 'diffusion' | 'vision' | 'video' | 'unknown';
+export type ModelType = 'llm' | 'embedding' | 'ranking' | 'speech' | 'diffusion' | 'vision' | 'video' | 'unknown';
 
 /**
  * Detect model type from file path (client-side, mirrors server logic). Only a guess for
@@ -142,6 +142,7 @@ export function detectModelType(filePath: string): ModelType {
   }
 
   if (lowerPath.includes('rerank')) return 'ranking';
+  if (/(^|[-_.])(asr|tts|soprano)[-_.]/.test(lowerPath)) return 'speech';
   if (/embed|(^|[-_.])(bge|gte|e5|minilm)[-_.]/.test(lowerPath)) return 'embedding';
 
   // Default to LLM for .gguf files
@@ -217,7 +218,7 @@ export interface ModelInfo {
   id: string;
   name: string;
   active: boolean;
-  type?: 'llm' | 'embedding' | 'ranking' | 'diffusion' | 'vision';  // Model type
+  type?: 'llm' | 'embedding' | 'ranking' | 'transcription' | 'speech' | 'diffusion' | 'vision';  // Model type
   domain?: string;
   engine?: string;
   strategy?: string;
@@ -255,7 +256,7 @@ export interface ModelLoadRequest {
   clip_g_path?: string;
   clip_vision_path?: string;
   high_noise_model_path?: string;
-  // Vision model paths
+  // Second file of vision and speech models
   mmproj_path?: string;
   offload_to_cpu?: boolean;
 }
@@ -349,7 +350,7 @@ export interface BatchGenerateResponse {
 
 export interface StreamMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
 }
 
 export interface StreamRequest {
@@ -593,6 +594,67 @@ export const generateVision = async (request: VisionRequest): Promise<VisionResp
     timeout: 300000,
   });
   return data;
+};
+
+// Speech
+export interface Transcription {
+  text: string;
+  /** Only if times were asked for */
+  segments?: Array<{ start: number; end: number; text: string }>;
+}
+
+/** Sends a request that axios cannot send well: with a stream or a file as its reply */
+const postRaw = async (path: string, body: BodyInit, headers: Record<string, string>, signal?: AbortSignal): Promise<Response> => {
+  const send = () => fetch(`${API_TRANSPORT_BASE_URL}${path}`, { method: 'POST', body, signal, headers: { ...headers, ...getRuntimeHeaders() } });
+  let response = await send();
+  if (response.status === 401 && await bootstrapRuntimeApiKey()) response = await send();
+  if (!response.ok) {
+    const reply = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+    throw new Error(reply?.error?.message || `The server answered with status ${response.status}`);
+  }
+  return response;
+};
+
+/** `onText` gets the text while it is written, unless times are wanted. */
+export const transcribe = async (request: {
+  model: string; file: Blob; name: string; language: string; prompt: string; withTimes: boolean; signal?: AbortSignal;
+  onText: (text: string) => void;
+}): Promise<Transcription> => {
+  const form = new FormData();
+  form.append('model', request.model);
+  if (request.language) form.append('language', request.language);
+  if (request.prompt) form.append('prompt', request.prompt);
+  if (request.withTimes) form.append('response_format', 'verbose_json');
+  else form.append('stream', 'true');
+  form.append('file', request.file, request.name);
+  const response = await postRaw('/v1/audio/transcriptions', form, {}, request.signal);
+  if (request.withTimes) return response.json();
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let waiting = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error('The connection ended too early');
+    waiting += decoder.decode(value, { stream: true });
+    const lines = waiting.split('\n');
+    waiting = lines.pop()!;
+    for (const line of lines.filter((entry) => entry.startsWith('data: '))) {
+      const event = JSON.parse(line.slice(6));
+      if (event.type === 'transcript.text.delta') request.onText(event.delta);
+      else if (event.type === 'transcript.text.done') return { text: event.text };
+      else if (event.error) throw new Error(event.error.message);
+    }
+  }
+};
+
+export const speakText = async (request: { model: string; input: string; language: string; signal?: AbortSignal }): Promise<Blob> => {
+  const { signal, language, ...body } = request;
+  const response = await postRaw(
+    '/v1/audio/speech', JSON.stringify({ ...body, response_format: 'wav', ...(language ? { language } : {}) }),
+    { 'Content-Type': 'application/json' }, signal,
+  );
+  return response.blob();
 };
 
 // ============================================================================
@@ -890,7 +952,7 @@ export const getFolderScan = async (path: string): Promise<FolderScan> => {
 
 export const sendChatMessage = async (params: {
   model?: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: StreamMessage[];
   max_tokens?: number;
   temperature?: number;
   top_p?: number;
@@ -1656,6 +1718,41 @@ export const deleteWebhook = async (id: string): Promise<void> => {
   await api.delete(`/alerts/webhooks/${encodeURIComponent(id)}`);
 };
 
+export interface TraceSettings {
+  enabled?: boolean;
+  url?: string;
+  /** How many of 100 requests are recorded */
+  percent?: number;
+  /** Replaces all of them */
+  headers?: Record<string, string>;
+}
+
+export interface TraceState {
+  enabled: boolean;
+  url: string;
+  percent: number;
+  /** Names only */
+  headers: string[];
+  /** They cannot be decrypted, so they are needed again */
+  headers_unreadable: boolean;
+  sends_to: string | null;
+  last_success: number | null;
+  problem: string | null;
+  waiting: number;
+  sent: number;
+  dropped: number;
+  https_supported: boolean;
+}
+
+export const getTraces = async (): Promise<TraceState> => (await api.get('/traces')).data;
+
+export const saveTraces = async (settings: TraceSettings): Promise<void> => {
+  await api.post('/traces', settings);
+};
+
+/** Returns why the test did not arrive, or null. */
+export const testTraces = async (): Promise<string | null> => (await api.post('/traces/test', {}, { timeout: 40000 })).data.problem;
+
 export const listTeams = async (): Promise<Team[]> => (await api.get('/teams')).data.teams;
 
 export const createTeam = async (settings: TeamSettings): Promise<Team> => (await api.post('/teams', settings)).data.team;
@@ -1849,7 +1946,7 @@ export const deleteServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces';
 
 export interface BackupContent {
   created_at: number;

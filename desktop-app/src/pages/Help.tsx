@@ -62,8 +62,19 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
       },
       {
         title: 'Ask about pictures',
-        lines: ['A vision model has two files: the model and its projector, whose name usually contains mmproj. Choose both when you load it.'],
-        link: { path: '/vision', label: 'Open Vision' },
+        lines: [
+          'Add a picture to a chat with the button next to Send, or paste or drop it there. This needs a vision model.',
+          'A vision model has two files: the model and its projector, whose name usually contains mmproj. Choose both when you load it.',
+        ],
+        link: { path: '/chat', label: 'Open Chat' },
+      },
+      {
+        title: 'Write down speech, or read texts aloud',
+        lines: [
+          'Record something or choose a sound file under Speech, and a model such as Qwen3 ASR writes it down, also as subtitles.',
+          'The other way round, Soprano or Qwen3 TTS read a text aloud. The page shows what to download.',
+        ],
+        link: { path: '/speech', label: 'Open Speech' },
       },
       {
         title: 'Ask about a long text',
@@ -99,6 +110,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         title: 'Hear about problems early',
         lines: ['SnapLLM can tell Slack, Discord, Microsoft Teams or your own program when a budget is nearly used or a server stops answering.'],
         link: { path: '/alerts', label: 'Open Alerts' },
+      },
+      {
+        title: 'See where the time goes',
+        lines: ['SnapLLM can send traces to Jaeger, Grafana and other tools: how long each request took, and which models were tried.'],
+        link: { path: '/metrics', label: 'Open Metrics' },
       },
       {
         title: 'Use other servers and the cloud',

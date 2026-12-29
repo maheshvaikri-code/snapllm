@@ -28,6 +28,9 @@ set(SNAPLLM_SOURCES
     answer_format.cpp           # JSON answers and required tool calls
     access_control.cpp          # Named API keys, limits and token usage
     alert_rules.cpp             # What is worth an alert, and what a webhook gets
+    trace_format.cpp            # What a trace is and how it is sent
+    traces.cpp                  # Sends traces to a monitoring tool
+    outgoing_posts.cpp          # Sends JSON to addresses that an admin has entered
     alerts.cpp                  # Looks for problems and reports them to webhooks
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
@@ -41,6 +44,9 @@ set(SNAPLLM_SOURCES
     draft.cpp                   # Guesses how a reply goes on
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
+    audio_request.cpp           # What /v1/audio/... receives and returns
+    speech_engine.cpp           # Models that listen or speak
+    server_audio.cpp            # Speech to text, text to speech
     image_request.cpp           # What /v1/images/generations receives
     ranking_request.cpp         # What /v1/rerank receives and returns
     responses_api.cpp           # What /v1/responses receives and returns
@@ -51,11 +57,13 @@ set(SNAPLLM_SOURCES
     remote_address.cpp          # Which addresses may be connected to
     remote_servers.cpp          # Models on vLLM, SGLang, Ollama or another SnapLLM
     reply_parser.cpp            # Tool calls and reasoning in replies
+    chat_pictures.cpp           # Pictures in chat messages
     tool_messages.cpp           # Tools, tool calls and results in requests
     servers_file.cpp            # Stored settings of other servers
     sign_on.cpp                 # Signing in with a company account
     sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
+    server_traces.cpp           # Traces of requests, and their settings
     server_alerts.cpp           # Alert and webhook endpoints
     server_access.cpp           # Named API key and usage endpoints
     server_guardrails.cpp       # Guardrails in requests, and their settings
@@ -319,6 +327,7 @@ if(BUILD_TESTING)
     add_executable(snapllm_tool_messages_test
         ${CMAKE_SOURCE_DIR}/tests/tool_messages_test.cpp
         tool_messages.cpp
+        chat_pictures.cpp
         reply_parser.cpp
         server_limits.cpp
     )
@@ -340,6 +349,19 @@ if(BUILD_TESTING)
         target_link_libraries(snapllm_image_request_test PRIVATE stable-diffusion)
         target_compile_definitions(snapllm_image_request_test PRIVATE SNAPLLM_TEST_IMAGE_LIBRARY=1)
     endif()
+    add_executable(snapllm_chat_pictures_test
+        ${CMAKE_SOURCE_DIR}/tests/chat_pictures_test.cpp
+        chat_pictures.cpp
+        responses_api.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_chat_pictures_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_audio_request_test
+        ${CMAKE_SOURCE_DIR}/tests/audio_request_test.cpp
+        audio_request.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_audio_request_test PRIVATE snapllm_server_security)
     add_executable(snapllm_ranking_request_test
         ${CMAKE_SOURCE_DIR}/tests/ranking_request_test.cpp
         ranking_request.cpp
@@ -352,15 +374,13 @@ if(BUILD_TESTING)
     target_include_directories(snapllm_responses_api_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_document_search_test
         ${CMAKE_SOURCE_DIR}/tests/document_search_test.cpp
+        chat_pictures.cpp
         document_keys.cpp
         document_search.cpp
         document_store.cpp
         server_limits.cpp
     )
     target_link_libraries(snapllm_document_search_test PRIVATE snapllm_server_security snapllm_encryption)
-    if(MSVC)
-        target_compile_options(snapllm_document_search_test PRIVATE /utf-8)  # For signs of other languages
-    endif()
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
@@ -370,14 +390,16 @@ if(BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/tests/answer_format_test.cpp
         answer_format.cpp
         tool_messages.cpp
+        chat_pictures.cpp
         server_limits.cpp
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audit_log document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log chat_pictures document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
+            $<$<CXX_COMPILER_ID:MSVC>:/utf-8>  # For signs of other languages
             $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
         )
         add_test(NAME ${test} COMMAND snapllm_${test}_test)
@@ -389,6 +411,7 @@ if(BUILD_TESTING)
         alert_rules.cpp
         guardrails.cpp
         backup.cpp
+        trace_format.cpp
         document_keys.cpp
         load_balancing.cpp
         model_routes.cpp
@@ -462,6 +485,30 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME alert_rules COMMAND snapllm_alert_rules_test)
+
+    add_executable(snapllm_trace_format_test
+        ${CMAKE_SOURCE_DIR}/tests/trace_format_test.cpp
+        alert_rules.cpp
+        trace_format.cpp
+        remote_address.cpp
+        server_limits.cpp
+    )
+    target_include_directories(snapllm_trace_format_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_trace_format_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(WIN32)
+        target_link_libraries(snapllm_trace_format_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_trace_format_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_trace_format_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME trace_format COMMAND snapllm_trace_format_test)
 
     add_executable(snapllm_guardrails_test
         ${CMAKE_SOURCE_DIR}/tests/guardrails_test.cpp
@@ -585,7 +632,7 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
-        set_tests_properties(access_http PROPERTIES TIMEOUT 180)
+        set_tests_properties(access_http PROPERTIES TIMEOUT 420)  # Takes 1 minute, but 3 on small computers
         # Both compute with a model on all cores. At the same time, their threads block each other
         # and each takes several times as long.
         set_tests_properties(access_http context_model PROPERTIES RESOURCE_LOCK inference)

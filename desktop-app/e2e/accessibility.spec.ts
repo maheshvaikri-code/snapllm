@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
@@ -40,6 +40,10 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
         last_success: 1770000000, problem: 'No connection', waiting: 2,
       }],
       recent: [{ id: 'a1', type: 'limit.warning', time: 1770000000, message: 'A limit is nearly used.' }],
+    }],
+    [/\/api\/v1\/traces$/, {
+      enabled: true, url: 'http://localhost:4318', percent: 100, headers: ['X-Key'], headers_unreadable: false, sends_to: 'http://localhost:4318/v1/traces',
+      last_success: 1770000000, problem: 'No connection', waiting: 2, sent: 40, dropped: 1, https_supported: false,
     }],
     [/\/api\/v1\/teams$/, { teams: [{
       id: 't1', name: 'Support', enabled: false, keys: 1, created_at: 1, allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000,
@@ -81,7 +85,7 @@ for (const theme of ['light', 'dark'] as const) {
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
-    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
+    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
     ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];

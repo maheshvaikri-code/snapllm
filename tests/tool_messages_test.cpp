@@ -122,6 +122,7 @@ int main() {
     check(parts.size() == 1 && parts[0].tool_name == "say \"hi\"" &&
               json::parse(parts[0].tool_input)["text"] == "```\nline\n```", "round trip");
     check(tool_instructions({}).empty(), "no instructions");
+    check(tool_instructions({{"look", "a\x1F\x1E\x1F picture", "{}"}}).find('\x1E') == std::string::npos, "tools bring no pictures");
 
     std::cout << failures << " failures\n";
     return failures == 0 ? 0 : 1;

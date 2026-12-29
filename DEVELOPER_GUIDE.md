@@ -32,12 +32,14 @@ Complete API reference and integration guide for developers.
 - [Backup and Restore](#backup-and-restore)
 - [Several Chats at the Same Time](#several-chats-at-the-same-time)
 - [OpenAI-Compatible API](#openai-compatible-api)
+- [Pictures in Chats](#pictures-in-chats)
 - [Anthropic/Claude Code API](#anthropicclaude-code-api)
 - [Model Management API](#model-management-api)
 - [Document Search](#document-search)
 - [Context API (vPID L2)](#context-api-vpid-l2)
 - [Vision API (Multimodal)](#vision-api-multimodal)
 - [Image Generation API](#image-generation-api)
+- [Speech API](#speech-api)
 - [Streaming](#streaming)
 - [Error Handling](#error-handling)
 - [SDK Integration](#sdk-integration)
@@ -63,6 +65,7 @@ http://localhost:6930
 | **Anthropic Compatibility** | `/v1/messages` - Works with Claude Code and Anthropic SDK |
 | **Embeddings** | `/v1/embeddings` - Texts as vectors, to search documents by meaning |
 | **Ranking** | `/v1/rerank` - Texts sorted by how well they answer a question |
+| **Speech** | `/v1/audio/transcriptions` and `/v1/audio/speech` - Write down recordings, read texts aloud |
 | **Resident Model Selection** | Select between loaded models without reloading their weights |
 | **Tool Calling** | Function/tool calling support for agents |
 | **Extended Thinking** | Step-by-step reasoning before response |
@@ -80,6 +83,7 @@ http://localhost:6930
 | OpenAI | `/v1/chat/completions` | openai-python, openai-node |
 | OpenAI | `/v1/responses` | openai-python, openai-node |
 | OpenAI | `/v1/embeddings` | openai-python, openai-node |
+| OpenAI | `/v1/audio/transcriptions`, `/v1/audio/speech` | openai-python, openai-node |
 | Cohere, Jina | `/v1/rerank`, `/v2/rerank` | cohere-python, LiteLLM |
 | Anthropic | `/v1/messages` | anthropic-python, Claude Code CLI |
 | Native | `/api/v1/*` | Direct REST calls |
@@ -228,7 +232,8 @@ curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
 ```
 
 `cached_tokens` is the part of `input_tokens` that was still loaded from an earlier
-message. Images count as requests without tokens. Summaries made by context
+message. Creating pictures counts as requests without tokens. Pictures in chats count with the tokens that the model
+needs to read them. Summaries made by context
 compaction are not counted. `cost` is in US dollars and only counts
 [cloud providers](#cloud-providers). Keys and usage are kept in `keys.json` and `usage.json`
 next to the server's config file. Usage is saved within about three seconds, for 400
@@ -389,6 +394,59 @@ Counters start at 0 when the server starts, which Prometheus expects. They conta
 prompts and no names of API keys; use `/api/v1/usage` for the use per key. `/health` needs
 no key and only tells whether the server runs.
 
+### Traces
+
+A trace shows for one request how long it took, which models were tried, and why the first one did not
+answer. SnapLLM sends traces to every tool that reads [OpenTelemetry](https://opentelemetry.io) over HTTP
+with JSON (OTLP/HTTP), such as Jaeger, Grafana Tempo or the OpenTelemetry Collector. Set it up on the page
+**Metrics**, or:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/traces \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "url": "http://localhost:4318"}'
+```
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Other as Connected server
+    participant Tool as Monitoring tool
+    App->>Snap: Chat, with or without traceparent
+    Snap->>Other: Chat with traceparent
+    Other-->>Snap: Reply
+    Snap-->>App: Reply
+    Note over Snap: Every 5 seconds, away from the requests
+    Snap->>Tool: POST /v1/traces
+```
+
+| Field | Meaning |
+|-------|---------|
+| `enabled` | Off at first |
+| `url` | `/v1/traces` is added if there is no path. It cannot have a `?`: enter keys as headers. The port is usually 4318; 4317 is for gRPC, which SnapLLM does not use |
+| `percent` | How many of 100 requests are recorded, 1 to 100. 100 if left out |
+| `headers` | For tools that need a key, such as `{"Authorization": "Bearer ..."}`. At most 10, stored encrypted. Only their names are shown. Needed again when the address changes to another server |
+
+- **Each request to a model** is a span such as `POST /v1/chat/completions` with the status, the request ID, and
+  the IDs of the API key and team. Each model that was tried is a span below it, such as `chat qwen3`, with
+  tokens, costs, the time to the first token (for streams) and the kind of error. The names follow the
+  [conventions for AI models](https://github.com/open-telemetry/semantic-conventions-genai), which can still change.
+- **Not in a trace:** prompts, replies, API keys, texts of errors, and addresses of clients. Requests with a wrong key
+  are not recorded. Names of models and servers are in it, and **they leave your network** if the tool is outside.
+- **Across programs:** if an app sends the header [`traceparent`](https://www.w3.org/TR/trace-context/), the request
+  becomes part of its trace, and the app decides whether it is recorded, not `percent`. SnapLLM sends the header
+  on to connected servers, but not to cloud providers.
+- **If the tool is away,** requests do not wait. Up to 2,000 traces are kept in memory and tried again after 5
+  seconds, then less often, up to every 2 minutes, or as long as the tool asks for, at most 5 minutes. When there are
+  more, or more than 20,000 spans, the oldest are lost. A stop sends up to
+  200 that are left, if the tool answers at once.
+- **`GET /api/v1/traces`** shows how many were sent, wait or were lost, and the last `problem`.
+  **`POST /api/v1/traces/test`** sends a test.
+- Outside your network, `https://` is needed. Environment variables such as `OTEL_EXPORTER_OTLP_ENDPOINT` are not
+  used, because they are often set for other programs.
+
 ### Guardrails
 
 Guardrails look for secrets and personal data in a request before a model gets it. Only admins can see and
@@ -434,7 +492,7 @@ request with status 400 and names the kind of data, not the value. Only what a r
 
 **Guardrails help against mistakes. They do not find everything:** not names, phone numbers or most passwords,
 not values that somebody hides on purpose, and not values that are split over several messages. They do not
-check pictures, replies of models, or contexts that were read before the rules were turned on. Collections keep the
+check pictures, recordings, replies of models, or contexts that were read before the rules were turned on. Collections keep the
 full text of documents; only what a model gets of them is checked.
 
 ### Alerts
@@ -611,7 +669,8 @@ curl -X POST http://localhost:6930/api/v1/servers \
 ```
 
 A model of this server is then called `gpu-box/its-name`. Use that name in
-`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, [routes](#model-routes) and the allowed models
+`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, [`/v1/audio`](#speech-api),
+[routes](#model-routes) and the allowed models
 of an API key. A route with `gpu-box/big-model` first and a loaded model second keeps
 working when the other computer is off.
 
@@ -623,7 +682,8 @@ working when the other computer is off.
   for loaded models. The other server gets them as text and needs no tool settings.
 - **Settings** such as `temperature` are passed on only if the request has them.
   Otherwise the server's own defaults apply.
-- **Not supported yet:** images, `/api/v1/generate`, batches and contexts on other
+- **Pictures** in chats are passed on. If a model cannot see them, its server says so, and a route tries the next one.
+- **Not supported yet:** creating pictures, `/api/v1/generate`, batches and contexts on other
   servers.
 
 `parallel` is the number of chats a server can answer at the same time, 8 if left out.
@@ -717,7 +777,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-single sign-on, webhooks, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, webhooks, the address for traces, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -737,7 +797,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts` and `document_keys`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts`, `guardrails`, `traces` and `document_keys`.
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.
@@ -894,8 +954,8 @@ POST /v1/chat/completions
 | `parallel_tool_calls` | boolean | No | true | Allow several calls in one reply |
 | `response_format` | object | No | - | Make sure that the answer is JSON, see [below](#json-answers) |
 
-Message `content` can be a string or an array of text parts. Images are not supported
-here; use the [Vision API](#vision-api-multimodal).
+Message `content` can be a string or an array of parts: text, and [pictures](#pictures-in-chats) for models that can
+see.
 
 #### JSON Answers
 
@@ -1034,7 +1094,7 @@ difference to local models.
 - Tools that only OpenAI can run, such as `web_search` or `file_search`, are left out, so the model
   does not know about them. The `tools` of the reply shows which ones it got. For your own
   documents, use [`collection`](#document-search).
-- Only text. Images go to the [Vision API](#vision-api-multimodal).
+- Text and [pictures](#pictures-in-chats), but no other files, and no pictures by `file_id`.
 - Without `max_output_tokens`, an answer ends after 4,096 tokens. The `status` is `incomplete` if an
   answer was cut off.
 - If a streamed answer fails, the last event is `response.failed` with the reason.
@@ -1085,6 +1145,69 @@ GET /v1/models
   ]
 }
 ```
+
+---
+
+## Pictures in Chats
+
+Models that can see answer questions about pictures in normal chats. This works in `/v1/chat/completions`,
+`/v1/responses` and `/v1/messages`, with a [vision model](#vision-api-multimodal) on this computer or a model of a
+[connected server](#other-servers). In the web UI, add pictures to a chat with the button, by pasting, or by dropping them.
+
+```python
+import base64
+
+picture = base64.b64encode(open("receipt.jpg", "rb").read()).decode()
+reply = client.chat.completions.create(
+    model="gemma-vision",
+    messages=[{"role": "user", "content": [
+        {"type": "text", "text": "What is the total?"},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{picture}"}},
+    ]}],
+)
+print(reply.choices[0].message.content)
+```
+
+| API | Part with a picture |
+|-----|---------------------|
+| `/v1/chat/completions` | `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}` |
+| `/v1/responses` | `{"type": "input_image", "image_url": "data:image/png;base64,..."}` |
+| `/v1/messages` | `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "..."}}`, also in results of tools |
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant SnapLLM
+    participant Local as Vision model here
+    participant Server as Connected server
+    App->>SnapLLM: Chat with text and pictures
+    SnapLLM->>SnapLLM: Check key, limits, format and number of pictures
+    SnapLLM->>SnapLLM: Leave out text models on this computer
+    alt A local vision model answers
+        SnapLLM->>Local: Chat with decoded pictures
+        Local-->>SnapLLM: Answer
+    else A model of a connected server answers
+        SnapLLM->>Server: The same chat in the format of OpenAI
+        Server-->>SnapLLM: Answer
+    end
+    SnapLLM-->>App: Answer in the format of the request
+```
+
+- **Only the picture itself, no addresses.** SnapLLM does not load `https://...` for a client, because this would let
+  the client reach what only the server can reach.
+- **Formats:** PNG, JPEG and GIF. WebP only works with connected servers. The web UI turns every picture into a JPEG
+  of at most 1536 pixels per side.
+- **Limits:** 16 pictures in a request. For a model on this computer, one picture can have 4096 × 4096 pixels, and all
+  together 64 million. JPEG files can have 100 scans; cameras write about 10. The size limit for requests applies too.
+- **Which model answers:** text models on this computer are skipped if a chat has a picture. If no other model is
+  left, the error 422 says so. SnapLLM does not know which models of other servers can see.
+- **Speed:** a model on this computer reads the whole chat and its pictures again for each message, and answers one
+  request at a time. If a chat gets longer than `ctx_size`, its oldest messages are left out.
+- **JSON answers and tools** work as in other chats.
+- **Budgets:** before a request, a picture counts as 5,000 tokens or one cent, whichever is more. Afterwards the tokens that
+  the provider reports count.
+- **Guardrails** check the text of a chat, but not what a picture shows.
+- **Storage:** the server keeps no pictures. The web UI keeps them until the page is closed.
 
 ---
 
@@ -1490,8 +1613,9 @@ POST /api/v1/models/load
 | `model_id` | string | Yes | - | Unique identifier for the model |
 | `file_path` | string | Yes | - | Absolute path to GGUF file |
 | `model_type` | string | No | "auto" | "auto", "llm", "vision", "diffusion" |
+| `ctx_size` | integer | No | 8192 | Only for vision models: tokens of a chat with its pictures and the answer |
 | `gpu_layers` | integer | No | -1 | Layers on GPU (-1 = all) |
-| `mmproj_path` | string | No | - | Vision model projector path |
+| `mmproj_path` | string | No | - | Second file of a vision or [speech](#speech-api) model. With a speech model, leave `model_type` out |
 
 #### Response
 
@@ -1886,7 +2010,13 @@ POST /api/v1/models/load
 }
 ```
 
+A vision model can be used in [chats](#pictures-in-chats), with and without pictures. One vision model can be loaded at
+a time, and its name must differ from those of loaded text models.
+
 ### Vision Generation
+
+This asks one question without a conversation. Apps made for OpenAI or Anthropic use [chats](#pictures-in-chats)
+instead.
 
 ```
 POST /api/v1/vision/generate
@@ -1998,6 +2128,101 @@ POST /api/v1/diffusion/generate
   "generation_time_s": 8.5
 }
 ```
+
+---
+
+## Speech API
+
+SnapLLM writes down recordings and reads texts aloud, in the format of OpenAI. The page **Speech** does both without
+a program, and can record with the microphone.
+
+| Model | What it does | Files |
+|-------|--------------|-------|
+| Qwen3-ASR | Speech to text, many languages | [0.6B](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF) |
+| Soprano | Text to speech, English, very fast | [1.1 80M](https://huggingface.co/ggml-org/Soprano-1.1-80M-GGUF) |
+| Qwen3-TTS | Text to speech, ten languages | [1.7B Base](https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF) |
+
+These sizes were tested. Each model has two files. Load both together; SnapLLM reads in them what the model is for:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/models/load \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model_id": "qwen3-asr", "file_path": "/models/Qwen3-ASR-0.6B-Q8_0.gguf",
+       "mmproj_path": "/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"}'
+```
+
+Other speech models are refused. A speech model does not become the active model and cannot chat.
+
+### Speech to Text
+
+```http
+POST /v1/audio/transcriptions
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:6930/v1", api_key="your-key")
+with open("meeting.mp3", "rb") as recording:
+    print(client.audio.transcriptions.create(model="qwen3-asr", file=recording).text)
+```
+
+The request is a form (`multipart/form-data`):
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `file` | Yes | WAV, MP3 or FLAC, up to 60 minutes. The whole request can have 32 MB |
+| `model` | Yes | A model that listens, `server/model`, or a route |
+| `language` | No | What is spoken, such as `en` or `de`. Without it the model finds out |
+| `prompt` | No | Names and rare words that occur, to help with their spelling |
+| `response_format` | No | `json` (default), `text`, `srt`, `vtt` or `verbose_json` |
+| `temperature` | No | 0 to 1 (default: 0) |
+| `stream` | No | `true` sends the text while it is written. Only with `json` and `text` |
+
+- **Times:** `srt`, `vtt` and `verbose_json` have the start and end of each part of up to 10 seconds, not of each word.
+- **Streaming:** events `transcript.text.delta`, and `transcript.text.done` with the whole text at the end.
+  Models of connected servers send the text in one piece.
+- **Other formats** such as M4A: the page Speech converts what the browser can play. In a program, convert it first,
+  for example with `ffmpeg -i in.m4a -ar 16000 -ac 1 out.mp3`.
+- **Silence** is left out, because models invent text for it. Models also make mistakes: check names and numbers.
+- `/v1/audio/translations` is not supported.
+
+### Text to Speech
+
+```http
+POST /v1/audio/speech
+```
+
+```bash
+curl http://localhost:6930/v1/audio/speech \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "soprano", "input": "The train leaves at seven."}' -o train.wav
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | A model that speaks, `server/model`, or a route |
+| `input` | string | Yes | What to say, at most 4096 characters |
+| `response_format` | string | No | `wav` (default) or `pcm`. Connected servers can offer `mp3`, `opus`, `aac` and `flac` |
+| `language` | string | No | Such as `de`. Not in the API of OpenAI. Without it, the letters decide; Latin letters count as English |
+| `voice`, `speed`, `instructions` | | No | Only for connected servers. Models on this computer have one voice |
+
+- **The format must be named in apps that expect MP3.** OpenAI sends MP3 if a request has no `response_format`;
+  models on this computer send WAV.
+- `pcm` has 16-bit samples, one channel, and the rate in the header `Content-Type`.
+- The sound comes in one piece when it is complete.
+- Tell listeners that a computer made the voice.
+
+### Limits and Privacy
+
+- SnapLLM does not save recordings, texts or sounds. The header `X-SnapLLM-Model` names the model that was used.
+- **Limits and usage** count tokens, as for chats. A long recording keeps other work waiting, like a long chat.
+- **[Guardrails](#guardrails)** check `prompt`, `input` and `instructions`. They cannot check what is said in a
+  recording, or the text that a model writes down.
+- **[Connected servers](#other-servers)** need the same endpoints. They get the whole file. For subtitles, they
+  must offer `verbose_json`. Models of cloud providers are not used, because SnapLLM could not count their costs.
+- **Microphone:** browsers allow it only on `localhost` or with `https://`.
+- Tested on Apple Silicon and with simulated servers, not yet on NVIDIA GPUs.
 
 ---
 
@@ -2304,6 +2529,8 @@ demote_context(context_id, "cold")
 | `/api/v1/generate` | POST | Text generation |
 | `/api/v1/vision/generate` | POST | Vision/multimodal |
 | `/api/v1/diffusion/generate` | POST | Image generation |
+| `/v1/audio/transcriptions` | POST | Speech to text (OpenAI) |
+| `/v1/audio/speech` | POST | Text to speech (OpenAI) |
 | `/api/v1/contexts/ingest` | POST | Ingest context |
 | `/api/v1/contexts` | GET | List contexts |
 | `/api/v1/contexts/{id}/query` | POST | Query context |

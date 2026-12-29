@@ -52,6 +52,7 @@ ReplyCache::Key ReplyCache::key(const std::string& model, const std::vector<Chat
     for (const auto& message : messages) {
         parts.add(message.role);
         parts.add(message.content);
+        for (const auto& picture : message.pictures) parts.add(picture->bytes);
     }
     parts.add(options.max_tokens);
     parts.add(options.temperature);

@@ -69,8 +69,10 @@
 #include "model_routes.h"
 #include "remote_servers.h"
 #include "alerts.h"
+#include "traces.h"
 #include "guardrails.h"
 #include "image_request.h"
+#include "speech_engine.h"
 #include "reply_cache.h"
 #include "request_router.h"
 #include "sign_on.h"
@@ -224,6 +226,7 @@ private:
     std::atomic<bool> restart_requested_{false};
     std::thread restart_thread_;
     std::shared_ptr<ModelManager> manager_;
+    std::unique_ptr<SpeechEngine> speech_;
     std::unique_ptr<ApiKeyStore> api_keys_;
     /// Held from reading to writing keys, teams and sign-on settings, so that two admins
     /// cannot undo each other's changes, and a team is not deleted while it is given to someone.
@@ -244,6 +247,7 @@ private:
     std::unique_ptr<guardrails::Guardrails> guardrails_;
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
+    std::unique_ptr<traces::Exporter> traces_;
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -304,6 +308,15 @@ private:
                               const Caller& caller);
     /// The loaded text models, followed by those on other servers.
     std::vector<std::string> text_models(bool with_cloud = true) const;
+    /// The loaded models that listen or speak; without `kind` all of them.
+    std::vector<std::string> speech_models(std::optional<SpeechKind> kind = std::nullopt) const;
+    /// Loaded speech models and models on other servers in this network. Sends an error and
+    /// returns an empty choice if there is none.
+    ModelChoice pick_speech_models(const std::string& name, SpeechKind kind, const Caller& caller,
+                                   httplib::Response& res);
+    void finish_audio(const Caller& caller, const std::string& model, const ChatStats& stats);
+    /// It went through this server before.
+    bool came_in_circle(const httplib::Request& req) const;
     /// Whether a request may use providers on the internet, if they are switched on.
     static bool may_use_cloud(const Caller& caller, const httplib::Request& req);
     /// Whose limits and budgets a chat counts against.
@@ -316,6 +329,14 @@ private:
     ModelChoice pick_text_models(const RouteRequest& request, const Caller& caller,
                                  httplib::Response& res, bool local_only = false,
                                  bool with_cloud = false);
+    /// The loaded vision model, or an empty text.
+    std::string vision_model() const;
+    /// Leaves out the models that cannot see pictures. Sends an error and returns false if none is left.
+    bool keep_seeing_models(ModelChoice& choice, const std::string& requested, const Caller& caller,
+                            httplib::Response& res);
+    /// A chat with the vision model.
+    static void see(const std::string& name, const std::vector<ChatMessageData>& messages, const TokenCallback& callback,
+                    const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted);
     /// Chats in progress by server name; those on this computer under "".
     std::map<std::string, size_t> chats_in_progress();
     /// The models of a choice, best first at this moment.
@@ -332,7 +353,11 @@ private:
         std::function<void(const std::string& model, bool remote, const std::function<void()>& wrote)> run;
         size_t texts = 0;          ///< What a provider will charge for at most
         std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
+        size_t pictures = 0;
         int max_tokens = 0;
+        const char* operation = "chat";  ///< For traces
+        /// Whether the client still waits. Asked before another model is tried. Empty: always
+        std::function<bool()> wanted;
     };
     static void read_cache_wishes(ChatOptions& options, const httplib::Request& req);
     void configure_saved_replies(const ServerConfig& config);
@@ -421,6 +446,21 @@ private:
     void handle_guardrails_save(const httplib::Request& req, httplib::Response& res);
     void handle_guardrails_test(const httplib::Request& req, httplib::Response& res);
 
+    // Traces (server_traces.cpp)
+    void begin_trace(const httplib::Request& req, const httplib::Response& res, const Caller& caller);
+    /// Called before the reply is sent. For a stream, the trace ends with it.
+    void end_trace(httplib::Response& res);
+    /// A model begins to work. Returns the id of its span, or an empty text.
+    static std::string trace_model_started();
+    void trace_model_ended(const std::string& span, const Attempt& attempt, const std::string& model, bool remote,
+                           std::chrono::steady_clock::time_point start,
+                           std::optional<std::chrono::steady_clock::time_point> first_word, const ChatStats& stats);
+    /// For requests that do not use `run_with_fallback`.
+    static void trace_usage(const std::string& model, const UsageAmount& amount);
+    void handle_traces_get(const httplib::Request& req, httplib::Response& res);
+    void handle_traces_save(const httplib::Request& req, httplib::Response& res);
+    void handle_traces_test(const httplib::Request& req, httplib::Response& res);
+
     // Alerts (server_alerts.cpp)
     alerts::Situation alert_situation() const;
     void handle_alerts_get(const httplib::Request& req, httplib::Response& res);
@@ -502,11 +542,17 @@ private:
     // Messages API (Anthropic-compatible) - Claude Code support
     void handle_embeddings(const httplib::Request& req, httplib::Response& res);
     void handle_rerank(const httplib::Request& req, httplib::Response& res);
+    // Speech (server_audio.cpp)
+    void handle_transcription(const httplib::Request& req, httplib::Response& res);
+    void handle_speech(const httplib::Request& req, httplib::Response& res);
     void handle_messages(const httplib::Request& req, httplib::Response& res);
 
     // Model Management
     void handle_config_update(const httplib::Request& req, httplib::Response& res);
     void handle_load_model(const httplib::Request& req, httplib::Response& res);
+    struct SpeechFiles { std::string name, path, projector_path; };
+    void load_speech_model(const SpeechFiles& files, SpeechKind kind, int gpu_layers, const nlohmann::ordered_json& body,
+                           httplib::Response& res);
     void handle_switch_model(const httplib::Request& req, httplib::Response& res);
     void handle_unload_model(const httplib::Request& req, httplib::Response& res);
     void handle_scan_folder(const httplib::Request& req, httplib::Response& res);

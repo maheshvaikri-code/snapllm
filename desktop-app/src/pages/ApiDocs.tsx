@@ -106,7 +106,7 @@ export default function ApiDocs() {
     {
       method: 'POST',
       path: '/v1/chat/completions',
-      description: 'Generate chat completion (OpenAI-compatible). Supports tool calling with tools, tool_choice and parallel_tool_calls. response_format makes sure that the answer is JSON, or matches a JSON schema. stop ends the answer before a given text.',
+      description: 'Generate chat completion (OpenAI-compatible). Supports tool calling with tools, tool_choice and parallel_tool_calls. response_format makes sure that the answer is JSON, or matches a JSON schema. stop ends the answer before a given text. For models that can see, content can be a list with pictures: {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}.',
       requestBody: JSON.stringify({
         model: 'gpt-oss-20b',
         messages: [
@@ -195,6 +195,27 @@ data: [DONE]`,
   -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "sd15", "prompt": "A lighthouse at dawn", "size": "512x512"}'`,
+    },
+    {
+      method: 'POST',
+      path: '/v1/audio/transcriptions',
+      description: 'Turn speech into text, for apps made for OpenAI. Send a form with the file (WAV, MP3 or FLAC, up to 60 minutes) and a model that listens, such as Qwen3-ASR. Also takes language, prompt (names that occur), response_format (json, text, srt, vtt or verbose_json), temperature and stream.',
+      requestBody: 'multipart/form-data with: file, model',
+      responseBody: JSON.stringify({ text: 'The meeting starts at half past nine.', usage: { type: 'tokens', input_tokens: 99, output_tokens: 10, total_tokens: 109 } }, null, 2),
+      curlExample: `curl ${serverUrl}/v1/audio/transcriptions \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -F file=@meeting.mp3 -F model=qwen3-asr -F response_format=srt`,
+    },
+    {
+      method: 'POST',
+      path: '/v1/audio/speech',
+      description: 'Turn text into speech, for apps made for OpenAI. The model must be able to speak, such as Soprano (English) or Qwen3-TTS (ten languages). Models on this computer make wav or pcm and have one voice. Also takes language, such as "de".',
+      requestBody: JSON.stringify({ model: 'soprano', input: 'The train leaves at seven.', response_format: 'wav' }, null, 2),
+      responseBody: 'The sound (audio/wav)',
+      curlExample: `curl ${serverUrl}/v1/audio/speech \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "soprano", "input": "The train leaves at seven.", "response_format": "wav"}' -o speech.wav`,
     },
     {
       method: 'POST',
@@ -475,6 +496,17 @@ data: [DONE]`,
   -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"name": "Ops", "url": "https://hooks.example.com/abc", "format": "slack"}'`,
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/traces',
+      description: 'Send traces to a monitoring tool that reads OpenTelemetry over HTTP with JSON (admin key needed). They tell how long each request took and which models were tried, without prompts, replies and keys. percent is how many of 100 requests are recorded. GET shows the settings and whether the last ones arrived; POST /api/v1/traces/test sends a test.',
+      requestBody: JSON.stringify({ enabled: true, url: 'http://localhost:4318', percent: 100, headers: { Authorization: 'Bearer key-of-that-tool' } }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', enabled: true, url: 'http://localhost:4318', percent: 100, headers: ['Authorization'] }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/traces \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"enabled": true, "url": "http://localhost:4318"}'`,
     },
     {
       method: 'GET',

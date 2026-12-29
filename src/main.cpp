@@ -19,6 +19,7 @@
 #endif
 #ifdef SNAPLLM_HAS_MULTIMODAL
 #include "snapllm/multimodal_bridge.h"
+#include "snapllm/chat_pictures.h"
 #endif
 #include <iostream>
 #include <string>
@@ -464,7 +465,7 @@ void print_usage() {
     std::cout << "\nMultimodal (Vision) Options:\n";
     std::cout << "  --multimodal MODEL MMPROJ   Load multimodal model with projector\n";
     std::cout << "  --image PATH                Image file for vision input (can specify multiple)\n";
-    std::cout << "  --vision-prompt TEXT        Prompt with <__media__> marker for image location\n";
+    std::cout << "  --vision-prompt TEXT        Question. <__media__> is the place of the picture, else it is at the end\n";
     std::cout << "  --max-tokens N              Maximum tokens to generate (default: 512)\n";
 #endif
     std::cout << "  --help                    Show this help\n";
@@ -1547,46 +1548,45 @@ int main(int argc, char** argv) {
             std::cout << "Prompt bytes: " << vision_prompt.size() << "\n";
 
             // Load images
-            std::vector<ImageInput> images;
-            for (const auto& img_path : vision_image_paths) {
-                auto img = MultimodalBridge::load_image(img_path);
-                if (!img.data.empty()) {
-                    images.push_back(std::move(img));
-                } else {
-                    std::cerr << "Warning: Failed to load image: " << img_path << "\n";
+            ChatMessageData message{"user", without_marks(vision_prompt), {}};
+            const std::string place = "<__media__>";
+            for (const auto& path : vision_image_paths) {
+                std::ifstream file(path, std::ios::binary);
+                auto picture = std::make_shared<ChatPicture>();
+                picture->bytes.assign(std::istreambuf_iterator<char>(file), {});
+                picture->type = picture_type(picture->bytes);
+                if (picture->type.empty()) {
+                    std::cerr << "Warning: Failed to load image: " << path << "\n";
+                    continue;
                 }
+                const size_t at = message.content.find(place);
+                if (at == std::string::npos) message.content += kPictureMark;
+                else message.content.replace(at, place.size(), kPictureMark);
+                message.pictures.push_back(std::move(picture));
             }
 
-            std::cout << "Images: " << images.size() << "\n";
+            std::cout << "Images: " << message.pictures.size() << "\n";
             std::cout << "Max tokens: " << max_tokens << "\n";
             std::cout << "\nGenerating...\n\n";
 
             // Stream callback
-            auto callback = [](const std::string& token) {
+            const auto callback = [](const std::string& token, int, bool) {
                 std::cout << token << std::flush;
                 return true;
             };
-
-            auto start = std::chrono::high_resolution_clock::now();
-            MultimodalResult result = multimodal_bridge->generate(
-                vision_prompt, images, max_tokens, callback
-            );
-            auto end = std::chrono::high_resolution_clock::now();
-
+            ChatOptions options;
+            options.max_tokens = max_tokens;
+            ChatStats stats;
+            multimodal_bridge->chat(multimodal_bridge->get_model_name(), {message}, callback, options, stats);
             std::cout << "\n\n";
-
-            if (result.success) {
-                double total_ms = std::chrono::duration<double, std::milli>(end - start).count();
-                std::cout << "=== Generation Complete ===\n";
-                std::cout << "  Tokens: " << result.tokens_generated << "\n";
-                std::cout << "  Encode time: " << std::fixed << std::setprecision(2) << result.encoding_time_ms << " ms\n";
-                std::cout << "  Generate time: " << std::fixed << std::setprecision(2) << result.generation_time_ms << " ms\n";
-                std::cout << "  Total time: " << std::fixed << std::setprecision(2) << total_ms << " ms\n";
-                std::cout << "  Speed: " << std::fixed << std::setprecision(2) << result.tokens_per_second << " tok/s\n";
-            } else {
-                std::cerr << "Generation failed: " << result.error_message << "\n";
+            if (!stats.error.empty()) {
+                std::cerr << "Generation failed: " << stats.error << "\n";
                 return 1;
             }
+            std::cout << "=== Generation Complete ===\n" << std::fixed << std::setprecision(2)
+                      << "  Tokens: " << stats.generated_tokens << "\n"
+                      << "  Encode time: " << stats.prefill_ms << " ms\n"
+                      << "  Generate time: " << stats.generation_ms << " ms\n";
         }
     }
 #endif

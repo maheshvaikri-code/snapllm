@@ -61,8 +61,13 @@ std::string question_of(const json& messages) {
     std::string question;
     for (auto message = messages.rbegin(); message != messages.rend(); ++message) {
         if (message->value("role", "user") != "user" || !message->contains("content")) continue;
-        std::string text;
-        if (!read_text_content((*message)["content"], text) || text.empty()) continue;
+        const json& content = (*message)["content"];
+        std::string text = content.is_string() ? content.get<std::string>() : "";
+        // Pictures are not part of the search
+        for (const auto& part : content.is_array() ? content : json::array()) {
+            if (part.is_object() && part.contains("text") && part["text"].is_string()) text += (text.empty() ? "" : "\n\n") + part["text"].get<std::string>();
+        }
+        if (text.empty()) continue;
         if (question.empty()) {
             question = text;
             if (words_of(question).size() >= 6) break;

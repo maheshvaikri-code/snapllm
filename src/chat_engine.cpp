@@ -1,4 +1,5 @@
 #include "snapllm/chat_engine.h"
+#include "snapllm/chat_sampling.h"
 #include "snapllm/log_line.h"
 
 #include "snapllm/draft.h"
@@ -14,39 +15,6 @@
 #include <utility>
 
 namespace snapllm {
-namespace {
-
-using Clock = std::chrono::steady_clock;
-
-/// How long reading a prompt may hold up the chats that are being written.
-constexpr double kReadingStepMs = 200.0;
-
-/// The start of a reply is part of its prompt, and may look different in later prompts.
-constexpr size_t kChangedEnd = 4;
-
-/// Fewer tokens are read again faster than a bookmark is worth.
-constexpr size_t kWorthBookmark = 64;
-/// Texts with a gap that an API key keeps in memory, besides the one it goes on with.
-constexpr size_t kOtherGaps = 1;
-
-/// The beginning that chats have in common, and the last two prompts.
-constexpr size_t kBookmarks = 3;
-
-/// Guessed tokens in one step, of all chats together.
-constexpr size_t kDraftedTokens = 32;
-
-/// The same for one chat with a model that needs memory for every token it can take back.
-/// More is a little faster, but 8 tokens already take 100 MB with Qwen3.5-0.8B.
-constexpr uint32_t kTakenBack = 8;
-
-double elapsed_ms(Clock::time_point since) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
-}
-
-struct SamplerDeleter {
-    void operator()(llama_sampler* sampler) const { llama_sampler_free(sampler); }
-};
-using Sampler = std::unique_ptr<llama_sampler, SamplerDeleter>;
 
 Sampler make_sampler(const llama_vocab* vocab, const ChatOptions& options) {
     Sampler sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
@@ -60,7 +28,6 @@ Sampler make_sampler(const llama_vocab* vocab, const ChatOptions& options) {
     return sampler;
 }
 
-/// Null if llama.cpp does not accept the grammar.
 Sampler make_grammar(const llama_vocab* vocab, const std::string& grammar) {
     try {
         return Sampler(llama_sampler_init_grammar(vocab, grammar.c_str(), "root"));
@@ -70,7 +37,6 @@ Sampler make_grammar(const llama_vocab* vocab, const std::string& grammar) {
     }
 }
 
-/// The next token that fits the grammar, or -1 if there is none.
 int32_t sample_with_grammar(llama_sampler* sampler, llama_sampler* grammar, llama_context* context,
                             int32_t output) {
     const llama_vocab* vocab = llama_model_get_vocab(llama_get_model(context));
@@ -104,6 +70,35 @@ int32_t sample_with_grammar(llama_sampler* sampler, llama_sampler* grammar, llam
         return token;
     }
     return -1;
+}
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+/// How long reading a prompt may hold up the chats that are being written.
+constexpr double kReadingStepMs = 200.0;
+
+/// The start of a reply is part of its prompt, and may look different in later prompts.
+constexpr size_t kChangedEnd = 4;
+
+/// Fewer tokens are read again faster than a bookmark is worth.
+constexpr size_t kWorthBookmark = 64;
+/// Texts with a gap that an API key keeps in memory, besides the one it goes on with.
+constexpr size_t kOtherGaps = 1;
+
+/// The beginning that chats have in common, and the last two prompts.
+constexpr size_t kBookmarks = 3;
+
+/// Guessed tokens in one step, of all chats together.
+constexpr size_t kDraftedTokens = 32;
+
+/// The same for one chat with a model that needs memory for every token it can take back.
+/// More is a little faster, but 8 tokens already take 100 MB with Qwen3.5-0.8B.
+constexpr uint32_t kTakenBack = 8;
+
+double elapsed_ms(Clock::time_point since) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
 }
 
 /// Tokens of several conversations that are computed in one step.

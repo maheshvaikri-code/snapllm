@@ -70,7 +70,7 @@ void check_requests() {
     refused(R"({"input": "x", "conversation": "c"})", "does not store");
     refused(R"({"input": "x", "background": true})", "background");
     refused(R"({"input": [{"type": "item_reference", "id": "x"}]})", "does not store");
-    refused(R"({"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "x"}]}]})", "input_image");
+    refused(R"({"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "x"}]}]})", "does not store files");
     refused(R"({"input": [{"type": "computer_call"}]})", "computer_call");
     for (const char* body : {R"([])", R"({})", R"({"input": []})", R"({"input": 5})", R"({"input": [5]})",
                              R"({"input": [{"role": "robot", "content": "x"}]})", R"({"input": [{"role": "user"}]})",

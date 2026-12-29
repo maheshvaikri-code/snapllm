@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 const BROKEN = /\bNaN|\bundefined\b|\[object |\bInfinity\b|\bN\/A\b|\d\.\d{4,}|\bnull\b/;
@@ -151,11 +151,64 @@ test('vision answers a question about a picture', async ({ page }) => {
   });
   await page.goto('/vision');
   await expect(page.getByText('Choose a picture first.')).toBeVisible();
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==';
   await page.locator('input[type="file"]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await page.getByRole('button', { name: 'Describe it' }).click();
   await expect(page.getByText('A red dot')).toBeVisible();
-  expect(sent).toMatchObject({ model: 'eyes', images: [png], prompt: 'Describe this image in detail.' });
+  expect(sent).toMatchObject({ model: 'eyes', prompt: 'Describe this image in detail.' });
+  expect((sent.images as string[])[0]).toMatch(/^\/9j\//);  // always a JPEG, which all models can read
+});
+
+test('speech is written down, and texts are read aloud', async ({ page }) => {
+  await connect(page, [model('ears', { type: 'transcription' }), model('voice', { type: 'speech' })]);
+  const wav = Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==', 'base64');
+  let form = '';
+  await page.route('**/v1/audio/transcriptions', (route) => {
+    form = route.request().postDataBuffer()!.toString('latin1');
+    if (form.includes('verbose_json')) {
+      return route.fulfill({ json: { text: 'Hello there', segments: [{ id: 0, start: 1, end: 2.5, text: 'Hello there' }] } });
+    }
+    const events = [{ type: 'transcript.text.delta', delta: 'Hello' }, { type: 'transcript.text.delta', delta: ' there' }, { type: 'transcript.text.done', text: 'Hello there' }];
+    return route.fulfill({ contentType: 'text/event-stream', body: events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('') });
+  });
+  let spoken: object = {};
+  await page.route('**/v1/audio/speech', (route) => {
+    spoken = route.request().postDataJSON();
+    return route.fulfill({ contentType: 'audio/wav', body: wav });
+  });
+  await page.goto('/speech');
+  await expect(page.getByRole('button', { name: 'Write it down' })).toBeDisabled();
+  await page.locator('input[type="file"]').setInputFiles({ name: 'talk.wav', mimeType: 'audio/wav', buffer: wav });
+  await page.getByLabel('Spoken language').selectOption('en');
+  await page.getByRole('button', { name: 'Write it down' }).click();
+  await expect(page.getByText('Hello there')).toBeVisible();
+  for (const part of ['ears', 'name="language"', 'name="stream"', 'filename="talk.wav"']) expect(form).toContain(part);
+
+  await page.getByText('More settings').click();
+  await page.getByRole('switch', { name: 'With times, for subtitles' }).click();
+  await page.getByRole('button', { name: 'Write it down' }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Subtitles' }).click();
+  expect((await download).suggestedFilename()).toBe('subtitles.srt');
+
+  await page.getByLabel('Text', { exact: true }).last().fill('Good morning');
+  await page.getByRole('button', { name: 'Make the sound' }).click();
+  await expect(page.getByLabel('The spoken text')).toBeVisible();
+  expect(spoken).toEqual({ model: 'voice', input: 'Good morning', response_format: 'wav' });
+});
+
+test('speech models are found with both files', async ({ page }) => {
+  const file = (filename: string) => ({ path: `/models/${filename}`, filename, name: filename, size_bytes: 8e8 });
+  await connect(page, [], [[/\/api\/v1\/models\/scan$/, { models: [
+    file('Qwen3-ASR-0.6B-Q8_0.gguf'), file('mmproj-Qwen3-ASR-0.6B-Q8_0.gguf'), file('Soprano-1.1-80M-F32.gguf'),
+  ] }]]);
+  let sent: Record<string, unknown> = {};
+  await page.route('**/api/v1/models/load', (route) => { sent = route.request().postDataJSON(); return route.fulfill({ json: { status: 'success' } }); });
+  await page.goto('/speech');
+  await expect(page.getByRole('button', { name: 'Load Soprano-1.1-80M-F32.gguf' })).toBeDisabled();
+  await expect(page.getByText('Its second file is missing')).toBeVisible();
+  await page.getByRole('button', { name: 'Load Qwen3-ASR-0.6B-Q8_0.gguf' }).click();
+  await expect.poll(() => sent.mmproj_path).toBe('/models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf');
 });
 
 test('images are created with the settings that the server knows', async ({ page }) => {
@@ -220,4 +273,85 @@ test('an embedding model is explained and cannot be made active', async ({ page 
   await page.goto('/switch');
   await expect(page.locator('main').getByText('tiny').first()).toBeVisible();
   await expect(page.locator('main').getByText('nomic')).toHaveCount(0);
+});
+
+test('the microphone is asked for once and is off after recording', async ({ page }) => {
+  await connect(page, [model('ears', { type: 'transcription' })]);
+  await page.addInitScript(() => {
+    const seen = { asked: 0, open: 0 };
+    Object.assign(window, { seen });
+    const getUserMedia = async () => {
+      seen.asked += 1;
+      await new Promise((resolve) => setTimeout(resolve, 300));  // As long as the browser asks
+      const { stream } = new AudioContext().createMediaStreamDestination();
+      seen.open += 1;
+      const [track] = stream.getTracks();
+      const stop = track.stop.bind(track);
+      track.stop = () => { if (track.readyState === 'live') seen.open -= 1; stop(); };
+      return stream;
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } });
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { seen: { asked: number; open: number } }).seen);
+  await page.goto('/speech');
+  await page.getByRole('button', { name: 'Record' }).dblclick();
+  await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  expect(await seen()).toEqual({ asked: 1, open: 1 });
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+  await expect(page.getByText('My recording')).toBeVisible();
+  expect(await seen()).toEqual({ asked: 1, open: 0 });
+});
+
+test('pictures are sent with a chat, and only to a model that can see', async ({ page }) => {
+  await connect(page, [model('tiny', { active: true }), model('eyes', { type: 'vision' })]);
+  const sent: Array<{ model: string; messages: Array<{ role: string; content: string | Array<{ type: string; image_url?: { url: string } }> }> }> = [];
+  await page.route('**/v1/chat/completions', (route) => {
+    sent.push(route.request().postDataJSON());
+    const piece = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    return route.fulfill({ contentType: 'text/event-stream', body: `${piece({ content: 'It is red.' })}${piece({}, 'stop')}data: [DONE]\n\n` });
+  });
+  await page.goto('/chat');
+  const picture = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 3000;
+    canvas.height = 1000;
+    canvas.getContext('2d')!.fillRect(0, 0, 9, 9);
+    return canvas.toDataURL('image/webp').split(',')[1];
+  });
+  const files = page.getByLabel('Picture files');
+  await files.setInputFiles([{ name: 'red.webp', mimeType: 'image/webp', buffer: Buffer.from(picture, 'base64') }]);
+  await expect(page.getByRole('img', { name: 'Picture 1' })).toBeVisible();
+  await expect(page.getByText('tiny cannot see pictures.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Use eyes' }).click();
+  await expect(page.getByText('cannot see pictures')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Message' }).fill('Which color?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('It is red.')).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Pictures to send' })).toHaveCount(0);
+  const { model: name, messages } = sent[0];
+  const parts = messages[messages.length - 1].content as Array<{ type: string; image_url?: { url: string } }>;
+  expect(name).toBe('eyes');
+  expect(parts.map(({ type }) => type)).toEqual(['image_url', 'text']);
+  expect(parts[0].image_url!.url).toMatch(/^data:image\/jpeg;base64,/);
+  const shown = page.getByRole('img', { name: 'Picture 1 of this message' });
+  expect(await shown.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1536, 512]);
+
+  const menu = page.getByRole('navigation', { name: 'Pages' });
+  // Another page and back: sent pictures and those for the next message are still there
+  await files.setInputFiles([{ name: 'red.webp', mimeType: 'image/webp', buffer: Buffer.from(picture, 'base64') }]);
+  await expect(page.getByRole('img', { name: 'Picture 1', exact: true })).toBeVisible();
+  await menu.getByRole('link', { name: 'Models', exact: true }).click();
+  await expect(page).toHaveURL(/models/);
+  await expect(page.getByLabel('Ready to use').getByRole('link', { name: 'Chat' })).toBeVisible();
+  await menu.getByRole('link', { name: 'Chat', exact: true }).click();
+  await expect(shown).toBeVisible();
+  await page.getByRole('button', { name: 'Remove picture 1' }).click();
+
+  // A file that is no picture, and what is left after the page was closed
+  await files.setInputFiles([{ name: 'x.png', mimeType: 'image/png', buffer: Buffer.from('no') }]);
+  await expect(page.getByRole('alert')).toContainText('This file cannot be used');
+  await page.reload();
+  await expect(page.getByText('A picture was here')).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage).includes('data:image'))).toBe(false);
 });
