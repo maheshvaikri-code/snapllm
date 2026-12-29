@@ -1,10 +1,10 @@
 #include "http_library.h"  // First: it sets up the Windows socket headers
 
 #include "snapllm/remote_servers.h"
-#include "snapllm/json_input.h"
 #include "snapllm/chat_pictures.h"
 
 #include "snapllm/traces.h"
+#include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 
 #include "snapllm/embedding_request.h"

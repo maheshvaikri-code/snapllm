@@ -71,6 +71,7 @@
 #include "alerts.h"
 #include "traces.h"
 #include "guardrails.h"
+#include "tool_servers.h"
 #include "image_request.h"
 #include "speech_engine.h"
 #include "reply_cache.h"
@@ -243,8 +244,14 @@ private:
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
+    /// Programs can use tools very often, which must not push out the entries about changes
+    std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    WrongKeyCounter busy_tools_;        ///< Calls that were refused because there were too many
     std::unique_ptr<guardrails::Guardrails> guardrails_;
+    std::unique_ptr<ToolServers> tools_;
+    std::mutex tool_calls_mutex_;
+    std::map<std::string, size_t> tool_calls_;  ///< Running now, per key
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     std::unique_ptr<traces::Exporter> traces_;
@@ -429,6 +436,19 @@ private:
     void handle_team_create(const httplib::Request& req, httplib::Response& res);
     void handle_team_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_team_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    // Tools of other servers (server_tools.cpp)
+    std::vector<ToolServers::Usable> tools_for(const Caller& caller) const;
+    ToolServers::Outcome use_tool(const Caller& caller, const std::string& name, const std::string& arguments,
+                                  const httplib::Request& req, httplib::Response& res);
+    void handle_mcp(const httplib::Request& req, httplib::Response& res);
+    void handle_tools_list(const httplib::Request& req, httplib::Response& res);
+    void handle_tool_call(const httplib::Request& req, httplib::Response& res);
+    void handle_tool_servers_list(const httplib::Request& req, httplib::Response& res);
+    void handle_tool_server_save(const httplib::Request& req, httplib::Response& res);
+    void handle_tool_server_check(const httplib::Request& req, httplib::Response& res, const std::string& name);
+    void handle_tool_server_choose(const httplib::Request& req, httplib::Response& res, const std::string& name);
+    void handle_tool_server_delete(const httplib::Request& req, httplib::Response& res, const std::string& name);
+
     // Guardrails (server_guardrails.cpp)
     /// Where a model runs, according to its name.
     guardrails::Place place_of(const std::string& model, bool remote) const;

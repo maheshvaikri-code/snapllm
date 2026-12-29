@@ -4,6 +4,7 @@
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -58,7 +59,9 @@ import {
   Layers,
   Radio,
 } from 'lucide-react';
-import { listCollections, listModels, sendChatMessage, StreamingClient, StreamToken, type FoundPassage } from '../lib/api';
+import { listCollections, listModels, sendChatMessage, StreamingClient, StreamToken, callTool, handleApiError, listTools, type FoundPassage } from '../lib/api';
+import { addCallParts, denyOpenCalls, endLostCalls, isSettled, messagesForModel, MOST_TOOLS, readArguments, resultText, type ToolCall } from '../lib/tools';
+import ToolCalls from '../components/ToolCalls';
 import FirstModel from '../components/FirstModel';
 import { AnswerPassages } from '../components/PassageList';
 import { loadedChatModels, maySeePictures, resolveLoadedModelId } from '../lib/modelRouting';
@@ -94,6 +97,7 @@ interface Message {
   speedup?: string;
   savedReply?: boolean;
   sources?: FoundPassage[];  // Passages of documents that the model got
+  toolCalls?: ToolCall[];    // What the model wants to do
 }
 
 interface Conversation {
@@ -216,9 +220,12 @@ export default function Chat() {
   const streamingTextRef = useRef('');
   const streamingMetricsRef = useRef({ startTime: 0, tokenCount: 0 });
   const streamingSourcesRef = useRef<FoundPassage[] | undefined>(undefined);
+  const streamingCallsRef = useRef<ToolCall[]>([]);
   const onCompleteCalledRef = useRef(false);
   /** What "Answer again" took away, to put it back if there is no new answer */
   const replacedRef = useRef<Message[]>([]);
+  /** The conversation was left before the whole answer arrived */
+  const nobodyWaits = useRef(false);
   const putBack = useCallback(() => {
     const replaced = replacedRef.current;
     replacedRef.current = [];
@@ -234,6 +241,7 @@ export default function Chat() {
     conversations: 'snapllm_conversations',
     activeConversation: 'snapllm_active_conversation',
     collection: 'snapllm_chat_documents',
+    tools: 'snapllm_chat_tools',
   };
 
   // Load persisted data on mount
@@ -247,7 +255,7 @@ export default function Chat() {
         const parsed = JSON.parse(savedMessages);
         // Restore Date objects
         const restored = parsed.map((m: any) => withKeptPictures({
-          ...m,
+          ...endLostCalls(m),
           timestamp: new Date(m.timestamp),
         }));
         setMessages(restored);
@@ -260,7 +268,7 @@ export default function Chat() {
           createdAt: new Date(c.createdAt),
           updatedAt: new Date(c.updatedAt),
           messages: c.messages.map((m: any) => withKeptPictures({
-            ...m,
+            ...endLostCalls(m),
             timestamp: new Date(m.timestamp),
           })),
         }));
@@ -324,7 +332,7 @@ export default function Chat() {
     if (activeConversationId) {
       const conv = conversations.find(c => c.id === activeConversationId);
       if (conv && conv.messages) {
-        setMessages(conv.messages);
+        setMessages(conv.messages.map(endLostCalls));
         if (conv.modelId) {
           setSelectedModel(conv.modelId);
         }
@@ -351,6 +359,14 @@ export default function Chat() {
     setChosenCollection(id);
     localStorage.setItem(STORAGE_KEYS.collection, id);
   };
+  // Tools that the model may suggest
+  const availableTools = useQuery({ queryKey: ['tools'], queryFn: listTools, retry: false }).data ?? [];
+  const [wantsTools, setWantsTools] = useState(() => localStorage.getItem(STORAGE_KEYS.tools) === 'on');
+  const chooseTools = (on: boolean) => {
+    setWantsTools(on);
+    localStorage.setItem(STORAGE_KEYS.tools, on ? 'on' : 'off');
+  };
+  const tools = wantsTools && settings.use_streaming ? availableTools.slice(0, MOST_TOOLS) : undefined;
   // Snapshot the server-authoritative loaded ids. A conversation can outlive a
   // model unload/switch performed in another tab, so never route a request with
   // an id that is absent from the latest snapshot.
@@ -379,6 +395,7 @@ export default function Chat() {
   const chatMutation = useMutation({
     mutationFn: ({ fresh, ...params }: Parameters<typeof sendChatMessage>[0] & { fresh: boolean }) => sendChatMessage(params, fresh),
     onSuccess: (data) => {
+      if (nobodyWaits.current) return;
       let rawContent = data.response || data.choices?.[0]?.message?.content || '';
 
       // Extract thinking/reasoning from the response
@@ -407,6 +424,7 @@ export default function Chat() {
       setMessages(prev => [...prev, assistantMessage]);
     },
     onError: (error: any) => {
+      if (nobodyWaits.current) return;
       const errorMessage: Message = {
         id: crypto.randomUUID(),
         role: 'assistant',
@@ -477,6 +495,17 @@ export default function Chat() {
     setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
   }, [streamingClient, settings.filter_chain_of_thought, selectedModel, putBack]);
 
+  /** Before another conversation is opened: an answer that is still being written stays with its own */
+  const leaveConversation = () => {
+    flushSync(() => {
+      if (isStreaming) stopStreaming();
+      if (chatMutation.isPending) {
+        nobodyWaits.current = true;
+        putBack();
+      }
+    });
+  };
+
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -494,8 +523,9 @@ export default function Chat() {
   }, [activeModelId, selectedModel, loadedModels]);
 
   /** Sends `text` after the `earlier` messages. The answer takes the place of `replaced`. */
-  const send = useCallback((text: string, earlier: Message[], replaced: Message[], added: string[] = [], lost = 0) => {
+  const send = (text: string, before: Message[], replaced: Message[], added: string[] = [], lost = 0) => {
     if ((!text.trim() && added.length === 0) || !requestModelId) return;
+    const earlier = before.map(denyOpenCalls);
     const again = replaced.length > 0;
     replacedRef.current = replaced;
 
@@ -540,12 +570,16 @@ export default function Chat() {
       setInput('');
       setPictures([]);
     }
+    answer([...earlier, userMessage], again);
+  };
 
+  /** Asks the model to go on after these messages. */
+  const answer = (history: Message[], again: boolean) => {
     // Limit context to prevent OOM - keep last N messages and truncate long content
     const MAX_CONTEXT_MESSAGES = 10; // Keep last 10 messages (5 turns)
     const MAX_MESSAGE_LENGTH = 1500; // Truncate messages longer than 1500 chars
 
-    const recentMessages = [...earlier, userMessage].slice(-MAX_CONTEXT_MESSAGES);
+    const recentMessages = history.slice(-MAX_CONTEXT_MESSAGES);
     const chatMessages = recentMessages.map(m => ({
       role: m.role,
       content: m.content.length > MAX_MESSAGE_LENGTH
@@ -608,7 +642,7 @@ export default function Chat() {
     };
 
     // Use streaming if enabled
-    if (settings.use_streaming) {
+    if (settings.use_streaming || history.some((message) => message.toolCalls)) {
       setIsStreaming(true);
       setStreamingText('');
 
@@ -617,6 +651,7 @@ export default function Chat() {
       let cacheHit: boolean | undefined;
       let savedReply: boolean | undefined;
       streamingSourcesRef.current = undefined;
+      streamingCallsRef.current = [];
       streamingTextRef.current = '';
       streamingMetricsRef.current = { startTime: streamStartTime, tokenCount: 0 };
       onCompleteCalledRef.current = false;  // Reset guard for new stream
@@ -712,7 +747,7 @@ export default function Chat() {
       // The server keeps the conversation loaded and shortens long ones itself.
       // Trimming here would change earlier messages and force a full re-read.
       const MAX_STREAM_MESSAGES = 200; // The server accepts 256
-      const streamMessages = messagesWithPictures([...earlier, userMessage].slice(-MAX_STREAM_MESSAGES));
+      const streamMessages = messagesForModel(history, MAX_STREAM_MESSAGES);
 
       // Add system prompt if set
       if (settings.system_prompt) {
@@ -737,6 +772,7 @@ export default function Chat() {
           thinking_budget_tokens: settings.thinking_budget_tokens,
           use_context_cache: settings.use_context_cache,
           collection,
+          tools,
           fresh: again,
         },
         (token: StreamToken) => {
@@ -806,7 +842,7 @@ export default function Chat() {
           setIsStreaming(false);
 
           // Save message using ref value (guaranteed to be current)
-          if (currentText) {
+          if (currentText || streamingCallsRef.current.length > 0) {
             try {
               const extracted = extractChainOfThought(currentText);
               const content = filterCoT ? extracted.cleanResponse : currentText;
@@ -824,6 +860,7 @@ export default function Chat() {
                 cacheHit,
                 savedReply,
                 sources: streamingSourcesRef.current,
+                ...(streamingCallsRef.current.length > 0 && { toolCalls: streamingCallsRef.current }),
               };
               setMessages(prev => [...prev, assistantMessage]);
               console.log('[Chat] Message saved successfully');
@@ -856,6 +893,7 @@ export default function Chat() {
           setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
         },
         (sources) => { streamingSourcesRef.current = sources; },
+        (parts) => { streamingCallsRef.current = addCallParts(streamingCallsRef.current, parts); },
       );
     } else {
       // Use regular mutation with ISON context
@@ -872,6 +910,7 @@ export default function Chat() {
           ]
         : chatMessages;
 
+      nobodyWaits.current = false;
       chatMutation.mutate({
         fresh: again,
         model: requestModelId,
@@ -895,7 +934,38 @@ export default function Chat() {
         }),
       });
     }
-  }, [requestModelId, settings, chatMutation, streamingClient, collection, activeConversationId, putBack]);
+  };
+
+  // Decisions about tools. Results arrive later, so they need the messages of that time
+  const latestMessages = useRef(messages);
+  latestMessages.current = messages;
+  const onPage = useRef(true);
+  useEffect(() => { onPage.current = true; return () => { onPage.current = false; }; }, []);
+  const answerRef = useRef(answer);
+  answerRef.current = answer;
+  const changeCall = (messageId: string, callId: string, change: Partial<ToolCall>) => {
+    const next = latestMessages.current.map((message) => (message.id === messageId
+      ? { ...message, toolCalls: message.toolCalls?.map((call) => (call.id === callId ? { ...call, ...change } : call)) } : message));
+    latestMessages.current = next;
+    setMessages(next);
+    const last = next[next.length - 1];
+    // The model goes on when it has all results
+    if (change.state !== 'running' && last?.id === messageId && last.toolCalls?.every(isSettled) && onPage.current) {
+      replacedRef.current = [];  // The new answer is there, and a tool may have run for it
+      answerRef.current(next, false);
+    }
+  };
+  const allowCall = async (messageId: string, call: ToolCall) => {
+    const input = readArguments(call.arguments);
+    if (!input) return;
+    changeCall(messageId, call.id, { state: 'running' });
+    try {
+      const result = await callTool(call.name, input);
+      changeCall(messageId, call.id, { state: result.is_error ? 'failed' : 'done', result: resultText(result) });
+    } catch (error) {
+      changeCall(messageId, call.id, { state: 'failed', result: handleApiError(error) });
+    }
+  };
   // Pictures for the next message
   const [pictures, setPictures] = useState(draft.pictures);
   useEffect(() => { draft.pictures = pictures; }, [pictures]);
@@ -946,6 +1016,7 @@ export default function Chat() {
 
   // New conversation / Clear chat
   const newConversation = () => {
+    leaveConversation();
     setMessages([]);
     setPictures([]);
     setActiveConversationId(null);
@@ -1028,7 +1099,11 @@ export default function Chat() {
                   conversations.map(conv => (
                     <button
                       key={conv.id}
-                      onClick={() => setActiveConversationId(conv.id)}
+                      onClick={() => {
+                        if (conv.id === activeConversationId) return;
+                        leaveConversation();
+                        setActiveConversationId(conv.id);
+                      }}
                       className={clsx(
                         'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors',
                         activeConversationId === conv.id
@@ -1223,7 +1298,7 @@ export default function Chat() {
                       </div>
                     )}
 
-                    <div className={clsx(
+                    {(message.content || !message.toolCalls) && <div className={clsx(
                       'inline-block rounded-2xl px-4 py-3 max-w-full overflow-hidden',
                       message.role === 'user'
                         ? 'bg-brand-600 text-white rounded-tr-md'
@@ -1251,7 +1326,15 @@ export default function Chat() {
                           className="text-[15px]"
                         />
                       )}
-                    </div>
+                    </div>}
+                    {message.toolCalls && (
+                      <ToolCalls
+                        calls={message.toolCalls}
+                        disabled={isStreaming || chatMutation.isPending || message.id !== messages[messages.length - 1].id}
+                        onAllow={(call) => void allowCall(message.id, call)}
+                        onDeny={(call) => changeCall(message.id, call.id, { state: 'denied' })}
+                      />
+                    )}
 
                     {message.role === 'assistant' && message.sources && message.sources.length > 0 && (
                       <AnswerPassages answer={message.content} passages={message.sources} />
@@ -1426,6 +1509,21 @@ export default function Chat() {
                   <option value="">no documents</option>
                   {usableCollections.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </select>
+              </div>
+            )}
+            {availableTools.length > 0 && (
+              <div className="mb-2 text-sm text-surface-600 dark:text-surface-300">
+                <Toggle
+                  size="sm"
+                  checked={wantsTools && settings.use_streaming}
+                  onChange={chooseTools}
+                  disabled={!settings.use_streaming}
+                  label={availableTools.length === 1 ? 'Use 1 tool' : availableTools.length > MOST_TOOLS ? `Use ${MOST_TOOLS} of ${availableTools.length} tools` : `Use ${availableTools.length} tools`}
+                  description={settings.use_streaming ? 'The model can suggest them. Nothing runs before you allow it.' : 'Switch on streaming in the settings to use tools.'}
+                />
+                {availableTools.length > MOST_TOOLS && (
+                  <p className="mt-1">A message can have {MOST_TOOLS} tools, so the model does not know the others. An admin can allow fewer of them.</p>
+                )}
               </div>
             )}
             {pictures.length > 0 && (

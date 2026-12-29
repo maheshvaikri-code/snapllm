@@ -217,6 +217,10 @@
   chats, `/v1/messages` and context queries.
 - Context queries support `"stream": true`; it was ignored before.
 - Update the GitHub Actions to versions that run on Node.js 24.
+- Add tools from MCP servers. An admin connects a server and allows single tools on the page Tools. In Chat, the model
+  can suggest a call, and it runs only after you allow it. Programs such as Claude Code get all allowed tools
+  from one address, `/mcp`. API keys, teams and people need `tool_servers` in their limits to use them.
+- A tool whose description changes is paused until an admin allows it again.
 
 ## 1.18.1
 

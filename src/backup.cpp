@@ -8,6 +8,7 @@
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
+#include "snapllm/tool_servers_file.h"
 #include "snapllm/sign_on_rules.h"
 #include "snapllm/version.h"
 
@@ -154,6 +155,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "tool_servers") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = tool_servers_file::write(tool_servers_file::read(content, secrets), secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     if (part == "guardrails") {
         try {
             return guardrails::write(guardrails::read(content));
@@ -245,6 +257,15 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = traces::write_plain(settings);
             }
+            if (part == "tool_servers") {
+                const auto servers = tool_servers_file::read(content, secrets);
+                for (const auto& server : servers) {
+                    if (server.unreadable_key.empty()) continue;
+                    throw Failure("The API key of the tool server '" + server.name + "' cannot be decrypted. "
+                                  "Enter it again or delete the tool server first.");
+                }
+                content = tool_servers_file::write_plain(servers);
+            }
             if (part == "document_keys") content = DocumentKeys::to_backup(content, secrets);
             const json parsed = json::parse(content, nullptr, false);
             if (!parsed.is_object()) throw Failure(file.filename().string() + " is damaged");
@@ -267,7 +288,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json, sign_on.json, alerts.json, traces.json or document_keys.json is damaged";  // Only reading them throws something else
+        error = "servers.json, tool_servers.json, sign_on.json, alerts.json, traces.json or document_keys.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }

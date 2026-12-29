@@ -12,7 +12,7 @@ import {
   type ApiKeySettings, type NamedApiKey, type Role, type Team,
 } from '../lib/api';
 import { ROLES, roleTitle } from '../lib/roles';
-import { NO_LIMITS, draftOf, isValid, limitsOf } from '../lib/limits';
+import { NO_LIMITS, draftOf, isValid, limitsOf, toolsText } from '../lib/limits';
 import CopyField from '../components/CopyField';
 import LimitFields from '../components/LimitFields';
 import Meter from '../components/Meter';
@@ -119,6 +119,7 @@ export default function ApiKeys() {
                 {key.requests_per_minute > 0 && ` · ${key.requests_per_minute.toLocaleString()} requests per minute`}
                 {key.allow_cloud && (team && !team.allow_cloud
                   ? ' · the team may not use cloud providers' : ' · may use cloud providers')}
+                {toolsText(key)}
               </p>}
             </div>
             <div className="flex items-center gap-2">

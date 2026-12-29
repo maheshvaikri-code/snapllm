@@ -29,6 +29,7 @@ const PAGES: Record<string, Role[]> = {
   '/switch': ['operator'],
   '/routes': ['viewer', 'operator'],
   '/servers': ['viewer', 'operator'],
+  '/tools': [],
   '/metrics': ['viewer', 'operator'],
   '/audit': ['viewer', 'operator'],
   '/contexts': [],

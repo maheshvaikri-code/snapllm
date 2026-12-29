@@ -21,7 +21,7 @@ constexpr auto kLongestLookup = std::chrono::seconds(5);
 
 /// Like resolve_allowed, which can take minutes and cannot be ended early. A lookup that takes
 /// too long goes on alone and is forgotten.
-std::optional<std::string> resolve_soon(const ServerUrl& url, const std::function<bool()>& stopped, std::string& error) {
+std::optional<std::string> resolve_soon(const ServerUrl& url, bool internet, const std::function<bool()>& stopped, std::string& error) {
     struct Lookup {
         std::mutex mutex;
         std::condition_variable done;
@@ -38,11 +38,11 @@ std::optional<std::string> resolve_soon(const ServerUrl& url, const std::functio
     }
     const auto lookup = std::make_shared<Lookup>();
     try {
-        std::thread([lookup, url] {
+        std::thread([lookup, url, internet] {
             std::string problem;
             std::optional<std::string> address;
             try {
-                address = resolve_allowed(url, true, problem);
+                address = resolve_allowed(url, internet, problem);
             } catch (const std::exception& failure) {
                 problem = failure.what();
             }
@@ -93,6 +93,12 @@ void OutgoingPosts::stop() {
 
 OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& headers, const std::string& body,
                                          size_t keep_bytes, std::chrono::seconds longest) {
+    return post(url, headers, body, Options{keep_bytes, longest, true, {}});
+}
+
+OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& headers, const std::string& body,
+                                         const Options& options) {
+    const size_t keep_bytes = options.keep_bytes;
     Reply reply;
     const auto address = alerts::split_address(url, reply.problem);
     const auto server = address ? parse_server_url(address->origin, reply.problem) : std::nullopt;
@@ -106,7 +112,7 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
 #endif
     // Connects to the address that was checked, and does not follow redirects
     reply.try_again = true;
-    const auto ip = resolve_soon(*server, [this] {
+    const auto ip = resolve_soon(*server, options.internet, [this] {
         std::lock_guard<std::mutex> lock(mutex_);
         return stopped_;
     }, reply.problem);
@@ -121,14 +127,23 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     request.set_header("User-Agent", "SnapLLM");
     request.response_handler = [&](const httplib::Response& response) {
         reply.status = response.status;
+        reply.content_type = response.get_header_value("Content-Type");
+        reply.session = response.get_header_value("Mcp-Session-Id");
         const std::string wait = response.get_header_value("Retry-After");
         if (!wait.empty() && wait.size() <= 6 && std::all_of(wait.begin(), wait.end(), [](char c) { return c >= '0' && c <= '9'; })) {
             reply.retry_after = std::stoi(wait);
         }
         return keep_bytes > 0;  // Otherwise the rest of the answer is not needed, however long it is
     };
+    const auto end = std::chrono::steady_clock::now() + options.longest;
     request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        // The library looks at the clock only when it has to wait for more
+        if (std::chrono::steady_clock::now() >= end) return false;
         reply.body.append(data, std::min(length, keep_bytes - reply.body.size()));
+        if (options.enough && options.enough(reply.body)) {
+            reply.complete = true;
+            return false;
+        }
         return reply.body.size() < keep_bytes;
     };
 
@@ -136,10 +151,10 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     sender.client.set_direct_hostname_addr_map({{server->host, *ip}});
     sender.client.set_follow_location(false);
     sender.client.set_path_encode(false);                   // The address stays exactly as it was entered
-    sender.client.set_connection_timeout(5);
-    sender.client.set_read_timeout(10);
+    sender.client.set_connection_timeout(std::min(std::chrono::milliseconds(5000), options.longest));
+    sender.client.set_read_timeout(std::max(std::chrono::milliseconds(10000), options.longest));
     sender.client.set_write_timeout(10);
-    sender.client.set_max_timeout(longest);
+    sender.client.set_max_timeout(options.longest);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) {
@@ -158,8 +173,10 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     } registered{*this, &sender};
     request.start_time_ = std::chrono::steady_clock::now();  // The library needs it for the longest time
     const auto result = sender.client.send(request);
+    reply.complete = reply.complete || static_cast<bool>(result);
     if (reply.status == 0) {
-        reply.problem = "No connection to " + server->host + ": " + httplib::to_string(result.error());
+        reply.problem = std::chrono::steady_clock::now() >= end ? server->host + " did not answer in time"
+                                                               : "No connection to " + server->host + ": " + httplib::to_string(result.error());
     } else {
         reply.problem.clear();
     }

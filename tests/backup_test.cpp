@@ -8,6 +8,7 @@
 #include "snapllm/server_security.h"
 #include "snapllm/servers_file.h"
 #include "snapllm/sign_on_rules.h"
+#include "snapllm/tool_servers_file.h"
 
 #include "monocypher/monocypher.h"
 #include "nlohmann/json.hpp"
@@ -197,7 +198,7 @@ void check_servers_file(const fs::path& folder) {
 void check_backup(const fs::path& from, const fs::path& to) {
     const std::string passphrase = "correct horse battery";
     const fs::path config = from / "config.json";
-    const std::vector<std::string> all = {"alerts", "document_keys", "guardrails", "keys", "routes", "servers", "settings", "sign_on", "usage"};
+    const std::vector<std::string> all = {"alerts", "document_keys", "guardrails", "keys", "routes", "servers", "settings", "sign_on", "tool_servers", "usage"};
     std::string error, secret;
     encryption::SecretBox secrets(from), target_secrets(to);
     const auto document = DocumentKeys(from / "document_keys.json", secrets).seal("a contract", "x", error);
@@ -228,13 +229,18 @@ void check_backup(const fs::path& from, const fs::path& to) {
         webhook.secret = alerts::new_signing_secret();
         write(from / "guardrails.json", guardrails::write({guardrails::Reach::All, {guardrails::Action::Block}, {"Falcon", "Eagle"}}));
         write(from / "alerts.json", *alerts::write({70, {webhook}}, secrets, error));
+        ToolServer tools;
+        tools.name = "files";
+        tools.url = "http://127.0.0.1:9/mcp";
+        tools.api_key = "tools-secret";
+        write(from / "tool_servers.json", *tool_servers_file::write({tools}, secrets, error));
     }
 
     check(!backup::create(config, secrets, "short", error) && !error.empty(), "short passphrase");
     const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
     check(!text.empty(), "create " + error);
     // Only texts with characters that base64 does not have: others can be in it by chance.
-    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "schema_version", "token-in-path", "us_ssn"}) {
+    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "tools-secret", "schema_version", "token-in-path", "us_ssn"}) {
         check(text.find(content) == std::string::npos, std::string("encrypted ") + content);
     }
     check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
@@ -255,7 +261,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
     if (!opened) return;
     check(opened->count("keys") == 1u && opened->count("routes") == 1u && opened->count("usage") == 1u &&
           opened->count("servers") == 1u && opened->count("sign_on") == 1u && opened->count("document_keys") == 1u && opened->count("alerts") == 1u &&
-          opened->count("guardrails") == 2u && !opened->count("settings"), "counts");
+          opened->count("guardrails") == 2u && opened->count("tool_servers") == 1u && !opened->count("settings"), "counts");
 
     // Another computer with settings of its own
     const fs::path target = to / "config.json";
@@ -303,6 +309,10 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(webhooks.warn_at_percent == 70 && webhooks.webhooks.at(0).url == "https://hooks.example.com/token-in-path" &&
           webhooks.webhooks.at(0).secret.rfind("whsec_", 0) == 0 && stored_alerts.find("token-in-path") == std::string::npos &&
           stored_alerts.find("whsec_") == std::string::npos, "webhooks work");
+
+    const std::string stored_tools = read(to / "tool_servers.json");
+    check(tool_servers_file::read(stored_tools, target_secrets).at(0).api_key == "tools-secret" &&
+          stored_tools.find("tools-secret") == std::string::npos, "keys of tool servers work");
 
     // Content that this version cannot read must not replace anything
     for (const std::string& part : all) {

@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 
 const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const PAGES = [
-  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/documents', '/contexts', '/playground',
+  '/', '/chat', '/images', '/vision', '/speech', '/models', '/compare', '/switch', '/routes', '/servers', '/tools', '/documents', '/contexts', '/playground',
   '/batch', '/metrics', '/keys', '/teams', '/guardrails', '/alerts', '/sign-on', '/usage', '/audit', '/settings', '/about', '/help', '/docs/api',
 ];
 
@@ -51,6 +51,15 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
     }] }],
     [/\/api\/v1\/routes$/, { routes: [{ name: 'fast', models: [{ name: 'tiny', loaded: true }], mode: 'order', active_model: 'tiny' }] }],
     [/\/api\/v1\/servers$/, { servers: [] }],
+    [/\/api\/v1\/tools$/, { tools: [{ name: 'files__read', server: 'files', description: 'Reads', parameters: {} }] }],
+    [/\/api\/v1\/tool-servers$/, { https_supported: false, tool_servers: [{
+      name: 'files', url: 'http://127.0.0.1:8080/mcp', enabled: true, internet: true, has_api_key: false, state: 'offline', error: 'No connection',
+      tools: (['new', 'allowed', 'changed', 'missing', 'unusable'] as const).map((state) => ({
+        name: state, shown_name: `files__${state}`, description: 'Reads a file', parameters: { type: 'object' }, state, fingerprint: 'x',
+        problem: state === 'unusable' ? 'Its description is too long' : null,
+        allowed_before: state === 'changed' ? { description: 'Lists files', parameters: {} } : null,
+      })),
+    }] }],
   ];
   for (const [path, json] of replies) await page.route(path, (route) => route.fulfill({ json }));
 }
@@ -85,7 +94,7 @@ for (const theme of ['light', 'dark'] as const) {
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
-    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/models', /Load Model/],
+    ['/keys', /New key/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/tools', /Connect tools/], ['/models', /Load Model/],
     ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];

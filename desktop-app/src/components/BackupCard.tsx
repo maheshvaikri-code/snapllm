@@ -16,6 +16,7 @@ const PARTS: Record<BackupPart, { label: string; note: string; unit?: [string, s
   sign_on: { label: 'Single sign-on', note: 'With the client secret and who is blocked.', unit: ['person', 'people'] },
   routes: { label: 'Routes', note: 'Replaces the current routes.', unit: ['route', 'routes'] },
   servers: { label: 'Servers', note: 'With their API keys.', unit: ['server', 'servers'] },
+  tool_servers: { label: 'Tools', note: 'Tool servers with their keys, and which tools are allowed.', unit: ['server', 'servers'] },
   usage: { label: 'Usage', note: 'Replaces what was counted since the backup.', unit: ['entry', 'entries'] },
   guardrails: { label: 'Guardrails', note: 'Replaces the current rules and words.', unit: ['word', 'words'] },
   alerts: { label: 'Alerts', note: 'Webhooks with their addresses.', unit: ['webhook', 'webhooks'] },
@@ -37,7 +38,7 @@ export default function BackupCard({ disabled, canRestart, onRestart }: {
       <div>
         <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Backup</h2>
         <p className="text-sm text-surface-500">
-          One encrypted file with settings, API keys, single sign-on, routes, servers, guardrails, alerts, traces and usage. Models
+          One encrypted file with settings, API keys, single sign-on, routes, servers, tools, guardrails, alerts, traces and usage. Models
           and contexts are not in it. It has the key for your documents, but not the documents: copy the folder
           "documents" of the workspace as well.
         </p>

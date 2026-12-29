@@ -25,7 +25,7 @@ constexpr size_t kMaxPassphraseBytes = 1024;
 
 /// What a backup can contain, in this order.
 inline constexpr std::string_view kParts[] = {"settings", "keys", "sign_on", "routes", "servers", "usage",
-                                              "document_keys", "alerts", "guardrails", "traces"};
+                                              "document_keys", "alerts", "guardrails", "traces", "tool_servers"};
 
 struct Backup {
     int64_t created_at = 0;                     ///< Unix time

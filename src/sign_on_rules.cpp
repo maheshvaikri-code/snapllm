@@ -115,6 +115,7 @@ json to_json(const Content& content) {
                           {"tokens_per_month", from.limits.tokens_per_month},
                           {"allow_cloud", from.limits.allow_cloud},
                           {"cost_per_month", from.limits.cost_per_month},
+                          {"tool_servers", from.limits.tool_servers},
                           {"session_hours", from.session_hours}}},
             {"people", std::move(people)}};
     if (!from.limits.team.empty()) file["settings"]["team"] = from.limits.team;

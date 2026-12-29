@@ -795,6 +795,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
     routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
     audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
+    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
     speech_ = std::make_unique<SpeechEngine>();
@@ -840,6 +841,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         bridge->set_cache_precision(config_.cache_precision);
     }
 
+    tools_ = std::make_unique<ToolServers>(access_dir / "tool_servers.json", *secrets_);
     guardrails_ = std::make_unique<guardrails::Guardrails>(access_dir / "guardrails.json");
     if (!guardrails_->problem().empty()) {
         std::cerr << "[Guardrails] " << guardrails_->problem() << " Until then nothing is sent to other servers." << std::endl;
@@ -1456,6 +1458,7 @@ bool SnapLLMServer::start() {
     std::cout << "    POST /v1/embeddings               - Texts as vectors (OpenAI)\n";
     std::cout << "    POST /v1/images/generations       - Create pictures (OpenAI)\n";
     std::cout << "    POST /v1/rerank                   - Sort texts by how well they answer (Cohere, Jina)\n";
+    std::cout << "    POST /mcp                         - Tools of connected servers (MCP)\n";
     std::cout << "    GET/POST /api/v1/collections      - Documents that can be searched\n";
     std::cout << "    POST /v1/messages                 - Messages API (Anthropic/Claude Code)\n";
     std::cout << "    GET  /api/v1/models               - List models (extended)\n";
@@ -1540,6 +1543,7 @@ void SnapLLMServer::stop() {
     if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
     alerts_->cancel();                 // A test could wait for a webhook
     traces_->cancel();
+    tools_->cancel();
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -1773,6 +1777,27 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         else return false;
         return true;
     }
+    if (path == "/mcp") {
+        handle_mcp(req, res);
+        return true;
+    }
+    if (path == "/api/v1/tools/call") {
+        handle_tool_call(req, res);
+        return true;
+    }
+    if (path == "/api/v1/tool-servers") {
+        handle_tool_server_save(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/tool-servers/", 0) == 0) {
+        const std::string rest = path.substr(std::string("/api/v1/tool-servers/").size());
+        const size_t slash = rest.find('/');
+        if (slash == std::string::npos) return false;
+        if (rest.substr(slash) == "/check") handle_tool_server_check(req, res, rest.substr(0, slash));
+        else if (rest.substr(slash) == "/tools") handle_tool_server_choose(req, res, rest.substr(0, slash));
+        else return false;
+        return true;
+    }
     if (path == "/api/v1/servers") {
         handle_server_save(req, res);
         return true;
@@ -2000,6 +2025,9 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/collections", "collection.create"},
     {"POST", "/api/v1/collections/", "collection.update"},
     {"DELETE", "/api/v1/collections/", "collection.delete"},
+    {"POST", "/api/v1/tool-servers", "tool_server.save"},
+    {"POST", "/api/v1/tool-servers/", "tool_server.allow"},
+    {"DELETE", "/api/v1/tool-servers/", "tool_server.delete"},
     {"POST", "/api/v1/servers", "server.save"},
     {"DELETE", "/api/v1/servers/", "server.delete"},
     {"POST", "/api/v1/backup", "backup.create"},
@@ -2039,6 +2067,10 @@ std::string audit_limits(const json& body) {
     if (body.contains("allowed_models") && body["allowed_models"].is_array()) {
         text += body["allowed_models"].empty() ? ", all models" : ", " + std::to_string(body["allowed_models"].size()) + " allowed models";
     }
+    if (body.contains("tool_servers") && body["tool_servers"].is_array()) {
+        text += body["tool_servers"].empty() ? ", no tools" : ", tools of";
+        for (const auto& server : body["tool_servers"]) if (server.is_string()) text += " " + server.get<std::string>();
+    }
     return text;
 }
 
@@ -2056,6 +2088,17 @@ std::string audit_webhook(const json& body) {
     }
     if (body.contains("enabled") && body["enabled"].is_boolean()) text += body["enabled"].get<bool>() ? ", active" : ", paused";
     if (body.contains("new_signing_secret") && body["new_signing_secret"] == json(true)) text += ", new signing secret";
+    return text;
+}
+
+/// Where the server is and what it may do, without the path, which can have a secret.
+std::string audit_tool_server(const json& body) {
+    std::string text;
+    if (body.contains("previous_name") && body["previous_name"].is_string()) text += ", before " + body["previous_name"].get<std::string>().substr(0, 32);
+    if (body.contains("url") && body["url"].is_string()) text += ", at " + alerts::shown_address(body["url"].get<std::string>());
+    if (body.contains("internet") && body["internet"] == json(true)) text += ", internet";
+    if (body.contains("enabled") && body["enabled"] == json(false)) text += ", off";
+    if (body.contains("api_key") && body["api_key"].is_string()) text += body["api_key"] == json("") ? ", without a key" : ", new key";
     return text;
 }
 
@@ -2127,6 +2170,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         if (action == "key.create") target += audit_role(body, keys);
         if (action == "team.create") target += audit_limits(body);
         if (action == "webhook.create") target += audit_webhook(body);
+        if (action == "tool_server.save") target += audit_tool_server(body);
         return target;
     }
     return {};
@@ -2175,6 +2219,31 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target += audit_webhook(json::parse(req.body, nullptr, false));
             } else if (const json reply = json::parse(res.body, nullptr, false); reply.is_object() && res.status == 200) {
                 target += " " + reply.value("name", "");
+            }
+        }
+        if (path == "/api/v1/tool-servers/" && req.method == "POST") {
+            const auto part = target.find('/');
+            if (part == std::string::npos || target.substr(part) != "/tools") return;  // Asking for its tools changes nothing
+            target.erase(part);
+            const json body = json::parse(req.body, nullptr, false);
+            const auto add = [&](const char* what, const json& list) {
+                if (!list.is_structured() || list.empty()) return;
+                target += std::string(", ") + what + " " + std::to_string(list.size()) + ":";
+                constexpr size_t kMaxBytes = 100;  // An entry has room for 300
+                size_t bytes = 0;
+                size_t names = 0;
+                for (const auto& item : list.items()) {
+                    const std::string name = list.is_object() ? item.key() : item.value().is_string() ? item.value().get<std::string>() : "?";
+                    if (names > 0 && bytes + name.size() + 1 > kMaxBytes) break;
+                    ++names;
+                    bytes += name.size() + 1;
+                    target += " " + name.substr(0, kMaxBytes);
+                }
+                if (names < list.size()) target += " and " + std::to_string(list.size() - names) + " more";
+            };
+            if (body.is_object()) {
+                add("allowed", body.value("allow", json()));
+                add("not allowed", body.value("forbid", json()));
             }
         }
         if (path == "/api/v1/people/") {
@@ -2454,6 +2523,26 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_collection_get(req, res, req.matches[1]);
     });
+    svr_->Get("/api/v1/tools", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_tools_list(req, res);
+    });
+    svr_->Get("/api/v1/tool-servers", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_tool_servers_list(req, res);
+    });
+    svr_->Delete(R"(/api/v1/tool-servers/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_tool_server_delete(req, res, req.matches[1]);
+    });
+    // Newer programs only send requests here. Older ones ask for a stream, which is not offered
+    const auto only_post = [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, false)) return;
+        res.set_header("Allow", "POST");
+        send_error(res, "Use POST", "invalid_request_error", 405);
+    };
+    svr_->Get("/mcp", only_post);
+    svr_->Delete("/mcp", only_post);
     svr_->Get("/api/v1/servers", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_servers_list(req, res);

@@ -477,6 +477,26 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/mcp',
+      description: 'Tools of connected servers, for programs that speak the Model Context Protocol. The API key needs tool_servers in its limits.',
+      requestBody: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, null, 2),
+      responseBody: JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'files__read', description: 'Reads a file', inputSchema: { type: 'object' } }] } }, null, 2),
+      curlExample: `claude mcp add --transport http snapllm ${serverUrl}/mcp \\
+  --header "Authorization: Bearer $SNAPLLM_API_KEY"`,
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/tools/call',
+      description: 'Use a tool. GET /api/v1/tools lists those that the key may use. is_error is true if the tool did not work.',
+      requestBody: JSON.stringify({ name: 'files__read', arguments: { path: 'list.txt' } }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', content: [{ type: 'text', text: 'Milk and eggs' }], is_error: false }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/tools/call \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "files__read", "arguments": {"path": "list.txt"}}'`,
+    },
+    {
+      method: 'POST',
       path: '/api/v1/guardrails',
       description: 'Choose what happens to secrets and personal data in requests (admin key needed). Each rule is off, mask or block. applies_to is cloud, servers or all. GET shows the rules and how often they were used; POST /api/v1/guardrails/test shows what a model would get of a text.',
       requestBody: JSON.stringify({ applies_to: 'cloud', rules: { secrets: 'mask', cards: 'block' }, words: ['Project Falcon'] }, null, 2),

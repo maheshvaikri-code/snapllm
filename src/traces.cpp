@@ -1,5 +1,6 @@
 #include "snapllm/traces.h"
 
+#include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -189,7 +190,7 @@ Exporter::Outcome Exporter::send(const Settings& settings, const std::deque<Trac
         const bool passes = std::find(std::begin(kPassing), std::end(kPassing), reply.status) != std::end(kPassing);
         return {reply.server + " answered with status " + std::to_string(reply.status), passes, reply.retry_after, false};
     }
-    const json answer = json::parse(reply.body, nullptr, false);
+    const json answer = parse_json_input(reply.body);
     if (!answer.is_object() || !answer.contains("partialSuccess") || !answer["partialSuccess"].is_object()) return {{}, false, 0, true};
     const json rejected = answer["partialSuccess"].value("rejectedSpans", json(0));  // A number or a text
     const std::string count = rejected.is_string() ? rejected.get<std::string>() : rejected.dump();

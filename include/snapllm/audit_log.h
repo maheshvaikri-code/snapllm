@@ -40,6 +40,8 @@ public:
     bool add(AuditEntry entry);
     /// The latest entries, newest first.
     std::vector<AuditEntry> latest(size_t count) const;
+    /// The latest entries of two logs.
+    static std::vector<AuditEntry> latest_of(const AuditLog& a, const AuditLog& b, size_t count);
 
 private:
     std::filesystem::path file(int age) const;

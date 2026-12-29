@@ -14,10 +14,13 @@ export type LimitDraft = Record<LimitField | 'cost_per_month', string> & {
   onlySome: boolean;
   allowed: string[];
   allowCloud: boolean;
+  tools: 'none' | 'some' | 'all';
+  toolServers: string[];
 };
 
 export const NO_LIMITS: KeyLimits = {
   allowed_models: [], requests_per_minute: 0, tokens_per_day: 0, tokens_per_month: 0, allow_cloud: false, cost_per_month: 0,
+  tool_servers: [],
 };
 
 const text = (value?: number) => (value ? String(value) : '');
@@ -30,6 +33,8 @@ export const draftOf = (limits?: KeyLimits | null): LimitDraft => ({
   tokens_per_month: text(limits?.tokens_per_month),
   allowCloud: limits?.allow_cloud ?? false,
   cost_per_month: text(limits?.cost_per_month),
+  tools: !limits?.tool_servers?.length ? 'none' : limits.tool_servers.includes('*') ? 'all' : 'some',
+  toolServers: (limits?.tool_servers ?? []).filter((name) => name !== '*'),
 });
 
 export const limitsOf = (draft: LimitDraft): KeyLimits => ({
@@ -39,7 +44,12 @@ export const limitsOf = (draft: LimitDraft): KeyLimits => ({
   tokens_per_month: Number(draft.tokens_per_month),
   allow_cloud: draft.allowCloud,
   cost_per_month: draft.allowCloud ? Number(draft.cost_per_month) : 0,
+  tool_servers: draft.tools === 'all' ? ['*'] : draft.tools === 'some' ? draft.toolServers : [],
 });
+
+/** For lists of keys and teams. Empty if there are none */
+export const toolsText = ({ tool_servers }: KeyLimits): string =>
+  !tool_servers?.length ? '' : tool_servers.includes('*') ? ' · may use all tools' : ` · may use tools of ${tool_servers.join(', ')}`;
 
 /** Empty means no limit */
 export const limitError = (value: string, maximum: number): string | undefined => {
@@ -53,4 +63,5 @@ export const budgetError = (value: string): string | undefined =>
 
 export const isValid = (draft: LimitDraft): boolean =>
   !(draft.allowCloud && budgetError(draft.cost_per_month)) && !(draft.onlySome && draft.allowed.length === 0) &&
+  !(draft.tools === 'some' && draft.toolServers.length === 0) &&
   !LIMITS.some(({ field, maximum }) => limitError(draft[field], maximum));
