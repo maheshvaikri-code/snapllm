@@ -3190,7 +3190,7 @@ def check_batches(binary, home, model=None):
 
         # Limits and models that are missing only make it wait
         few = start(*(line(str(i)) for i in range(3)), key=keys["Few"])
-        state = until(few, lambda state: state["waiting_for"], keys["Few"])
+        state = until(few, lambda state: state["waiting_for"] and state["request_counts"]["completed"] == 2, keys["Few"])
         check(state["request_counts"]["completed"] == 2 and "minute" in state["waiting_for"], "waits for its limit", state)
         check(call(f"/v1/batches/{few['id']}/cancel", {})[1]["status"] in ("cancelling", "cancelled"), "an admin cancels it")
         state, answers, errors = results(few, keys["Few"])

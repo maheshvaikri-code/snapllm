@@ -386,7 +386,8 @@ void check_outage() {
     std::atomic<int> calls{0}, poison{0};
     std::atomic<bool> down{true};
     queue->start([&](const Batch&, const std::string& body, const std::function<bool()>&) {
-        ++calls;
+        // Without a pause between them, the attempts of a request would soon be used up
+        if (++calls > 200) wait_for([&] { return !down; });
         const bool bad = json::parse(body)["n"] == "bad";
         if (bad && !down) ++poison;
         Answer answer = done(down || bad ? 502 : 200);
