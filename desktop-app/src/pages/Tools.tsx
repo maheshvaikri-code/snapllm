@@ -11,6 +11,7 @@ import {
   checkToolServer, chooseTools, deleteToolServer, getApiTransportBaseUrl, handleApiError, listToolServers, saveToolServer,
   type OfferedTool, type ToolServer, type ToolServerSettings,
 } from '../lib/api';
+import { visible } from '../lib/tools';
 import CopyField from '../components/CopyField';
 import { Alert, Badge, Button, Card, EmptyState, IconButton, Input, Modal, Spinner, Toggle } from '../components/ui';
 
@@ -132,6 +133,9 @@ export default function Tools() {
   );
 }
 
+const needsMore = ({ allowed_before, parameters }: OfferedTool) =>
+  allowed_before !== null && JSON.stringify(allowed_before.parameters) !== JSON.stringify(parameters);
+
 function ToolList({ server, onChanged }: { server: ToolServer; onChanged: () => void }) {
   const choose = useMutation({
     mutationFn: ({ allow, forbid }: { allow: OfferedTool[]; forbid: string[] }) => chooseTools(server.name, allow, forbid),
@@ -157,7 +161,7 @@ function ToolList({ server, onChanged }: { server: ToolServer; onChanged: () => 
           <li key={`${tool.name}-${i}`} className="py-3 flex items-start justify-between gap-4">
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-surface-900 dark:text-white break-all">{tool.name}</span>
+                <span className="font-medium text-surface-900 dark:text-white break-all">{visible(tool.name)}</span>
                 {tool.state === 'changed' && <Badge variant="warning">Changed, so it is paused</Badge>}
                 {tool.state === 'missing' && <Badge variant="warning">No longer offered</Badge>}
                 {tool.state === 'unusable' && <Badge>Cannot be used</Badge>}
@@ -165,18 +169,18 @@ function ToolList({ server, onChanged }: { server: ToolServer; onChanged: () => 
               {tool.allowed_before && (
                 <div className="mt-1 text-surface-500">
                   <p className="font-medium">You allowed</p>
-                  <p className="whitespace-pre-wrap break-words">{tool.allowed_before.description || 'No description'}</p>
+                  <p className="whitespace-pre-wrap break-words">{visible(tool.allowed_before.description) || 'No description'}</p>
                   <p className="font-medium mt-2">Now it says</p>
                 </div>
               )}
-              <p className="text-surface-500 whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{tool.problem ?? (tool.description || 'No description')}</p>
+              <p className="text-surface-500 whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{tool.problem ?? (visible(tool.description) || 'No description')}</p>
               {tool.parameters && tool.state !== 'unusable' && (
-                <details className="mt-1">
-                  <summary className="cursor-pointer text-surface-500">What it needs</summary>
+                <details className="mt-1" open={needsMore(tool)}>
+                  <summary className="cursor-pointer text-surface-500">{needsMore(tool) ? 'What it needs has changed' : 'What it needs. Models read this too'}</summary>
                   {tool.allowed_before && (
-                    <pre tabIndex={0} aria-label="Before" className="mt-1 max-h-48 overflow-auto text-xs whitespace-pre-wrap break-words text-surface-500">{`Before: ${JSON.stringify(tool.allowed_before.parameters, null, 2)}`}</pre>
+                    <pre tabIndex={0} aria-label="Before" className="mt-1 max-h-48 overflow-auto text-xs whitespace-pre-wrap break-words text-surface-500">{visible(`Before: ${JSON.stringify(tool.allowed_before.parameters, null, 2)}`)}</pre>
                   )}
-                  <pre tabIndex={0} aria-label="What it needs" className="mt-1 max-h-48 overflow-auto text-xs whitespace-pre-wrap break-words text-surface-700 dark:text-surface-300">{JSON.stringify(tool.parameters, null, 2)}</pre>
+                  <pre tabIndex={0} aria-label="What it needs" className="mt-1 max-h-48 overflow-auto text-xs whitespace-pre-wrap break-words text-surface-700 dark:text-surface-300">{visible(JSON.stringify(tool.parameters, null, 2))}</pre>
                 </details>
               )}
             </div>

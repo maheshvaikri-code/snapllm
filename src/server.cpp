@@ -795,6 +795,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
     routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
     audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
+    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
     speech_ = std::make_unique<SpeechEngine>();
@@ -2090,6 +2091,17 @@ std::string audit_webhook(const json& body) {
     return text;
 }
 
+/// Where the server is and what it may do, without the path, which can have a secret.
+std::string audit_tool_server(const json& body) {
+    std::string text;
+    if (body.contains("previous_name") && body["previous_name"].is_string()) text += ", before " + body["previous_name"].get<std::string>().substr(0, 32);
+    if (body.contains("url") && body["url"].is_string()) text += ", at " + alerts::shown_address(body["url"].get<std::string>());
+    if (body.contains("internet") && body["internet"] == json(true)) text += ", internet";
+    if (body.contains("enabled") && body["enabled"] == json(false)) text += ", off";
+    if (body.contains("api_key") && body["api_key"].is_string()) text += body["api_key"] == json("") ? ", without a key" : ", new key";
+    return text;
+}
+
 /// Names what a request is about. Values are left out, except for names, roles, teams and limits.
 std::string audit_target(const httplib::Request& req, const std::string& action, const ApiKeyStore& keys) {
     const json body = json::parse(req.body, nullptr, false);
@@ -2158,6 +2170,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         if (action == "key.create") target += audit_role(body, keys);
         if (action == "team.create") target += audit_limits(body);
         if (action == "webhook.create") target += audit_webhook(body);
+        if (action == "tool_server.save") target += audit_tool_server(body);
         return target;
     }
     return {};
@@ -2213,21 +2226,25 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
             if (part == std::string::npos || target.substr(part) != "/tools") return;  // Asking for its tools changes nothing
             target.erase(part);
             const json body = json::parse(req.body, nullptr, false);
-            constexpr size_t kMaxNames = 20;
-            size_t names = 0;
             const auto add = [&](const char* what, const json& list) {
                 if (!list.is_structured() || list.empty()) return;
-                target += what;
+                target += std::string(", ") + what + " " + std::to_string(list.size()) + ":";
+                constexpr size_t kMaxBytes = 100;  // An entry has room for 300
+                size_t bytes = 0;
+                size_t names = 0;
                 for (const auto& item : list.items()) {
                     const std::string name = list.is_object() ? item.key() : item.value().is_string() ? item.value().get<std::string>() : "?";
-                    if (names++ < kMaxNames) target += " " + name.substr(0, 128);
+                    if (names > 0 && bytes + name.size() + 1 > kMaxBytes) break;
+                    ++names;
+                    bytes += name.size() + 1;
+                    target += " " + name.substr(0, kMaxBytes);
                 }
+                if (names < list.size()) target += " and " + std::to_string(list.size() - names) + " more";
             };
             if (body.is_object()) {
-                add(", allowed", body.value("allow", json()));
-                add(", not allowed", body.value("forbid", json()));
+                add("allowed", body.value("allow", json()));
+                add("not allowed", body.value("forbid", json()));
             }
-            if (names > kMaxNames) target += " and " + std::to_string(names - kMaxNames) + " more";
         }
         if (path == "/api/v1/people/") {
             if (const auto person = sign_on_->person(target)) {

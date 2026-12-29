@@ -38,7 +38,11 @@ std::string check(const ToolServer& server) {
         !std::all_of(server.api_key.begin(), server.api_key.end(), [](char c) { return c > 0x20 && c < 0x7f; })) {
         return "The API key must not contain spaces or special characters";
     }
-    if (server.allowed.size() > mcp::kMaxTools) return "Too many tools";
+    size_t bytes = 0;
+    for (const auto& tool : server.allowed) bytes += mcp::size_of(tool);
+    if (server.allowed.size() > mcp::kMaxTools || bytes > mcp::kMaxToolsBytes) {
+        return "Too many tools of this server are allowed. Take back those that you do not need or that it no longer offers";
+    }
     return {};
 }
 

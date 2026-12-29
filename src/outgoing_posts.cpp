@@ -135,7 +135,10 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
         }
         return keep_bytes > 0;  // Otherwise the rest of the answer is not needed, however long it is
     };
+    const auto end = std::chrono::steady_clock::now() + options.longest;
     request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
+        // The library looks at the clock only when it has to wait for more
+        if (std::chrono::steady_clock::now() >= end) return false;
         reply.body.append(data, std::min(length, keep_bytes - reply.body.size()));
         if (options.enough && options.enough(reply.body)) {
             reply.complete = true;
@@ -148,8 +151,8 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     sender.client.set_direct_hostname_addr_map({{server->host, *ip}});
     sender.client.set_follow_location(false);
     sender.client.set_path_encode(false);                   // The address stays exactly as it was entered
-    sender.client.set_connection_timeout(5);
-    sender.client.set_read_timeout(std::max(std::chrono::seconds(10), options.longest));
+    sender.client.set_connection_timeout(std::min(std::chrono::milliseconds(5000), options.longest));
+    sender.client.set_read_timeout(std::max(std::chrono::milliseconds(10000), options.longest));
     sender.client.set_write_timeout(10);
     sender.client.set_max_timeout(options.longest);
     {
@@ -172,7 +175,8 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     const auto result = sender.client.send(request);
     reply.complete = reply.complete || static_cast<bool>(result);
     if (reply.status == 0) {
-        reply.problem = "No connection to " + server->host + ": " + httplib::to_string(result.error());
+        reply.problem = std::chrono::steady_clock::now() >= end ? server->host + " did not answer in time"
+                                                               : "No connection to " + server->host + ": " + httplib::to_string(result.error());
     } else {
         reply.problem.clear();
     }

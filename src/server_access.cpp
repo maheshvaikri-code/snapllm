@@ -546,7 +546,7 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
         }
     }
     json entries = json::array();
-    for (const auto& entry : audit_log_->latest(limit)) {
+    for (const auto& entry : AuditLog::latest_of(*audit_log_, *tool_log_, limit)) {
         entries.push_back({{"time", entry.time}, {"action", entry.action}, {"target", entry.target},
                            {"actor", entry.actor},
                            {"actor_name", entry.actor.empty() ? "" : caller_name(entry.actor)},

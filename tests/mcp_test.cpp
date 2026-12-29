@@ -1,6 +1,7 @@
 #include "snapllm/mcp.h"
 #include "snapllm/tool_servers_file.h"
 
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -36,6 +37,20 @@ void test_replies() {
     check(!cut.read("data: {\"id\":2,\"res", true) && !cut.read("", true), "cut off");
     mcp::ReplyReader last(2);
     check(last.read("data: {\"id\":2,\"error\":{\"code\":1}}\n", true), "without an empty line at the end");
+    mcp::ReplyReader list(2);
+    check(list.read("[{\"method\":\"x\"},{\"id\":2,\"result\":{\"c\":4}}]", true) && (*list.reply())["result"]["c"] == 4, "in a list");
+
+    // One byte at a time must not take longer and longer
+    for (const std::string& begin : {std::string("data: "), std::string()}) {
+        const auto start = std::chrono::steady_clock::now();
+        mcp::ReplyReader slow(2);
+        std::string body = begin;
+        for (int i = 0; i < 1000000; ++i) {
+            body += begin.empty() ? ' ' : 'x';
+            slow.read(body);
+        }
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "a million pieces", begin);
+    }
 }
 
 void test_tools() {
@@ -50,6 +65,11 @@ void test_tools() {
     for (size_t i = 1; i < tools.size(); ++i) check(!tools[i].problem.empty(), "a tool that cannot be used", tools[i].tool.name);
     check(!mcp::read_tools(json::array(), "srv", tools) && !mcp::read_tools({{"tools", 1}}, "srv", tools), "no list");
     check(mcp::shown_name("srv", "a.b/c") == "srv__a_b_c" && mcp::shown_name(std::string(32, 'a'), std::string(31, 'b')).empty(), "names");
+
+    std::vector<mcp::OfferedTool> many;
+    json big = json::array();
+    for (int i = 0; i < 50; ++i) big.push_back({{"name", "t" + std::to_string(i)}, {"inputSchema", {{"x", std::string(60000, 'x')}}}});
+    check(mcp::read_tools({{"tools", big}}, "srv", many) && many.size() == 50 && many[0].problem.empty() && !many[49].problem.empty(), "too much in all");
 
     const json clean = mcp::clean_result({{"content", {{{"type", "text"}, {"text", "x"}, {"_meta", 1}}, 5, {{"text", "no type"}}}},
                                           {"_meta", 1}, {"structuredContent", {{"y", 2}}}});
@@ -81,9 +101,10 @@ void test_requests() {
     check(code("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"x\"}") == -32600 && code("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\",\"params\":[]}") == -32602 &&
               code("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\",\"params\":{\"_meta\":5}}") == 0, "strange requests");
     sent["MCP-Protocol-Version"] = "1999-01-01";
-    check(code(old.dump()) == -32022 && problem.data["supported"].size() == 4, "an unknown version");
+    check(code(old.dump()) == -32022 && problem.data["supported"].size() == 3, "an unknown version");
     check(mcp::greeting({{"protocolVersion", "2025-06-18"}})["protocolVersion"] == "2025-06-18" &&
-              mcp::greeting({{"protocolVersion", "x"}})["protocolVersion"] == "2025-11-25", "the greeting");
+              mcp::greeting({{"protocolVersion", "x"}})["protocolVersion"] == "2025-11-25" &&
+              mcp::greeting({{"protocolVersion", "2025-03-26"}})["protocolVersion"] == "2025-11-25", "the greeting");
 }
 
 void test_file() {
@@ -113,6 +134,12 @@ void test_file() {
         try { tool_servers_file::read(wrong, secrets); } catch (const std::exception&) { refused = true; }
         check(refused, "a wrong file", wrong);
     }
+    server.allowed.assign(mcp::kMaxTools + 1, {"read", "Reads", {{"type", "object"}}});
+    check(!tool_servers_file::check(server).empty(), "too many tools");
+    server.allowed.assign(40, {"read", "", {{"x", std::string(60000, 'x')}}});
+    check(!tool_servers_file::check(server).empty(), "too long tools");
+    server.allowed.clear();
+    check(tool_servers_file::check(server).empty(), "a good server");
     for (const char* name : {"", "a b", "a_b", "a/b"}) {
         server.name = name;
         check(!tool_servers_file::check(server).empty(), "a wrong name", name);

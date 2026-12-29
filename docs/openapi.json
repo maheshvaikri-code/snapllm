@@ -1760,7 +1760,7 @@
         "tags": ["Tools"],
         "operationId": "mcp",
         "summary": "Tools of the connected servers, over the Model Context Protocol",
-        "description": "For programs such as Claude Code. Versions 2026-07-28, 2025-11-25, 2025-06-18 and 2025-03-26 are supported, with the methods `initialize`, `server/discover`, `ping`, `tools/list` and `tools/call`. There are no sessions and no streams.",
+        "description": "For programs such as Claude Code. Versions 2026-07-28, 2025-11-25 and 2025-06-18 are supported, with the methods `initialize`, `server/discover`, `ping`, `tools/list` and `tools/call`. There are no sessions and no streams.",
         "x-roles": ["user", "operator", "admin"],
         "requestBody": {
           "required": true,

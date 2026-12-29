@@ -32,7 +32,7 @@ public:
     };
     struct Options {
         size_t keep_bytes = 0;          ///< Of the body. 0: it is not read
-        std::chrono::seconds longest{15};
+        std::chrono::milliseconds longest{15000};
         bool internet = true;           ///< Otherwise only addresses in this network
         /// Gets the body so far. Returns true to end the request, since the rest is not needed.
         std::function<bool(const std::string& body)> enough{};

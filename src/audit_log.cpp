@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace snapllm {
 namespace {
@@ -80,6 +81,16 @@ std::vector<AuditEntry> AuditLog::latest(size_t count) const {
                               text("address"), text("request_id"), status});
         }
     }
+    return result;
+}
+
+std::vector<AuditEntry> AuditLog::latest_of(const AuditLog& a, const AuditLog& b, size_t count) {
+    const auto first = a.latest(count);
+    const auto second = b.latest(count);
+    std::vector<AuditEntry> result;
+    std::merge(first.begin(), first.end(), second.begin(), second.end(), std::back_inserter(result),
+               [](const AuditEntry& x, const AuditEntry& y) { return x.time > y.time; });
+    if (result.size() > count) result.resize(count);
     return result;
 }
 

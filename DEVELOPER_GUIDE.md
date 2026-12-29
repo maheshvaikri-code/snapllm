@@ -1287,8 +1287,8 @@ claude mcp add --transport http snapllm http://localhost:6930/mcp \
   --header "Authorization: Bearer $SNAPLLM_API_KEY"
 ```
 
-These programs decide themselves whether they ask you before a call. `/mcp` supports the versions 2026-07-28, 2025-11-25,
-2025-06-18 and 2025-03-26 of the protocol, without sessions and streams. `GET /api/v1/tools` and `POST /api/v1/tools/call` with
+These programs decide themselves whether they ask you before a call. `/mcp` supports the versions 2026-07-28, 2025-11-25
+and 2025-06-18 of the protocol, without sessions and streams. `GET /api/v1/tools` and `POST /api/v1/tools/call` with
 `{"name": "files__read", "arguments": {}}` do the same without MCP.
 
 **What SnapLLM checks for each call:**
@@ -1297,13 +1297,15 @@ These programs decide themselves whether they ask you before a call. `/mcp` supp
 - [Guardrails](#guardrails) for what is sent. Results are checked when a model gets them.
 - The list of tools, if it is older than 5 minutes. If the server cannot be reached, the tool is not used.
 - At most 8 calls at the same time for each key, and 32 in all. A call may take 60 seconds, and its result can have 4 MB.
-- The [audit log](#audit-log) records who used which tool, but not what was sent or returned.
+- The [audit log](#audit-log) records who used which tool, but not what was sent or returned. These entries have
+  files of their own, so many calls do not push out the entries about changes.
 
 **Good to know:**
 
 - **Allow only servers that you trust.** SnapLLM cannot check what a tool really does. A result can contain text that
   talks a model into another call, so read what is sent before you allow it.
 - Many MCP servers are programs that a chat app starts on the same computer (`stdio`). They need a bridge to HTTP.
+- One server can have up to 500 tools, whose descriptions together have at most 2 MB. A chat in the UI sends up to 64.
 - Tools that ask back, and signing in with OAuth, are not supported.
 - A call that failed is not repeated, because the tool may already have done something.
 - The settings are in `tool_servers.json` next to the config file, and in [backups](#backup-and-restore).

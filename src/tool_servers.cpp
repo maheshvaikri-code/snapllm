@@ -20,7 +20,8 @@ using json = nlohmann::json;
 
 constexpr size_t kMaxReplyBytes = 4 * 1024 * 1024;
 constexpr auto kLongestCall = std::chrono::seconds(60);
-constexpr auto kLongestList = std::chrono::seconds(15);
+constexpr auto kLongestAnswer = std::chrono::seconds(15);      ///< When asked for its tools, or greeted
+constexpr auto kLongestRefresh = std::chrono::seconds(20);     ///< For all pages of the list
 /// How old the list of tools may be when one of them is used.
 constexpr auto kListAge = std::chrono::minutes(5);
 constexpr auto kSessionAge = std::chrono::minutes(30);
@@ -46,10 +47,11 @@ std::string shortened(std::string text) {
     return text.substr(0, end) + "...";
 }
 
-int code_of(const std::optional<json>& reply) {
-    if (!reply || !reply->contains("error") || !(*reply)["error"].is_object()) return 0;
-    const json code = (*reply)["error"].value("code", json());
-    return code.is_number_integer() ? code.get<int>() : 0;
+bool refuses_version(const std::optional<json>& reply) {
+    if (!reply || !reply->contains("error") || !(*reply)["error"].is_object()) return false;
+    const json& error = (*reply)["error"];
+    return error.value("code", json()) == json(-32022) && error.contains("data") && error["data"].is_object() &&
+           error["data"].contains("supported") && error["data"]["supported"].is_array();
 }
 
 std::vector<ToolServers::Shown> compared(const ToolServer& server, const std::vector<mcp::OfferedTool>& offered, bool known) {
@@ -59,7 +61,7 @@ std::vector<ToolServers::Shown> compared(const ToolServer& server, const std::ve
     for (const auto& one_offered : offered) {
         const mcp::Tool& tool = one_offered.tool;
         const std::string& problem = one_offered.problem;
-        ToolServers::Shown shown{tool, {}, State::New, problem, fingerprint(tool)};
+        ToolServers::Shown shown{tool, {}, State::New, problem, one_offered.fingerprint};
         const auto allowed = std::find_if(server.allowed.begin(), server.allowed.end(), [&](const mcp::Tool& one) { return one.name == tool.name; });
         if (!problem.empty()) {
             shown.state = State::Unusable;
@@ -213,13 +215,15 @@ bool ToolServers::choose(const std::string& name, const std::map<std::string, st
             error = "The server has no tool '" + shortened(tool) + "' that can be used";
             return false;
         }
-        if (fingerprint(offered->tool) != choice.second) {
+        if (offered->fingerprint != choice.second) {
             error = "The tool '" + tool + "' has changed since you looked at it. Look at it again";
             return false;
         }
         drop(tool);
         allowed.push_back(offered->tool);
     }
+    error = tool_servers_file::check(slot->server);
+    if (!error.empty()) return false;
     return write(std::move(slots), error);
 }
 
@@ -232,21 +236,44 @@ std::vector<ToolServers::Entry> ToolServers::list() const {
     return entries;
 }
 
+ToolServer ToolServers::connection(const Slot& slot) {
+    ToolServer server;
+    server.name = slot.server.name;
+    server.url = slot.server.url;
+    server.api_key = slot.server.api_key;
+    server.unreadable_key = slot.server.unreadable_key;
+    server.enabled = slot.server.enabled;
+    server.internet = slot.server.internet;
+    return server;
+}
+
+bool ToolServers::in_use(const Slot& slot, const mcp::Tool& allowed) {
+    if (slot.checked == Clock::time_point{}) return true;  // Checked before the first call
+    const auto offered = std::find_if(slot.offered.begin(), slot.offered.end(), [&](const mcp::OfferedTool& one) { return one.tool.name == allowed.name; });
+    return offered != slot.offered.end() && offered->problem.empty() && offered->tool == allowed;
+}
+
+ToolServers::Usable ToolServers::usable_tool(const Slot& slot, const mcp::Tool& allowed) {
+    return {mcp::shown_name(slot.server.name, allowed.name), slot.server.name, slot.server.url, slot.server.internet, allowed};
+}
+
 std::vector<ToolServers::Usable> ToolServers::usable() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Usable> tools;
-    for (const auto& entry : list()) {
-        if (!entry.server.enabled) continue;
-        for (const auto& shown : entry.tools) {
-            if (shown.state != Shown::State::Allowed) continue;
-            tools.push_back({mcp::shown_name(entry.server.name, shown.tool.name), entry.server.name, shown.tool});
-        }
+    for (const auto& slot : slots_) {
+        if (!slot.server.enabled) continue;
+        for (const auto& tool : slot.server.allowed) if (in_use(slot, tool)) tools.push_back(usable_tool(slot, tool));
     }
     return tools;
 }
 
 std::optional<ToolServers::Usable> ToolServers::find(const std::string& shown_name) const {
-    for (auto& tool : usable()) {
-        if (tool.name == shown_name) return std::move(tool);
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& slot : slots_) {
+        if (!slot.server.enabled || shown_name.rfind(slot.server.name + "__", 0) != 0) continue;
+        for (const auto& tool : slot.server.allowed) {
+            if (mcp::shown_name(slot.server.name, tool.name) == shown_name && in_use(slot, tool)) return usable_tool(slot, tool);
+        }
     }
     return std::nullopt;
 }
@@ -256,14 +283,22 @@ std::optional<ToolServers::Usable> ToolServers::find(const std::string& shown_na
 // =============================================================================
 
 OutgoingPosts::Reply ToolServers::post(const ToolServer& server, const json& message, const std::string& version,
-                                       const std::string& session, std::chrono::seconds longest, std::optional<json>& reply) {
+                                       const std::string& session, Clock::time_point end, std::optional<json>& reply) {
     auto headers = mcp::headers(message, version, session);
     if (!server.api_key.empty()) headers.emplace_back("Authorization", "Bearer " + server.api_key);
     const bool question = message.contains("id");
     mcp::ReplyReader reader(question ? message["id"].get<int>() : 0);
     OutgoingPosts::Options options;
     options.keep_bytes = question ? kMaxReplyBytes : 0;
-    options.longest = longest;
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - Clock::now());
+    if (left.count() <= 0) {
+        reply.reset();
+        OutgoingPosts::Reply late;
+        late.problem = "The server did not answer in time";
+        return late;
+    }
+    const bool is_call = message.value("method", "") == "tools/call";
+    options.longest = is_call ? left : std::min<std::chrono::milliseconds>(left, kLongestAnswer);
     options.internet = server.internet;
     options.enough = [&](const std::string& body) { return reader.read(body); };
     auto answer = posts_.post(server.url, headers, message.dump(-1, ' ', false, json::error_handler_t::replace), options);
@@ -273,7 +308,7 @@ OutgoingPosts::Reply ToolServers::post(const ToolServer& server, const json& mes
 }
 
 bool ToolServers::prepare(const ToolServer& server, uint64_t revision, const std::string& owner, std::string& version,
-                          std::string& session, Answer& answer) {
+                          std::string& session, Clock::time_point end, Answer& answer) {
     const auto refused = [&](const OutgoingPosts::Reply& reply) {
         if (reply.status == 0) answer.error = reply.problem;
         else if (reply.status == 401 || reply.status == 403) answer.error = server.has_api_key() ? "The server refused the API key" : "The server needs an API key";
@@ -291,19 +326,20 @@ bool ToolServers::prepare(const ToolServer& server, uint64_t revision, const std
         const auto known = slot->sessions.find(owner);
         if (known != slot->sessions.end() && Clock::now() - known->second.used < kSessionAge) {
             session = known->second.id;
+            version = known->second.version;  // Another one may have been found out since then
             return true;
         }
     }
     std::optional<json> reply;
     if (version.empty()) {
-        const auto sent = post(server, mcp::request(1, "server/discover", json::object(), mcp::kNewVersion), mcp::kNewVersion, "", kLongestList, reply);
+        const auto sent = post(server, mcp::request(1, "server/discover", json::object(), mcp::kNewVersion), mcp::kNewVersion, "", end, reply);
         if (refused(sent)) return false;
         const json versions = !reply ? json() : reply->contains("result") && (*reply)["result"].is_object()
             ? (*reply)["result"].value("supportedVersions", json()) : json();
         if (versions.is_array() && std::find(versions.begin(), versions.end(), json(mcp::kNewVersion)) != versions.end()) version = mcp::kNewVersion;
     }
     if (version != mcp::kNewVersion) {
-        const auto sent = post(server, mcp::request(1, "initialize", json::object(), ""), "", "", kLongestList, reply);
+        const auto sent = post(server, mcp::request(1, "initialize", json::object(), ""), "", "", end, reply);
         if (refused(sent)) return false;
         const json result = reply && reply->contains("result") ? (*reply)["result"] : json();
         const json offered = result.is_object() ? result.value("protocolVersion", json()) : json();
@@ -322,7 +358,7 @@ bool ToolServers::prepare(const ToolServer& server, uint64_t revision, const std
             return false;
         }
         std::optional<json> none;
-        const auto greeted = post(server, mcp::request(0, "notifications/initialized", json::object(), version), version, session, kLongestList, none);
+        const auto greeted = post(server, mcp::request(0, "notifications/initialized", json::object(), version), version, session, end, none);
         if (refused(greeted)) return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -333,14 +369,14 @@ bool ToolServers::prepare(const ToolServer& server, uint64_t revision, const std
                 slot->sessions.erase(std::min_element(slot->sessions.begin(), slot->sessions.end(),
                                                       [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
             }
-            slot->sessions[owner] = {session, Clock::now()};
+            slot->sessions[owner] = {session, version, Clock::now()};
         }
     }
     return true;
 }
 
 ToolServers::Answer ToolServers::ask(const ToolServer& server, uint64_t revision, const std::string& owner,
-                                     const std::string& method, const json& params, std::chrono::seconds longest) {
+                                     const std::string& method, const json& params, Clock::time_point end) {
     Answer answer;
     if (!server.unreadable_key.empty()) {
         answer.error = "The saved API key cannot be decrypted. Enter it again";
@@ -349,12 +385,13 @@ ToolServers::Answer ToolServers::ask(const ToolServer& server, uint64_t revision
     for (int attempt = 0;; ++attempt) {
         std::string version;
         std::string session;
-        if (!prepare(server, revision, owner, version, session, answer)) return answer;
+        if (!prepare(server, revision, owner, version, session, end, answer)) return answer;
         std::optional<json> reply;
-        const auto sent = post(server, mcp::request(2, method, params, version), version, session, longest, reply);
-        // The session is over, or the server was updated. Neither did anything yet
-        const bool forgotten = version != mcp::kNewVersion && sent.status == 404;
-        if ((forgotten || code_of(reply) == -32022) && attempt == 0) {
+        const auto sent = post(server, mcp::request(2, method, params, version), version, session, end, reply);
+        // The session is over, or the server was updated. Neither did anything yet. Tools can have
+        // errors that look similar, and then the call must not be sent again
+        const bool forgotten = !session.empty() && sent.status == 404 && !reply;
+        if ((forgotten || (sent.status == 400 && refuses_version(reply))) && attempt == 0) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (Slot* slot = find_slot(revision)) {
                 slot->sessions.erase(owner);
@@ -392,16 +429,41 @@ ToolServers::Answer ToolServers::ask(const ToolServer& server, uint64_t revision
 }
 
 void ToolServers::refresh(const ToolServer& server, uint64_t revision) {
+    const auto end = Clock::now() + kLongestRefresh;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        Slot* slot = find_slot(revision);
+        if (!slot) return;
+        if (slot->refreshing) {         // Its result is as good as that of another one
+            refreshed_.wait_until(lock, end, [&] {
+                const Slot* now = find_slot(revision);
+                return !now || !now->refreshing;
+            });
+            return;
+        }
+        slot->refreshing = true;
+    }
+    struct Finished {                   // Also if something throws
+        ToolServers& owner;
+        uint64_t revision;
+        ~Finished() {
+            std::lock_guard<std::mutex> lock(owner.mutex_);
+            if (Slot* slot = owner.find_slot(revision)) slot->refreshing = false;
+            owner.refreshed_.notify_all();
+        }
+    } finished{*this, revision};
+
     std::vector<mcp::OfferedTool> offered;
     json params = json::object();
     std::string error;
     for (int page = 0; page < kMaxPages; ++page) {
-        const Answer answer = ask(server, revision, "", "tools/list", params, kLongestList);
+        const Answer answer = ask(server, revision, "", "tools/list", params, end);
         error = answer.error;
         if (error.empty() && !mcp::read_tools(answer.result, server.name, offered)) error = "The server sent no list of tools";
         if (!error.empty() || !answer.result.contains("nextCursor") || !answer.result["nextCursor"].is_string()) break;
         params["cursor"] = answer.result["nextCursor"];  // An empty text is a valid one
     }
+    for (auto& one : offered) one.fingerprint = fingerprint(one.tool);
     std::lock_guard<std::mutex> lock(mutex_);
     Slot* slot = find_slot(revision);
     if (!slot) return;
@@ -420,7 +482,7 @@ bool ToolServers::check(const std::string& name) {
         const auto found = std::find_if(slots_.begin(), slots_.end(), [&](const Slot& slot) { return slot.server.name == name; });
         if (found == slots_.end()) return false;
         if (!found->server.enabled) return true;
-        server = found->server;
+        server = connection(*found);
         revision = found->revision;
         found->version.clear();         // It may have been updated
         found->sessions.erase("");
@@ -429,16 +491,19 @@ bool ToolServers::check(const std::string& name) {
     return true;
 }
 
-ToolServers::Outcome ToolServers::call(const Usable& tool, const json& arguments, const std::string& owner) {
+ToolServers::Outcome ToolServers::call(const Usable& tool, const json& arguments, const std::string& owner,
+                                       const std::function<bool()>& wanted) {
     ToolServer server;
     uint64_t revision = 0;
+    std::string offline;
     const auto look = [&](bool& old) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto found = std::find_if(slots_.begin(), slots_.end(), [&](const Slot& slot) { return slot.server.name == tool.server; });
         if (found == slots_.end()) return false;
-        server = found->server;
+        server = connection(*found);
         revision = found->revision;
         old = found->checked == Clock::time_point{} || Clock::now() - found->checked > kListAge;
+        offline = found->error;
         return true;
     };
     Outcome outcome;
@@ -448,10 +513,8 @@ ToolServers::Outcome ToolServers::call(const Usable& tool, const json& arguments
         look(old);
     }
     if (old) {  // Without the list nobody knows whether the tool is still the one that was allowed
-        const auto entries = list();
-        const auto entry = std::find_if(entries.begin(), entries.end(), [&](const Entry& one) { return one.server.name == tool.server; });
         outcome.error = "The tool server '" + tool.server + "' cannot be used: " +
-                        (entry == entries.end() || entry->error.empty() ? "it did not send its tools" : entry->error);
+                        (offline.empty() ? "it did not send its tools" : offline);
         return outcome;
     }
     const auto now = find(tool.name);
@@ -460,7 +523,12 @@ ToolServers::Outcome ToolServers::call(const Usable& tool, const json& arguments
         outcome.status = 409;
         return outcome;
     }
-    Answer answer = ask(server, revision, owner, "tools/call", {{"name", tool.tool.name}, {"arguments", arguments}}, kLongestCall);
+    if (!wanted()) {                    // Asking for the tools can take a while
+        outcome.error = "The client has gone";
+        outcome.status = 499;
+        return outcome;
+    }
+    Answer answer = ask(server, revision, owner, "tools/call", {{"name", tool.tool.name}, {"arguments", arguments}}, Clock::now() + kLongestCall);
     if (answer.error.empty()) {
         outcome.result = mcp::clean_result(answer.result);
     } else if (answer.from_tool) {

@@ -23,10 +23,13 @@ inline constexpr const char* kNewVersion = "2026-07-28";
 /// The versions with a greeting that SnapLLM knows, newest first.
 inline constexpr const char* kOldVersions[] = {"2025-11-25", "2025-06-18", "2025-03-26"};
 bool is_old_version(std::string_view version);
+/// The versions that programs can use with SnapLLM. The oldest one needs lists of requests, which it does not read.
+nlohmann::json served_versions();
 
 constexpr size_t kMaxTools = 500;               ///< Of one server
 constexpr size_t kMaxDescriptionBytes = 8000;
 constexpr size_t kMaxSchemaBytes = 64 * 1024;
+constexpr size_t kMaxToolsBytes = 2 * 1024 * 1024;  ///< All descriptions and schemas of one server
 
 /// What a model is told about a tool.
 struct Tool {
@@ -39,6 +42,7 @@ struct Tool {
     }
 };
 nlohmann::json tool_json(const Tool& tool);     ///< As in the file with settings
+size_t size_of(const Tool& tool);               ///< Bytes of its description and schema
 Tool tool_from_json(const nlohmann::json& item);  ///< Throws
 
 /// The name for models: "<server>__<tool>", where only letters, digits, "_" and "-" are allowed.
@@ -65,7 +69,9 @@ private:
     bool take(const std::string& text);
 
     int id_;
-    size_t at_ = 0;
+    size_t start_ = 0;                          ///< Before it are only spaces
+    size_t at_ = 0;                             ///< Of the line that is read
+    size_t searched_ = 0;                       ///< Up to here it has no end
     std::string data_;
     std::optional<nlohmann::json> reply_;
 };
@@ -73,6 +79,7 @@ private:
 struct OfferedTool {
     Tool tool;
     std::string problem;                        ///< Why it cannot be used, or empty
+    std::string fingerprint{};                  ///< Of the tool. Set by ToolServers
 };
 /// Adds the tools of a page. Returns false if that is not a list of tools.
 bool read_tools(const nlohmann::json& result, const std::string& server, std::vector<OfferedTool>& tools);

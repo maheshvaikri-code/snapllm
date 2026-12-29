@@ -4,6 +4,7 @@
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -59,7 +60,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { listCollections, listModels, sendChatMessage, StreamingClient, StreamToken, callTool, handleApiError, listTools, type FoundPassage } from '../lib/api';
-import { addCallParts, denyOpenCalls, endLostCalls, isSettled, messagesForModel, readArguments, resultText, type ToolCall } from '../lib/tools';
+import { addCallParts, denyOpenCalls, endLostCalls, isSettled, messagesForModel, MOST_TOOLS, readArguments, resultText, type ToolCall } from '../lib/tools';
 import ToolCalls from '../components/ToolCalls';
 import FirstModel from '../components/FirstModel';
 import { AnswerPassages } from '../components/PassageList';
@@ -223,6 +224,8 @@ export default function Chat() {
   const onCompleteCalledRef = useRef(false);
   /** What "Answer again" took away, to put it back if there is no new answer */
   const replacedRef = useRef<Message[]>([]);
+  /** The conversation was left before the whole answer arrived */
+  const nobodyWaits = useRef(false);
   const putBack = useCallback(() => {
     const replaced = replacedRef.current;
     replacedRef.current = [];
@@ -363,7 +366,7 @@ export default function Chat() {
     setWantsTools(on);
     localStorage.setItem(STORAGE_KEYS.tools, on ? 'on' : 'off');
   };
-  const tools = wantsTools && settings.use_streaming ? availableTools : undefined;
+  const tools = wantsTools && settings.use_streaming ? availableTools.slice(0, MOST_TOOLS) : undefined;
   // Snapshot the server-authoritative loaded ids. A conversation can outlive a
   // model unload/switch performed in another tab, so never route a request with
   // an id that is absent from the latest snapshot.
@@ -392,6 +395,7 @@ export default function Chat() {
   const chatMutation = useMutation({
     mutationFn: ({ fresh, ...params }: Parameters<typeof sendChatMessage>[0] & { fresh: boolean }) => sendChatMessage(params, fresh),
     onSuccess: (data) => {
+      if (nobodyWaits.current) return;
       let rawContent = data.response || data.choices?.[0]?.message?.content || '';
 
       // Extract thinking/reasoning from the response
@@ -420,6 +424,7 @@ export default function Chat() {
       setMessages(prev => [...prev, assistantMessage]);
     },
     onError: (error: any) => {
+      if (nobodyWaits.current) return;
       const errorMessage: Message = {
         id: crypto.randomUUID(),
         role: 'assistant',
@@ -489,6 +494,17 @@ export default function Chat() {
     streamingMetricsRef.current = { startTime: 0, tokenCount: 0 };
     setStreamingMetrics({ startTime: 0, tokenCount: 0, tokensPerSecond: 0 });
   }, [streamingClient, settings.filter_chain_of_thought, selectedModel, putBack]);
+
+  /** Before another conversation is opened: an answer that is still being written stays with its own */
+  const leaveConversation = () => {
+    flushSync(() => {
+      if (isStreaming) stopStreaming();
+      if (chatMutation.isPending) {
+        nobodyWaits.current = true;
+        putBack();
+      }
+    });
+  };
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -894,6 +910,7 @@ export default function Chat() {
           ]
         : chatMessages;
 
+      nobodyWaits.current = false;
       chatMutation.mutate({
         fresh: again,
         model: requestModelId,
@@ -933,7 +950,10 @@ export default function Chat() {
     setMessages(next);
     const last = next[next.length - 1];
     // The model goes on when it has all results
-    if (change.state !== 'running' && last?.id === messageId && last.toolCalls?.every(isSettled) && onPage.current) answerRef.current(next, false);
+    if (change.state !== 'running' && last?.id === messageId && last.toolCalls?.every(isSettled) && onPage.current) {
+      replacedRef.current = [];  // The new answer is there, and a tool may have run for it
+      answerRef.current(next, false);
+    }
   };
   const allowCall = async (messageId: string, call: ToolCall) => {
     const input = readArguments(call.arguments);
@@ -996,6 +1016,7 @@ export default function Chat() {
 
   // New conversation / Clear chat
   const newConversation = () => {
+    leaveConversation();
     setMessages([]);
     setPictures([]);
     setActiveConversationId(null);
@@ -1078,7 +1099,11 @@ export default function Chat() {
                   conversations.map(conv => (
                     <button
                       key={conv.id}
-                      onClick={() => setActiveConversationId(conv.id)}
+                      onClick={() => {
+                        if (conv.id === activeConversationId) return;
+                        leaveConversation();
+                        setActiveConversationId(conv.id);
+                      }}
                       className={clsx(
                         'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors',
                         activeConversationId === conv.id
@@ -1493,9 +1518,12 @@ export default function Chat() {
                   checked={wantsTools && settings.use_streaming}
                   onChange={chooseTools}
                   disabled={!settings.use_streaming}
-                  label={availableTools.length === 1 ? 'Use 1 tool' : `Use ${availableTools.length} tools`}
+                  label={availableTools.length === 1 ? 'Use 1 tool' : availableTools.length > MOST_TOOLS ? `Use ${MOST_TOOLS} of ${availableTools.length} tools` : `Use ${availableTools.length} tools`}
                   description={settings.use_streaming ? 'The model can suggest them. Nothing runs before you allow it.' : 'Switch on streaming in the settings to use tools.'}
                 />
+                {availableTools.length > MOST_TOOLS && (
+                  <p className="mt-1">A message can have {MOST_TOOLS} tools, so the model does not know the others. An admin can allow fewer of them.</p>
+                )}
               </div>
             )}
             {pictures.length > 0 && (

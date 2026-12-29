@@ -81,7 +81,8 @@ ToolServers::Outcome SnapLLMServer::use_tool(const Caller& caller, const std::st
         return problem.empty() ? finish(404, "There is no tool '" + name.substr(0, 100) + "' that this account may use") : finish(403, problem);
     }
     const auto record = [&](int status) {
-        audit_log_->add({{}, "tool.call", name, caller.key_id, req.remote_addr, res.get_header_value("X-Request-Id"), status});
+        if (status == 429 && busy_tools_.add(caller.key_id).count > 1) return;  // Once a minute is enough
+        tool_log_->add({{}, "tool.call", name, caller.key_id, req.remote_addr, res.get_header_value("X-Request-Id"), status});
     };
     if (caller.role != Role::Admin) {
         if (const auto refusal = usage_->admit(caller)) {
@@ -91,11 +92,8 @@ ToolServers::Outcome SnapLLMServer::use_tool(const Caller& caller, const std::st
         }
     }
     std::string sent = arguments;
-    const auto servers = tools_->list();
-    const auto entry = std::find_if(servers.begin(), servers.end(), [&](const auto& one) { return one.server.name == tool->server; });
-    if (entry == servers.end()) return finish(404, "The tool server was just removed");
     auto check = guardrails_->check({arguments});
-    const auto allowed = check.look(place_of_url(entry->server.url, entry->server.internet));
+    const auto allowed = check.look(place_of_url(tool->url, tool->internet));
     if (!allowed.refusal.empty()) {
         record(allowed.status);
         return finish(allowed.status, allowed.refusal);
@@ -132,7 +130,7 @@ ToolServers::Outcome SnapLLMServer::use_tool(const Caller& caller, const std::st
         record(429);
         return finish(429, "Too many tools are running at the same time. Try again in a moment");
     }
-    outcome = tools_->call(*tool, input, caller.key_id);
+    outcome = tools_->call(*tool, input, caller.key_id, [&req] { return !req.is_connection_closed(); });
     record(outcome.error.empty() ? 200 : outcome.status);
     return outcome;
 }
@@ -161,8 +159,8 @@ void SnapLLMServer::handle_mcp(const httplib::Request& req, httplib::Response& r
     if (request->method == "ping" && !request->new_version) return answer(json::object());
     if (request->method == "tools/list") {
         json tools = json::array();
-        for (const auto& [name, server, tool] : tools_for(caller)) {
-            tools.push_back({{"name", name}, {"description", tool.description}, {"inputSchema", tool.parameters}});
+        for (const auto& one : tools_for(caller)) {
+            tools.push_back({{"name", one.name}, {"description", one.tool.description}, {"inputSchema", one.tool.parameters}});
         }
         json result = {{"tools", std::move(tools)}};
         if (request->new_version) result.update({{"ttlMs", 60000}, {"cacheScope", "private"}});
@@ -189,8 +187,8 @@ void SnapLLMServer::handle_mcp(const httplib::Request& req, httplib::Response& r
 
 void SnapLLMServer::handle_tools_list(const httplib::Request& req, httplib::Response& res) {
     json tools = json::array();
-    for (const auto& [name, server, tool] : tools_for(identify(req))) {
-        tools.push_back({{"name", name}, {"server", server}, {"description", tool.description}, {"parameters", tool.parameters}});
+    for (const auto& one : tools_for(identify(req))) {
+        tools.push_back({{"name", one.name}, {"server", one.server}, {"description", one.tool.description}, {"parameters", one.tool.parameters}});
     }
     send_json(res, dump({{"status", "success"}, {"tools", std::move(tools)}}));
 }

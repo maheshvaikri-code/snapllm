@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addCallParts, denyOpenCalls, endLostCalls, messagesForModel, readArguments, resultText, splitName, type ToolCall } from './tools';
+import { addCallParts, denyOpenCalls, endLostCalls, messagesForModel, readArguments, resultText, splitName, visible, type ToolCall } from './tools';
 
 const call = (id: string, state: ToolCall['state'], result?: string): ToolCall => ({ id, name: 'files__read', arguments: '{"a":1}', state, result });
 
@@ -29,8 +29,23 @@ describe('tools in chats', () => {
 
   it('closes calls that nobody decides about any more', () => {
     const message = { toolCalls: [call('a', 'waiting'), call('b', 'running'), call('c', 'done', 'x')] };
-    expect(denyOpenCalls(message).toolCalls.map(({ state }) => state)).toEqual(['denied', 'denied', 'done']);
+    expect(denyOpenCalls(message).toolCalls.map(({ state }) => state)).toEqual(['denied', 'running', 'done']);
     expect(endLostCalls(message).toolCalls.map(({ state }) => state)).toEqual(['waiting', 'failed', 'done']);
+  });
+
+  it('tells the model that an allowed call is still running', () => {
+    const sent = messagesForModel([{ role: 'assistant', content: '', toolCalls: [call('a', 'running')] }, { role: 'user', content: 'x' }], 9);
+    expect(sent[1].content).toContain('still running');
+  });
+
+  it('refuses numbers that would become others', () => {
+    for (const bad of ['{"id":1234567890123456789}', '{"a":[-9007199254740993]}', '{"a":1e999}']) expect(readArguments(bad)).toBeNull();
+    expect(readArguments('{"id":"1234567890123456789","a":-1.5e3,"b":9007199254740991,"c":"\\"12345678901234567890"}')).toMatchObject({ a: -1500, b: 9007199254740991 });
+  });
+
+  it('shows signs that nobody can see', () => {
+    expect(visible('a\u202Eb\u200B\u{E0041}\u0007')).toBe('a\\u{202E}b\\u{200B}\\u{E0041}\\u{7}');
+    expect(visible('Zeile 1\n\tüß 日本 ❤\uFE0F')).toBe('Zeile 1\n\tüß 日本 ❤\uFE0F');
   });
 
   it('reads names, arguments and results', () => {

@@ -244,7 +244,10 @@ private:
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::unique_ptr<AuditLog> audit_log_;
+    /// Programs can use tools very often, which must not push out the entries about changes
+    std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    WrongKeyCounter busy_tools_;        ///< Calls that were refused because there were too many
     std::unique_ptr<guardrails::Guardrails> guardrails_;
     std::unique_ptr<ToolServers> tools_;
     std::mutex tool_calls_mutex_;

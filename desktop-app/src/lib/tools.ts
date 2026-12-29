@@ -25,6 +25,9 @@ interface WithTools {
 /** Models have to read it, and the browser saves it */
 const LONGEST_RESULT = 20_000;
 const DENIED = 'The user did not allow this call.';
+const RUNNING = 'The user allowed this call. It is still running, so its result is not known yet. Do not repeat it.';
+/** As many as the server accepts with a message */
+export const MOST_TOOLS = 64;
 
 export const isSettled = ({ state }: ToolCall): boolean => state === 'done' || state === 'failed' || state === 'denied';
 
@@ -34,7 +37,16 @@ export const splitName = (name: string): { server: string; tool: string } => {
   return at < 0 ? { server: '', tool: name } : { server: name.slice(0, at), tool: name.slice(at + 2) };
 };
 
+/** JavaScript rounds such numbers, so another one would be shown and sent than the model wrote. */
+const hasRoundedNumber = (text: string): boolean =>
+  (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? []).some((number) => {
+    const value = Number(number);
+    return !Number.isFinite(value) || (/^-?\d+$/.test(number) && !Number.isSafeInteger(value));
+  });
+
+/** Null if it cannot be used */
 export const readArguments = (text: string): Record<string, unknown> | null => {
+  if (hasRoundedNumber(text)) return null;
   try {
     const value: unknown = JSON.parse(text || '{}');
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -56,10 +68,16 @@ export const resultText = ({ content, structured_content }: ToolResult): string 
   return text.length > LONGEST_RESULT ? `${text.slice(0, LONGEST_RESULT)}\n[The rest was left out]` : text;
 };
 
-/** Who writes on instead of answering has not allowed the calls. */
+// Signs that cannot be seen or that change the direction of a text. They could hide what a tool does.
+// eslint-disable-next-line no-misleading-character-class
+const HIDDEN = /(?![\n\r\t])[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\u115F\u1160\u2800\u3164\uFFA0\u{FE00}-\u{FE0D}\u{E0100}-\u{E01EF}]/gu;
+export const visible = (text: string): string =>
+  text.replace(HIDDEN, (sign) => `\\u{${sign.codePointAt(0)!.toString(16).toUpperCase()}}`);
+
+/** Who writes on instead of answering has not allowed the calls that wait. Others go on running. */
 export const denyOpenCalls = <T extends { toolCalls?: ToolCall[] }>(message: T): T =>
-  message.toolCalls?.some((call) => !isSettled(call))
-    ? { ...message, toolCalls: message.toolCalls.map((call) => (isSettled(call) ? call : { ...call, state: 'denied' as const })) }
+  message.toolCalls?.some(({ state }) => state === 'waiting')
+    ? { ...message, toolCalls: message.toolCalls.map((call) => (call.state === 'waiting' ? { ...call, state: 'denied' as const } : call)) }
     : message;
 
 /** Nobody waits for calls any more that ran when the page was left. */
@@ -83,7 +101,7 @@ export const messagesForModel = (messages: WithTools[], most: number): StreamMes
         })),
       },
       ...toolCalls.map(({ id, state, result }): StreamMessage => ({
-        role: 'tool', tool_call_id: id, content: state === 'denied' ? DENIED : result ?? DENIED,
+        role: 'tool', tool_call_id: id, content: state === 'running' ? RUNNING : state === 'denied' ? DENIED : result ?? DENIED,
       })),
     ];
   });

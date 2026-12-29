@@ -37,6 +37,16 @@ bool is_old_version(std::string_view version) {
     return std::find(std::begin(kOldVersions), std::end(kOldVersions), version) != std::end(kOldVersions);
 }
 
+json served_versions() {
+    json versions = {kNewVersion};
+    for (const char* old : kOldVersions) if (std::string_view(old) != "2025-03-26") versions.push_back(old);
+    return versions;
+}
+
+size_t size_of(const Tool& tool) {
+    return tool.description.size() + tool.parameters.dump(-1, ' ', false, json::error_handler_t::replace).size();
+}
+
 json tool_json(const Tool& tool) {
     return {{"name", tool.name}, {"description", tool.description}, {"parameters", tool.parameters}};
 }
@@ -84,22 +94,34 @@ std::vector<std::pair<std::string, std::string>> headers(const json& request, co
 
 bool ReplyReader::take(const std::string& text) {
     json message = parse_json_input(text);
-    if (!message.is_object() || message.value("id", json()) != json(id_)) return false;
-    if (!message.contains("result") && !message.contains("error")) return false;  // A question of the server
+    const auto is_reply = [&](const json& one) {  // And not a question of the server
+        return one.is_object() && one.value("id", json()) == json(id_) && (one.contains("result") || one.contains("error"));
+    };
+    if (message.is_array()) {                   // Version 2025-03-26 allows this
+        const auto found = std::find_if(message.begin(), message.end(), is_reply);
+        if (found == message.end()) return false;
+        json one = std::move(*found);
+        message = std::move(one);
+    }
+    if (!is_reply(message)) return false;
     reply_ = std::move(message);
     return true;
 }
 
 bool ReplyReader::read(const std::string& body, bool complete) {
     if (reply_) return true;
-    const size_t start = body.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return false;
-    if (body[start] == '{') return complete && take(body);
+    // A body can arrive in millions of pieces, so nothing is searched twice
+    start_ = std::min(body.find_first_not_of(" \t\r\n", start_), body.size());
+    if (start_ == body.size()) return false;
+    if (body[start_] == '{' || body[start_] == '[') return complete && take(body);
     while (true) {
-        const size_t end = body.find('\n', at_);
-        if (end == std::string::npos) break;
+        const size_t end = body.find('\n', searched_);
+        if (end == std::string::npos) {
+            searched_ = body.size();
+            break;
+        }
         std::string line = body.substr(at_, end - at_);
-        at_ = end + 1;
+        at_ = searched_ = end + 1;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) {
             if (!data_.empty() && take(data_)) return true;
@@ -114,7 +136,11 @@ bool ReplyReader::read(const std::string& body, bool complete) {
 bool read_tools(const json& result, const std::string& server, std::vector<OfferedTool>& tools) {
     if (!result.is_object() || !result.contains("tools") || !result["tools"].is_array()) return false;
     std::set<std::string> names;
-    for (const auto& known : tools) names.insert(shown_name(server, known.tool.name));
+    size_t bytes = 0;
+    for (const auto& known : tools) {
+        names.insert(shown_name(server, known.tool.name));
+        bytes += size_of(known.tool);
+    }
     for (const auto& item : result["tools"]) {
         if (!is_text(item, "name") || tools.size() >= kMaxTools) continue;
         OfferedTool offered;
@@ -123,6 +149,7 @@ bool read_tools(const json& result, const std::string& server, std::vector<Offer
         if (is_text(item, "description")) tool.description = item["description"].get<std::string>();
         const json schema = item.value("inputSchema", json());
         const std::string shown = shown_name(server, tool.name);
+        size_t size = 0;
         if (tool.name.empty() || tool.name.size() > 128 || !is_visible_ascii(tool.name)) {
             tool.name = tool.name.substr(0, 128);
             offered.problem = "Its name has signs that are not allowed";
@@ -132,11 +159,15 @@ bool read_tools(const json& result, const std::string& server, std::vector<Offer
             offered.problem = "Another tool has the same name";
         } else if (!schema.is_object()) {
             offered.problem = "It does not say what it needs";
-        } else if (schema.dump(-1, ' ', false, json::error_handler_t::replace).size() > kMaxSchemaBytes ||
-                   tool.description.size() > kMaxDescriptionBytes) {
+        } else if (tool.description.size() > kMaxDescriptionBytes ||
+                   (size = size_of({tool.name, "", schema})) > kMaxSchemaBytes) {
             offered.problem = "Its description is too long";
         } else if (wants_header(schema)) {
             offered.problem = "It needs values in HTTP headers, which SnapLLM does not support";
+        } else if (bytes + size + tool.description.size() > kMaxToolsBytes) {
+            offered.problem = "The descriptions of all tools of this server are too long together";
+        } else {
+            bytes += size + tool.description.size();
         }
         if (offered.problem.empty()) tool.parameters = schema;
         else tool.description.clear();
@@ -198,9 +229,7 @@ std::optional<Incoming> read_request(const std::string& body, const std::functio
     const std::string version = named.empty() ? sent : named;
     // The greeting is how a program finds out which version to use
     if (!version.empty() && incoming.method != "initialize" && version != kNewVersion && !is_old_version(version)) {
-        json supported = {kNewVersion};
-        for (const char* old : kOldVersions) supported.push_back(old);
-        problem = {400, -32022, "This version of the protocol is not supported", {{"supported", supported}, {"requested", version.substr(0, 100)}}};
+        problem = {400, -32022, "This version of the protocol is not supported", {{"supported", served_versions()}, {"requested", version.substr(0, 100)}}};
         return std::nullopt;
     }
     incoming.new_version = version == kNewVersion && incoming.method != "initialize";
@@ -227,14 +256,14 @@ json error_reply(const json& id, const Problem& problem) {
 
 json greeting(const json& params) {
     const std::string wanted = is_text(params, "protocolVersion") ? params["protocolVersion"].get<std::string>() : "";
-    return {{"protocolVersion", is_old_version(wanted) ? wanted : kOldVersions[0]},
+    const json served = served_versions();
+    const bool is_served = wanted != kNewVersion && std::find(served.begin(), served.end(), json(wanted)) != served.end();
+    return {{"protocolVersion", is_served ? wanted : kOldVersions[0]},
             {"capabilities", {{"tools", json::object()}}}, {"serverInfo", about_us()}};
 }
 
 json discovery() {
-    json versions = {kNewVersion};
-    for (const char* old : kOldVersions) versions.push_back(old);
-    return {{"resultType", "complete"}, {"supportedVersions", versions}, {"capabilities", {{"tools", json::object()}}},
+    return {{"resultType", "complete"}, {"supportedVersions", served_versions()}, {"capabilities", {{"tools", json::object()}}},
             {"_meta", {{"io.modelcontextprotocol/serverInfo", about_us()}}}, {"ttlMs", 3600000}, {"cacheScope", "private"}};
 }
 

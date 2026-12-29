@@ -13,8 +13,10 @@
 #include "snapllm/tool_servers_file.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -44,6 +46,8 @@ public:
     struct Usable {
         std::string name;               ///< For models
         std::string server;
+        std::string url;                ///< Of the server
+        bool internet = false;
         mcp::Tool tool;
     };
     struct Outcome {
@@ -68,7 +72,9 @@ public:
     std::vector<Usable> usable() const;
     std::optional<Usable> find(const std::string& shown_name) const;
     /// `owner` is the API key of the request. Each one has its own session with the server.
-    Outcome call(const Usable& tool, const nlohmann::json& arguments, const std::string& owner);
+    /// `wanted` says whether somebody still waits for the result.
+    Outcome call(const Usable& tool, const nlohmann::json& arguments, const std::string& owner,
+                 const std::function<bool()>& wanted);
     /// Ends calls that are running, and begins no new ones. Does not wait.
     void cancel() { posts_.cancel(); }
 
@@ -76,6 +82,7 @@ private:
     using Clock = std::chrono::steady_clock;
     struct Session {
         std::string id;                 ///< Empty if the server does not use any
+        std::string version;            ///< Of the protocol
         Clock::time_point used;
     };
     struct Slot {
@@ -85,7 +92,8 @@ private:
         std::string error;
         std::vector<mcp::OfferedTool> offered;
         Clock::time_point checked{};
-        std::string version;            ///< Of the protocol. Empty if not known yet
+        std::string version;            ///< Of the protocol for new sessions. Empty if not known yet
+        bool refreshing = false;        ///< Its tools are asked for now
         std::map<std::string, Session> sessions;
     };
     struct Answer {
@@ -97,19 +105,25 @@ private:
 
     /// Sends one message. Without `reply` it is a notification.
     OutgoingPosts::Reply post(const ToolServer& server, const nlohmann::json& message, const std::string& version,
-                              const std::string& session, std::chrono::seconds longest, std::optional<nlohmann::json>& reply);
+                              const std::string& session, Clock::time_point end, std::optional<nlohmann::json>& reply);
     /// Finds out the version and greets the server, if that is needed.
     bool prepare(const ToolServer& server, uint64_t revision, const std::string& owner, std::string& version,
-                 std::string& session, Answer& answer);
+                 std::string& session, Clock::time_point end, Answer& answer);
     Answer ask(const ToolServer& server, uint64_t revision, const std::string& owner, const std::string& method,
-               const nlohmann::json& params, std::chrono::seconds longest);
+               const nlohmann::json& params, Clock::time_point end);
     void refresh(const ToolServer& server, uint64_t revision);
     bool write(std::vector<Slot> slots, std::string& error);
     Slot* find_slot(uint64_t revision);
+    /// What is needed to talk to a server, without the tools that are allowed, which can be long.
+    static ToolServer connection(const Slot& slot);
+    /// Whether the server still offers what the admin allowed.
+    static bool in_use(const Slot& slot, const mcp::Tool& allowed);
+    static Usable usable_tool(const Slot& slot, const mcp::Tool& allowed);
 
     std::filesystem::path path_;
     encryption::SecretBox& secrets_;
     mutable std::mutex mutex_;
+    std::condition_variable refreshed_;
     std::vector<Slot> slots_;
     uint64_t next_revision_ = 1;
     std::string problem_;               ///< Why the file could not be read. It is then not overwritten
