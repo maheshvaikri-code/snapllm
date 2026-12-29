@@ -65,7 +65,8 @@ class Server:
                "APPDATA": str(home / "config"), "LOCALAPPDATA": str(home / "config"),
                "USERPROFILE": str(home), "SNAPLLM_RESTARTED": "1"}
         for name in ("SNAPLLM_API_KEY", "SNAPLLM_API_KEY_FILE", "SNAPLLM_WORKSPACE_ROOT",
-                     "SNAPLLM_CONFIG_PATH", "SNAPLLM_NETWORK_GUARD", "SNAPLLM_SHARE_LOCAL_KEY"):
+                     "SNAPLLM_CONFIG_PATH", "SNAPLLM_NETWORK_GUARD", "SNAPLLM_SHARE_LOCAL_KEY",
+                     "SNAPLLM_TRUSTED_PROXIES"):
             env.pop(name, None)
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
@@ -194,6 +195,117 @@ def check_access(server):
                   "days=0", "days=x", "days=401"):
         check(call("GET", "/api/v1/usage?" + query, key=ADMIN)[0] == 400, "bad usage query", query)
     return secret
+
+
+def check_key_access(binary, home):
+    """Keys that end, are renewed, or work only from some addresses."""
+    folder = home / "key_access"
+    (folder / "workspace").mkdir(parents=True)
+    keys = "/api/v1/keys"
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+    try:
+        call = server.call
+        now = int(time.time())
+        for bad in ({"expires_at": now - 5}, {"expires_at": 0}, {"expires_at": "tomorrow"}, {"expires_at": 1.5}, {"expires_at": -1},
+                    {"expires_at": 2 ** 63}, {"expires_at": 2 ** 64 - 1}, {"expires_at": now * 1000}, {"expires_at": True},
+                    {"allowed_networks": "10.0.0.0/8"}, {"allowed_networks": ["example.com"]}, {"allowed_networks": [5]},
+                    {"allowed_networks": ["::1"] * 101}, {"stop_old_key": "yes"}, {"expires": now + 99}, {"allowed_network": ["::1"]},
+                    {"keep_old_seconds": 5}, {"allowed_networks": ["snapllm_pasted-by-mistake"]}):
+            check(call("POST", keys, {"name": "Bad", **bad}, ADMIN)[0] == 400, "a wrong end or address", bad)
+        for field in ({"expires_at": now + 99}, {"allowed_networks": ["::1"]}):
+            check(call("POST", "/api/v1/teams", {"name": "T", **field}, ADMIN)[0] == 400, "teams have no end or addresses", field)
+        check(call("GET", keys, key=ADMIN)[1]["your_address"] == "127.0.0.1", "the own address")
+
+        # Expiry
+        status, made, _ = call("POST", keys, {"name": "Bot", "expires_at": now + 3}, ADMIN)
+        bot, first = keys + "/" + made["key"]["id"], made["api_key"]
+        check(status == 201 and made["key"]["expires_at"] == now + 3 and not made["key"]["expired"], "a key with an end", made)
+        check(call("GET", "/api/v1/me", key=first)[1]["expires_at"] == now + 3, "a key knows its end")
+        while time.time() < now + 3.1:
+            time.sleep(0.1)
+        for _ in range(25):  # Not counted as wrong keys, which would lock out others at this address
+            status, reply, headers = call("GET", "/v1/models", key=first)
+        check(status == 401 and "expired" in reply["error"]["message"] and headers["WWW-Authenticate"], "it has expired", (status, reply))
+        check(call("GET", "/v1/models", key="b" * 40)[0] == 401, "expired keys do not use up the tries of others")
+        check(call("GET", keys, key=ADMIN)[1]["keys"][0]["expired"] is True, "the list shows it")
+        check(call("POST", bot, {"name": "Robot", "expires_at": now + 3}, ADMIN)[0] == 200, "other changes are possible")
+
+        # Renewal
+        check(call("POST", bot + "/renew", {}, ADMIN)[0] == 400, "an expired key needs a new end")
+        for bad in ({"keep_old_seconds": -1}, {"keep_old_seconds": 31 * 86400}, {"keep_old_seconds": "1"}, {"keep_old": 5}, [],
+                    {"expires_at": now - 1}):
+            check(call("POST", bot + "/renew", bad, ADMIN)[0] == 400, "a wrong renewal", bad)
+        status, renewed, headers = call("POST", bot + "/renew", {"expires_at": None, "keep_old_seconds": 60}, ADMIN)
+        second = renewed["api_key"]
+        check(status == 200 and second != first and headers["Cache-Control"] == "no-store" and renewed["key"]["expires_at"] is None and
+              renewed["key"]["old_key"] is None and renewed["key"]["name"] == "Robot", "renewed", renewed)
+        status, reply, _ = call("GET", "/v1/models", key=first)
+        check(status == 401 and "renewed" in reply["error"]["message"], "an expired secret stays unusable", reply)
+        renewed = call("POST", bot + "/renew", {"keep_old_seconds": 60}, ADMIN)[1]
+        third = renewed["api_key"]
+        old = renewed["key"]["old_key"]
+        check(old["hint"] == second[-4:] and 50 < old["works_until"] - time.time() <= 60, "the old one has some time", old)
+        check(all(call("GET", "/v1/models", key=one)[0] == 200 for one in (second, third)), "both work")
+        stopped = call("POST", bot, {"stop_old_key": True}, ADMIN)[1]
+        check(stopped["key"]["old_key"] is None and call("GET", "/v1/models", key=second)[0] == 401 and
+              call("GET", "/v1/models", key=third)[0] == 200, "the old one can be stopped earlier", stopped)
+        check(call("POST", bot, stopped["key"], ADMIN)[0] == 200, "a key can be sent back as it was received")
+        check(call("POST", bot + "/renew", {}, third)[0] == 403 and call("POST", bot + "/renew", {})[0] == 401, "only admins renew")
+        check(call("POST", keys + "/key_x/renew", {}, ADMIN)[0] == 404 and call("POST", bot + "/other", {}, ADMIN)[0] == 404, "unknown")
+
+        # Addresses
+        tied = call("POST", keys, {"name": "Tied", "allowed_networks": ["127.1.2.3/8"]}, ADMIN)[1]
+        path, secret = keys + "/" + tied["key"]["id"], tied["api_key"]
+        check(tied["key"]["allowed_networks"] == ["127.0.0.0/8"] and call("GET", "/v1/models", key=secret)[0] == 200, "an allowed address", tied)
+        for more in ({"X-Forwarded-For": "127.0.0.1"}, {"Forwarded": "for=127.0.0.1"}, {"X-Real-IP": "127.0.0.1"}, {"Via": "1.1 x"}):
+            status, reply, _ = call("GET", "/v1/models", key=secret, more=more)
+            check(status == 403 and "proxy" in reply["error"]["message"], "a proxy may hide the address", (more, reply))
+        check(call("GET", keys, key=ADMIN, more={"X-Forwarded-For": "1.2.3.4"})[1]["your_address"] is None, "no guess about the own address")
+        call("POST", path, {"allowed_networks": ["10.0.0.0/8", "::/0"]}, ADMIN)
+        status, reply, _ = call("GET", "/v1/models", key=secret)
+        check(status == 403 and reply["error"]["type"] == "permission_error" and "127.0.0.1" in reply["error"]["message"], "another address", reply)
+        check("pasted-by-mistake" not in json.dumps(call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]), "no wrong fields in the audit log")
+        entries = [e for e in call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]["entries"]]
+        log = [(e["action"], e["target"]) for e in entries]
+        for entry in (("access.ended_key", made["key"]["id"] + " Bot"),
+                      ("key.renew", made["key"]["id"] + " Robot, never expires, old key ended"),
+                      ("key.renew", made["key"]["id"] + " Robot, old key works until " +
+                       time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(old["works_until"]))),
+                      ("key.update", made["key"]["id"] + " Robot, old key stopped"),
+                      ("key.create", "Tied, from 127.0.0.0/8"),
+                      ("access.key_from_wrong_address", tied["key"]["id"] + " Tied")):
+            check(entry in log, "audit log of key access", (entry, log))
+        check(sum(e["action"] == "access.ended_key" and e["target"].endswith("Bot") for e in entries) == 1, "reported once", log)
+        recent = call("GET", "/api/v1/alerts", key=ADMIN)[1]["recent"]
+        check(any(a["type"] == "access.key_from_wrong_address" and "Tied" in a["message"] for a in recent), "an alert", recent)
+        saved = [path.read_text() for path in folder.rglob("keys.json")]
+        check(len(saved) == 1 and '"version": 4' in saved[0] and "snapllm_" not in saved[0], "earlier programs refuse the file", saved)
+        call("POST", path, {"allowed_networks": ["203.0.113.0/24"]}, ADMIN)
+    finally:
+        server.stop()
+
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_TRUSTED_PROXIES": "127.0.0.1,10.0.0.0/8"})
+    try:
+        def status(forwarded):
+            return server.call("GET", "/v1/models", key=secret, more={"X-Forwarded-For": forwarded})[0]
+        check(status("203.0.113.9") == 200 and status("8.8.8.8, 203.0.113.9, 10.1.1.1") == 200, "behind trusted proxies")
+        check(status("203.0.113.9, 8.8.8.8") == 403 and status("203.0.113.9, junk") == 403, "a made-up address does not count")
+        check(server.call("GET", "/v1/models", key=secret)[0] == 403, "the proxy itself")
+        check(server.call("GET", "/v1/models", key=third)[0] == 200 and server.call("GET", "/v1/models", key=second)[0] == 401, "after a restart")
+        # One client with wrong keys does not lock out the others behind the same proxy
+        for _ in range(25):
+            blocked = server.call("GET", "/v1/models", key="c" * 40, more={"X-Forwarded-For": "8.8.8.8"})[0]
+        other = server.call("GET", "/v1/models", key="c" * 40, more={"X-Forwarded-For": "8.8.4.4"})[0]
+        check((blocked, other) == (429, 401), "wrong keys are counted per client", (blocked, other))
+        server.call("POST", path, {"allowed_networks": []}, ADMIN, more={"X-Forwarded-For": "203.0.113.5"})
+        last = server.call("GET", "/api/v1/audit?limit=1", key=ADMIN)[1]["entries"][0]
+        check(last["address"] == "203.0.113.5" and last["target"].endswith("Tied, from everywhere"), "the audit log has the client", last)
+        check(server.call("GET", "/v1/models", key=secret)[0] == 200, "from everywhere again")
+    finally:
+        server.stop()
+    wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
+                           env=server.env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    check(wrong.returncode != 0 and "not-an-address" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
 
 
 def check_teams(server):
@@ -4347,6 +4459,7 @@ def main():
         check_saved_replies(binary, home, model)
         check_pictures(binary, home, model)
         check_batches(binary, home, model)
+        check_key_access(binary, home)
         check_completions(binary, home)
         other_home = home / "servers"
         other_home.mkdir()

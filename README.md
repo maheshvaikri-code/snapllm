@@ -143,6 +143,7 @@ until an admin allows them.
 | **Guardrails** (new) | Masks API keys, card numbers, email addresses or your own words before a model in the cloud gets a request, or refuses it. [Details](DEVELOPER_GUIDE.md#guardrails) |
 | **Alerts** (new) | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
 | **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
+| **Keys that end** (new) | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
@@ -202,7 +203,7 @@ sequenceDiagram
     participant B as Local model
 
     App->>Snap: Chat with model "fast"
-    Snap->>Snap: Check key, role, and limits of key and team
+    Snap->>Snap: Check key (its end, address and role), and limits of key and team
     Snap->>Snap: Order the models of the route
     Snap->>A: Chat
     A--xSnap: Not reachable
@@ -773,6 +774,7 @@ front of SnapLLM.
 - `SNAPLLM_WORKSPACE_ROOT`: Workspace root directory
 - `SNAPLLM_API_KEY`: Runtime-only API key; required when binding beyond loopback
 - `SNAPLLM_CORS_ORIGINS`: Comma-separated exact browser origins to allow
+- `SNAPLLM_TRUSTED_PROXIES`: Comma-separated addresses of your reverse proxies, whose `X-Forwarded-For` is believed
 
 ---
 
@@ -952,6 +954,7 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 |--------|----------|-------------|
 | GET, POST | `/api/v1/keys` | List or create named API keys |
 | POST, DELETE | `/api/v1/keys/{id}` | Change or delete a named API key |
+| POST | `/api/v1/keys/{id}/renew` | Give a key a [new secret](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
 | GET, POST | `/api/v1/teams` | List or create [teams](DEVELOPER_GUIDE.md#teams) that share limits |
 | POST, DELETE | `/api/v1/teams/{id}` | Change, pause or delete a team |
 | GET | `/api/v1/usage` | Requests and tokens per day, key, model and team (JSON or CSV) |
@@ -1389,6 +1392,7 @@ Options:
   --port PORT              Server port (default: 6930)
   --host HOST              Bind address (default: 127.0.0.1)
   --cors-origin ORIGIN     Allow an exact browser origin (repeatable)
+  --trusted-proxy ADDRESS  Believe X-Forwarded-For of this proxy (repeatable)
   --workspace-root PATH    Workspace directory
   --ui-dir PATH            Web UI directory (auto-detected)
   --load-model NAME PATH   Pre-load a model
@@ -1448,6 +1452,7 @@ Options:
 | `SNAPLLM_CONFIG_PATH` | Server config file path | Platform default |
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
+| `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies | Unset |
 | `SNAPLLM_ENCRYPTION_KEY_FILE` | File with the key that encrypts the keys of other servers, documents and contexts | `encryption_key` in the config folder |
 | `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots for images, contexts and different models; bounded by HTTP workers and defaults to 1 for GPU safety. Chats with one model share a slot | `1` |
 

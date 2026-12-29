@@ -93,7 +93,10 @@ const std::size_t kOpenApiSize = sizeof(kOpenApi);
 
 # Security policy helpers are isolated so their unit tests do not need the
 # model runtime or third-party inference libraries.
-add_library(snapllm_server_security OBJECT saved_file.cpp server_security.cpp)
+add_library(snapllm_server_security OBJECT client_address.cpp saved_file.cpp server_security.cpp)
+if(WIN32)
+    target_link_libraries(snapllm_server_security PUBLIC ws2_32)
+endif()
 target_include_directories(snapllm_server_security
     PUBLIC ${CMAKE_SOURCE_DIR}/include
     PRIVATE ${CMAKE_SOURCE_DIR}/external
@@ -277,6 +280,9 @@ if(BUILD_TESTING)
     )
     add_test(NAME server_security COMMAND snapllm_server_security_test)
 
+    add_executable(snapllm_client_address_test ${CMAKE_SOURCE_DIR}/tests/client_address_test.cpp)
+    target_link_libraries(snapllm_client_address_test PRIVATE snapllm_server_security)
+
     add_executable(snapllm_access_control_test
         ${CMAKE_SOURCE_DIR}/tests/access_control_test.cpp
         access_control.cpp
@@ -416,7 +422,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audio_request audit_log batches chat_pictures document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log batches chat_pictures client_address document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

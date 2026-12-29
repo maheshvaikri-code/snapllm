@@ -449,6 +449,8 @@ void print_usage() {
     std::cout << "  SNAPLLM_API_KEY           Optional stable API key (generated automatically off loopback)\n";
     std::cout << "  SNAPLLM_NETWORK_GUARD       reverse-proxy or loopback-port-publish (required off loopback)\n";
     std::cout << "  --cors-origin ORIGIN      Allow an exact browser origin (repeatable)\n";
+    std::cout << "  --trusted-proxy ADDRESS   Believe X-Forwarded-For of this proxy, e.g. 127.0.0.1 or 10.0.0.0/8 (repeatable)\n";
+    std::cout << "  SNAPLLM_TRUSTED_PROXIES   The same as a list with commas\n";
 #ifdef SNAPLLM_HAS_DIFFUSION
     std::cout << "\nImage Generation Options:\n";
     std::cout << "  --load-diffusion NAME PATH  Load a diffusion model (SD/SDXL/FLUX)\n";
@@ -641,6 +643,7 @@ int main(int argc, char** argv) {
     std::string config_path = get_default_config_path();
     std::string server_api_key;
     std::vector<std::string> allowed_origins;
+    std::vector<std::string> trusted_proxies;
     std::string deployment_workspace_root;
     std::string deployment_models_path;
     if (const char* env_workspace = std::getenv("SNAPLLM_WORKSPACE_ROOT");
@@ -663,6 +666,14 @@ int main(int argc, char** argv) {
             if (!origin.empty()) {
                 allowed_origins.push_back(origin);
             }
+        }
+    }
+
+    if (const char* env_proxies = std::getenv("SNAPLLM_TRUSTED_PROXIES")) {
+        std::stringstream proxies_stream(env_proxies);
+        std::string proxy;
+        while (std::getline(proxies_stream, proxy, ',')) {
+            if (!proxy.empty()) trusted_proxies.push_back(proxy);
         }
     }
 
@@ -958,6 +969,9 @@ int main(int argc, char** argv) {
         else if (arg == "--cors-origin" && i + 1 < argc) {
             allowed_origins.push_back(argv[++i]);
         }
+        else if (arg == "--trusted-proxy" && i + 1 < argc) {
+            trusted_proxies.push_back(argv[++i]);
+        }
 #ifdef SNAPLLM_HAS_DIFFUSION
         else if (arg == "--load-diffusion" && i + 2 < argc) {
             std::string name = argv[++i];
@@ -1155,6 +1169,7 @@ int main(int argc, char** argv) {
         config.ui_dir = ui_dir;
         config.api_key = server_api_key;
         config.allowed_origins = allowed_origins;
+        config.trusted_proxies = trusted_proxies;
         config.cache_precision = cache_precision;
         config.chat_context_size = chat_context_size;
         config.parallel_chats = parallel_chats;

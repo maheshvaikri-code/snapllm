@@ -49,7 +49,7 @@ starts anyway, and tries again at the next start.
 
 The copies show the state before the upgrade. Before you put them back, know that:
 
-- API keys that were deleted since then work again, and blocked people can sign in again
+- API keys that were deleted or renewed since then work again with their old secret, and blocked people can sign in again
 - usage since then is no longer counted, also not for budgets
 - keys and routes that were created since then are gone
 

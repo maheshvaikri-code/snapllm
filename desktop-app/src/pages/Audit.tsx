@@ -26,6 +26,7 @@ const ACTIONS: Record<string, string> = {
   'webhook.delete': 'Deleted a webhook',
   'key.create': 'Created an API key',
   'key.update': 'Changed an API key',
+  'key.renew': 'Renewed an API key',
   'key.delete': 'Deleted an API key',
   'route.save': 'Saved a route',
   'route.delete': 'Deleted a route',
@@ -49,6 +50,8 @@ const ACTIONS: Record<string, string> = {
   'context.delete': 'Deleted a context',
   'access.wrong_key': 'Used a wrong API key',
   'access.many_wrong_keys': 'Used too many wrong API keys',
+  'access.ended_key': 'Used an API key that has ended',
+  'access.key_from_wrong_address': 'Used an API key from an address that is not allowed',
 };
 
 const LIMITS = [100, 500, 1000].map((limit) => ({ value: String(limit), label: `Latest ${limit.toLocaleString()}` }));

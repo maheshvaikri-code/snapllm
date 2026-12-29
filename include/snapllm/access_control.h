@@ -60,6 +60,13 @@ struct ApiKeyLimits {
     std::vector<std::string> tool_servers;  ///< Whose tools may be used. Empty: none, "*": all
 };
 
+/// When and from where a key works. Teams and people have no such limits.
+struct ApiKeyAccess {
+    int64_t expires_at = 0;            ///< Unix time; 0 means never
+    std::vector<std::string> networks; ///< Such as "10.0.0.0/8". Empty means everywhere
+    int64_t old_until = 0;             ///< The secret before the last renewal works until then
+};
+
 struct ApiKey {
     std::string id;                    ///< Not secret; used in URLs and usage rows
     std::string name;
@@ -69,6 +76,26 @@ struct ApiKey {
     bool enabled = true;
     bool deleted = false;              ///< Kept so that past usage has a name
     ApiKeyLimits limits;
+    ApiKeyAccess access{};
+    int64_t end_chosen_at = 0;         ///< When `expires_at` was last changed
+    int64_t renewed_at = 0;            ///< 0 if it never was
+    std::string old_hint{};            ///< Of the secret before the last renewal, and its hash
+    std::string old_hash{};
+
+    bool expired(int64_t now) const { return access.expires_at != 0 && now >= access.expires_at; }
+    bool old_works(int64_t now) const { return !old_hash.empty() && now < access.old_until && !expired(now); }
+};
+
+/// What a secret leads to.
+struct FoundKey {
+    enum class State {
+        Unknown,                       ///< Also if the key is turned off or deleted
+        Works,
+        Expired,
+        Replaced                       ///< It was renewed, and the old secret has ended
+    };
+    State state = State::Unknown;
+    ApiKey key{};                      ///< Unless it is unknown
 };
 
 /// Keys and people who share limits.
@@ -90,6 +117,8 @@ struct Caller {
     std::string key_id;
     ApiKeyLimits limits;
     std::optional<Team> team;          ///< What `limits.team` names. If it is missing, no model may be used
+    std::string refused{};             ///< Why a key that was given out does not work now. `key_id` names it
+    bool wrong_address = false;        ///< It is refused because of where the request comes from
 
     /// Whether the key and its team both allow a model, by its name or as part of `route`.
     bool may_use(const std::string& model, const std::string& route = {}) const;
@@ -107,20 +136,33 @@ public:
     static constexpr size_t kMaxTeams = 200;
     static constexpr std::string_view kPrefix = "snapllm_";
     static constexpr size_t kMaxKeys = 1000;
+    static constexpr size_t kMaxNetworks = 100;
+    static constexpr int64_t kMaxOldSeconds = 30 * 86400;     ///< For the old secret after a renewal
+    static constexpr int64_t kLatestExpiry = 253402300799;    ///< The end of the year 9999
+    using Clock = std::function<std::time_t()>;
 
-    explicit ApiKeyStore(std::filesystem::path path);
+    explicit ApiKeyStore(std::filesystem::path path, Clock clock = {});
 
     /// Creates a key and returns it with the secret, which cannot be read again.
     /// On failure the secret is empty and `error` explains why.
     std::pair<ApiKey, std::string> create(const std::string& name, const ApiKeyLimits& limits,
-                                          std::string& error);
-    /// Replaces the name, state and limits of a key.
+                                          std::string& error, const ApiKeyAccess& access = {});
+    /// Replaces the name, state and limits of a key, and also when and where it works if that is
+    /// given. The time of the old secret can only get shorter.
     bool update(const std::string& id, const std::string& name, bool enabled,
-                const ApiKeyLimits& limits, std::string& error);
+                const ApiKeyLimits& limits, std::string& error,
+                const std::optional<ApiKeyAccess>& access = std::nullopt);
+    /// Gives the key a new secret. The present one works for `keep_old_seconds` more, but not
+    /// longer than it would have, and one from an earlier renewal ends now. Without `expires_at`
+    /// the end stays as it is.
+    std::pair<ApiKey, std::string> renew(const std::string& id, int64_t keep_old_seconds,
+                                         std::optional<int64_t> expires_at, std::string& error);
     bool remove(const std::string& id, std::string& error);
 
     std::optional<ApiKey> get(const std::string& id) const;  ///< Not deleted ones
-    std::optional<ApiKey> find(std::string_view secret) const;  ///< Enabled ones only
+    FoundKey look_up(std::string_view secret) const;
+    std::optional<ApiKey> find(std::string_view secret) const;  ///< Only one that works now
+    int64_t now() const { return static_cast<int64_t>(clock_()); }
     std::vector<ApiKey> list() const;                        ///< Not deleted ones
     std::string name_of(const std::string& id) const;        ///< Also of deleted keys
     bool damaged() const { return !problem_.empty(); }                ///< The file could not be read
@@ -140,8 +182,11 @@ private:
     std::string check_name(const std::string& name, const std::string& own_id) const;
     std::string check_team_name(const std::string& name, const std::string& own_id) const;
     bool has_team(const std::string& id) const;
+    /// Brings the networks into their usual form. The end must be later than now, unless it is `before`.
+    std::string check_access(ApiKeyAccess& access, int64_t before) const;
 
     std::filesystem::path path_;
+    Clock clock_;
     mutable std::mutex mutex_;
     std::vector<ApiKey> keys_;
     std::vector<Team> teams_;

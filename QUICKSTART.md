@@ -512,6 +512,7 @@ snapllm [OPTIONS]
 | `--port PORT` | Server port | 6930 |
 | `--host HOST` | Bind address | 127.0.0.1 |
 | `--cors-origin ORIGIN` | Allow one exact browser origin (repeatable) | - |
+| `--trusted-proxy ADDRESS` | Believe `X-Forwarded-For` of this proxy (repeatable) | - |
 | `--workspace-root PATH` | Workspace directory | ~/SnapLLM_Workspace |
 | `--load-model NAME PATH` | Pre-load model (repeatable) | - |
 
@@ -667,6 +668,7 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 | `SNAPLLM_PORT` | Default server port | 6930 |
 | `SNAPLLM_API_KEY` | Runtime-only API key; required off loopback | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
+| `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies, whose `X-Forwarded-For` is believed | Unset |
 | `CUDA_VISIBLE_DEVICES` | GPU selection | 0 |
 
 ### Exit Codes

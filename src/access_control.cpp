@@ -1,4 +1,5 @@
 #include "snapllm/access_control.h"
+#include "snapllm/client_address.h"
 #include "snapllm/log_line.h"
 
 #include "limits_json.h"
@@ -31,6 +32,8 @@ constexpr int kFileVersion = 1;
 constexpr int kKeysWithRoles = 2;
 /// For keys with teams. Earlier programs would ignore the limits of the team.
 constexpr int kKeysWithTeams = 3;
+/// For keys that expire or are tied to networks. Earlier programs would accept them always.
+constexpr int kKeysWithAccess = 4;
 /// For usage of teams. Earlier programs would write the file without the teams, which refills budgets.
 constexpr int kUsageWithTeams = 2;
 /// How many deleted teams keep their name for past usage.
@@ -104,6 +107,15 @@ json to_json(const ApiKey& key) {
     };
     add_shared_limits(item, key.limits);
     if (!key.limits.team.empty()) item["team"] = key.limits.team;
+    if (key.access.expires_at != 0) {
+        item["expires_at"] = key.access.expires_at;
+        item["end_chosen_at"] = key.end_chosen_at;
+    }
+    if (!key.access.networks.empty()) item["networks"] = key.access.networks;
+    if (key.renewed_at != 0) item["renewed_at"] = key.renewed_at;
+    if (!key.old_hash.empty()) {
+        item["old"] = {{"hash", key.old_hash}, {"hint", key.old_hint}, {"until", key.access.old_until}};
+    }
     return item;
 }
 
@@ -140,6 +152,27 @@ ApiKey key_from_json(const json& item) {
     if (!role) throw std::runtime_error("unknown role");
     key.limits = limits_from_file(item);
     key.limits.role = *role;
+    const auto time = [](const json& value) {
+        if (!value.is_number_integer() || value.get<int64_t>() < 0) throw std::runtime_error("a wrong time");
+        return value.get<int64_t>();
+    };
+    if (item.contains("expires_at")) key.access.expires_at = time(item["expires_at"]);
+    if (item.contains("end_chosen_at")) key.end_chosen_at = time(item["end_chosen_at"]);
+    if (item.contains("renewed_at")) key.renewed_at = time(item["renewed_at"]);
+    if (item.contains("networks")) {
+        key.access.networks = item["networks"].get<std::vector<std::string>>();
+        // An empty list would mean everywhere
+        if (key.access.networks.empty() ||
+            !std::all_of(key.access.networks.begin(), key.access.networks.end(),
+                         [](const std::string& text) { return parse_network(text).has_value(); })) {
+            throw std::runtime_error("a wrong network");
+        }
+    }
+    if (item.contains("old")) {
+        key.old_hash = item["old"].at("hash").get<std::string>();
+        key.old_hint = item["old"].at("hint").get<std::string>();
+        key.access.old_until = time(item["old"].at("until"));
+    }
     return key;
 }
 
@@ -291,14 +324,15 @@ std::string Caller::team_problem() const {
 // Keys
 // =============================================================================
 
-ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
+ApiKeyStore::ApiKeyStore(std::filesystem::path path, Clock clock)
+    : path_(std::move(path)), clock_(clock ? std::move(clock) : [] { return std::time(nullptr); }) {
     std::error_code error;
     if (!std::filesystem::exists(path_, error) && !error) return;
     try {
         std::ifstream input(path_, std::ios::binary);
         const json content = json::parse(input);
         const int version = content.at("version").get<int>();
-        if (version < kFileVersion || version > kKeysWithTeams) throw std::runtime_error("unknown version");
+        if (version < kFileVersion || version > kKeysWithAccess) throw std::runtime_error("unknown version");
         for (const auto& item : content.at("keys")) keys_.push_back(key_from_json(item));
         if (version >= kKeysWithTeams || content.contains("teams")) {
             for (const auto& item : content.at("teams")) teams_.push_back(team_from_json(item));
@@ -306,7 +340,7 @@ ApiKeyStore::ApiKeyStore(std::filesystem::path path) : path_(std::move(path)) {
     } catch (const std::exception& e) {
         keys_.clear();
         teams_.clear();
-        problem_ = saved_file::problem(path_, kKeysWithTeams);
+        problem_ = saved_file::problem(path_, kKeysWithAccess);
         LogLine(std::cerr) << "[Keys] " << path_ << " could not be read, so named API keys do not work: "
                   << e.what() << ". " << problem_ << std::endl;
     }
@@ -328,7 +362,11 @@ bool ApiKeyStore::save(std::vector<ApiKey> keys, std::vector<Team> teams, std::s
         std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) { return !key.deleted && !key.limits.team.empty(); })) {
         content["version"] = kKeysWithTeams;
     }
-    if (!teams.empty()) {
+    const bool with_access = std::any_of(keys.begin(), keys.end(), [](const ApiKey& key) {
+        return !key.deleted && (key.access.expires_at != 0 || !key.access.networks.empty());
+    });
+    if (with_access) content["version"] = kKeysWithAccess;
+    if (!teams.empty() || with_access) {
         content["teams"] = json::array();
         for (const auto& team : teams) content["teams"].push_back(to_json(team));
     }
@@ -367,10 +405,30 @@ std::string ApiKeyStore::check_name(const std::string& name, const std::string& 
     return {};
 }
 
+std::string ApiKeyStore::check_access(ApiKeyAccess& access, int64_t before) const {
+    if (access.expires_at != before && access.expires_at != 0 &&
+        (access.expires_at <= now() || access.expires_at > kLatestExpiry)) {
+        return "'expires_at' must be a time in the future";
+    }
+    if (access.networks.size() > kMaxNetworks) {
+        return "A key can have up to " + std::to_string(kMaxNetworks) + " networks";
+    }
+    std::vector<std::string> networks;
+    for (const auto& text : access.networks) {
+        const auto network = parse_network(text);
+        if (!network) return "'" + text.substr(0, 100) + "' is not an address such as 192.168.1.20 or 10.0.0.0/8";
+        if (std::find(networks.begin(), networks.end(), network->text()) == networks.end()) networks.push_back(network->text());
+    }
+    access.networks = std::move(networks);
+    return {};
+}
+
 std::pair<ApiKey, std::string> ApiKeyStore::create(
-    const std::string& name, const ApiKeyLimits& limits, std::string& error) {
+    const std::string& name, const ApiKeyLimits& limits, std::string& error, const ApiKeyAccess& access) {
     std::lock_guard<std::mutex> lock(mutex_);
+    ApiKeyAccess checked{access.expires_at, access.networks, 0};
     error = check_name(name, {});
+    if (error.empty()) error = check_access(checked, 0);
     if (error.empty() && !limits.team.empty() && !has_team(limits.team)) error = "There is no such team";
     if (error.empty() && static_cast<size_t>(std::count_if(keys_.begin(), keys_.end(),
             [](const ApiKey& key) { return !key.deleted; })) >= kMaxKeys) {
@@ -384,8 +442,10 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
     key.name = name;
     key.hint = secret.substr(secret.size() - kHintLength);
     key.hash = hash_of(secret);
-    key.created_at = static_cast<int64_t>(std::time(nullptr));
+    key.created_at = now();
     key.limits = limits;
+    key.access = std::move(checked);
+    key.end_chosen_at = key.created_at;
 
     auto keys = keys_;
     keys.push_back(key);
@@ -394,7 +454,8 @@ std::pair<ApiKey, std::string> ApiKeyStore::create(
 }
 
 bool ApiKeyStore::update(const std::string& id, const std::string& name, bool enabled,
-                         const ApiKeyLimits& limits, std::string& error) {
+                         const ApiKeyLimits& limits, std::string& error,
+                         const std::optional<ApiKeyAccess>& access) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto keys = keys_;
     const auto key = std::find_if(keys.begin(), keys.end(), [&](const ApiKey& item) {
@@ -409,11 +470,59 @@ bool ApiKeyStore::update(const std::string& id, const std::string& name, bool en
     if (error.empty() && !limits.team.empty() && limits.team != key->limits.team && !has_team(limits.team)) {
         error = "There is no such team";
     }
+    ApiKeyAccess checked = access.value_or(key->access);
+    if (error.empty()) error = check_access(checked, key->access.expires_at);
     if (!error.empty()) return false;
+    checked.old_until = std::min(checked.old_until, key->access.old_until);
+    // More time for the key must not revive an old secret that ended with it
+    if (key->expired(now())) checked.old_until = 0;
+    if (checked.expires_at != key->access.expires_at) key->end_chosen_at = now();
     key->name = name;
     key->enabled = enabled;
     key->limits = limits;
+    key->access = std::move(checked);
     return save(std::move(keys), teams_, error);
+}
+
+std::pair<ApiKey, std::string> ApiKeyStore::renew(const std::string& id, int64_t keep_old_seconds,
+                                                  std::optional<int64_t> expires_at, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto keys = keys_;
+    const auto key = std::find_if(keys.begin(), keys.end(), [&](const ApiKey& item) {
+        return !item.deleted && item.id == id;
+    });
+    if (key == keys.end()) {
+        error = "Key not found";
+        return {};
+    }
+    if (keep_old_seconds < 0 || keep_old_seconds > kMaxOldSeconds) {
+        error = "The old key can work for up to 30 more days";
+        return {};
+    }
+    const int64_t time = now();
+    ApiKeyAccess access = key->access;
+    // A secret that has expired must not work again because of a new one
+    // 0 and not the present time, so that a clock that is set back does not revive it
+    access.old_until = key->expired(time) || keep_old_seconds == 0 ? 0 : time + keep_old_seconds;
+    if (access.expires_at != 0) access.old_until = std::min(access.old_until, access.expires_at);
+    if (expires_at) access.expires_at = *expires_at;
+    error = check_access(access, key->access.expires_at);
+    if (error.empty() && access.expires_at != 0 && access.expires_at <= time) {
+        error = "This key has expired. Choose a new 'expires_at', or null for none";
+    }
+    if (!error.empty()) return {};
+
+    const std::string secret = std::string(kPrefix) + security::generate_api_key();
+    key->old_hash = key->hash;
+    key->old_hint = key->hint;
+    key->hash = hash_of(secret);
+    key->hint = secret.substr(secret.size() - kHintLength);
+    key->renewed_at = time;
+    if (access.expires_at != key->access.expires_at) key->end_chosen_at = time;
+    key->access = std::move(access);
+    const ApiKey renewed = *key;
+    if (!save(std::move(keys), teams_, error)) return {};
+    return {renewed, secret};
 }
 
 bool ApiKeyStore::remove(const std::string& id, std::string& error) {
@@ -429,6 +538,7 @@ bool ApiKeyStore::remove(const std::string& id, std::string& error) {
     key->deleted = true;
     key->enabled = false;
     key->hash.clear();
+    key->old_hash.clear();
     return save(std::move(keys), teams_, error);
 }
 
@@ -441,16 +551,28 @@ std::optional<ApiKey> ApiKeyStore::get(const std::string& id) const {
 }
 
 std::optional<ApiKey> ApiKeyStore::find(std::string_view secret) const {
+    auto found = look_up(secret);
+    if (found.state != FoundKey::State::Works) return std::nullopt;
+    return std::move(found.key);
+}
+
+FoundKey ApiKeyStore::look_up(std::string_view secret) const {
     if (secret.substr(0, kPrefix.size()) != kPrefix ||
         secret.size() > security::kMaximumApiKeyBytes) {
-        return std::nullopt;
+        return {};
     }
     const std::string hash = hash_of(secret);
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& key : keys_) {
-        if (key.enabled && !key.deleted && security::constant_time_equal(key.hash, hash)) return key;
+        if (!key.enabled || key.deleted) continue;
+        const bool present = security::constant_time_equal(key.hash, hash);
+        if (!present && (key.old_hash.empty() || !security::constant_time_equal(key.old_hash, hash))) continue;
+        const int64_t time = now();
+        // The old secret ended with the renewal, also if the new one has expired since
+        if (!present && time >= key.access.old_until) return {FoundKey::State::Replaced, key};
+        return {key.expired(time) ? FoundKey::State::Expired : FoundKey::State::Works, key};
     }
-    return std::nullopt;
+    return {};
 }
 
 std::vector<ApiKey> ApiKeyStore::list() const {

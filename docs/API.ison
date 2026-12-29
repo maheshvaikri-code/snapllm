@@ -74,8 +74,9 @@ table.endpoints.access
 path method description
 /api/v1/keys GET "List named API keys (admin key)"
 /api/v1/me GET "Name and role of the API key that is used"
-/api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin (admin key)"
+/api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin; optional expires_at and allowed_networks (admin key)"
 /api/v1/keys/{id} POST "Change a named API key (admin key)"
+/api/v1/keys/{id}/renew POST "New secret for a named API key; the old one works for keep_old_seconds more (admin key)"
 /api/v1/keys/{id} DELETE "Delete a named API key (admin key)"
 /api/v1/saved-replies GET "What saved answers did since the start: hits, misses, saved_tokens, saved_cost (role viewer or higher)"
 /api/v1/saved-replies DELETE "Delete all saved answers (admin key)"

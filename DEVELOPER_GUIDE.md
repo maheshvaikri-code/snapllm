@@ -212,6 +212,8 @@ once, because the server stores only a hash of it.
 | `tool_servers` | Whose [tools](#tools-from-mcp-servers) the key may use: names, or `["*"]` for all; an empty list means none |
 | `enabled` | `false` pauses the key (only when changing a key) |
 | `team` | The id of a [team](#teams) whose limits count as well; `null` for none |
+| `expires_at` | Unix time at which the key ends; `null` means never. See [below](#keys-that-end-and-where-they-work) |
+| `allowed_networks` | From where the key works, such as `["192.168.1.20", "10.0.0.0/8"]`; an empty list means everywhere |
 
 `POST /api/v1/keys/{id}` changes only the settings it is given, and
 `DELETE /api/v1/keys/{id}` deletes the key.
@@ -245,6 +247,65 @@ compaction are not counted. `cost` is in US dollars and only counts
 next to the server's config file. Usage is saved within about three seconds, for 400
 days. Servers that run at the same time each need their own config folder
 (`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
+
+### Keys That End, and Where They Work
+
+A key that leaks is less useful to others if it ends after some time and works only from
+your own network. Set both on the **API Keys** page, or with the API:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/keys/key_1a2b3c4d5e6f7a8b \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"expires_at": 1830297600, "allowed_networks": ["10.0.0.0/8"]}'
+```
+
+**Renewing** gives a key a new secret. Name, limits, budget and usage stay. The old secret can
+go on working for up to 30 days, so that you can change your apps one after the other:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/keys/key_1a2b3c4d5e6f7a8b/renew \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"keep_old_seconds": 86400}'
+```
+
+- Without `keep_old_seconds`, the old secret ends at once. That is right if somebody else may have it.
+- `{"stop_old_key": true}` for `/api/v1/keys/{id}` ends the old secret earlier.
+- A key has one old secret at most. Renewing again ends the one before.
+- `expires_at` sets a new end in the same step. An expired key needs one, and its old secret stays unusable.
+- With `GET /api/v1/me`, an app can read when its key ends.
+
+| Reply | When |
+|-------|------|
+| 401 `This API key has expired` | After `expires_at` |
+| 401 `This API key was renewed` | The old secret, after its time |
+| 403 `This API key may not be used from the address …` | The address is not in `allowed_networks` |
+
+These attempts are in the audit log, at most once an hour for each key and reason.
+[Alerts](#alerts) warn a week and a day before a key ends, if it was made for more than two weeks or two days.
+Requests that are running when a key ends are finished, except adding a long document, which stops. [Batches](#batches) of an expired key wait until it is renewed or
+they run out of time. Addresses are checked when a batch is created, not for each of its requests.
+
+#### Behind a Reverse Proxy
+
+SnapLLM then sees only the address of the proxy. Name the proxy, so that SnapLLM believes the address in its
+`X-Forwarded-For` header:
+
+```bash
+snapllm --server --trusted-proxy 127.0.0.1
+# or, with several proxies
+SNAPLLM_TRUSTED_PROXIES=127.0.0.1,10.0.0.5
+```
+
+The proxy has to add the address of its client to `X-Forwarded-For`. In nginx, this is
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Clients can write anything into this header, so SnapLLM
+reads it from the end and takes the first address that is not a trusted proxy. Name only proxies that you run.
+**Every computer with a trusted address can claim to be any other,** so do not trust a whole network that also has clients in it.
+
+The audit log and the limit for wrong keys then use the address of the client, too. If a request came through a proxy that is
+not named, SnapLLM refuses keys with `allowed_networks` instead of guessing. Without a header, it cannot notice a proxy: do
+not allow the address of a proxy in `allowed_networks`, or the key works for everybody behind it.
 
 ### Teams
 
@@ -518,10 +579,13 @@ curl -X POST http://localhost:6930/api/v1/alerts/webhooks \
 | `limits` | `limit.warning` | 80% of a token limit or cloud budget is used. `POST /api/v1/alerts` with `warn_at_percent` changes this |
 | `limits` | `limit.refused` | This much is used, and a chat with a cloud model was refused because it could cost more than the rest |
 | `limits` | `limit.reached` | All of it is used |
+| `limits` | `key.more` | More than 20 other keys end at the same time |
+| `limits` | `key.expiring`, `key.expired` | An API key ends within a week or a day, or has ended |
 | `limits` | `limit.more` | More than 20 at once: how many others there are |
 | `servers` | `server.offline`, `server.online` | A connected server has not answered for a minute, or answers again |
 | `errors` | `requests.failing` | 10 requests to models failed within 10 minutes. Refused requests and full queues do not count. At most once per hour |
 | `security` | `access.many_wrong_keys` | An address sent more than 20 wrong API keys in a minute. At most once in 10 minutes |
+| `security` | `access.key_from_wrong_address` | An API key was used from an address where it is not allowed. At most once an hour for each key |
 
 ```mermaid
 sequenceDiagram
@@ -813,8 +877,9 @@ some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts`, `
   restart. Restoring adds the key, so documents that are there already can still be read.
 - **Kept when restoring:** the address, port and folders of the computer, so a backup also
   works on another one.
-- **Deleted keys:** named API keys that were deleted after the backup work again if you
-  restore `keys`.
+- **Deleted and renewed keys:** named API keys that were deleted after the backup work again if you
+  restore `keys`. Keys that were renewed since then have their old secret again, and an end or allowed addresses
+  that were set since then are gone. If a key leaked, renew it once more after restoring.
 - **Blocked people:** `sign_on` also brings back the list of people as it was, so someone who
   was blocked after the backup may sign in again.
 - **Checked first:** a backup that is damaged or that this version cannot read replaces

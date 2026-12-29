@@ -357,7 +357,7 @@ data: [DONE]`,
     {
       method: 'POST',
       path: '/api/v1/keys',
-      description: 'Create a named API key (admin key needed). The key is shown only in this reply. The role is user, viewer, operator or admin. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars. team is the id of a team whose limits count as well.',
+      description: 'Create a named API key (admin key needed). The key is shown only in this reply. The role is user, viewer, operator or admin. Limits are optional; 0 means no limit. allow_cloud lets the key use cloud providers, and cost_per_month is its budget for them in US dollars. team is the id of a team whose limits count as well. expires_at is the Unix time at which the key ends, and allowed_networks lists the addresses from which it works. POST /api/v1/keys/{id}/renew gives the key a new secret, and keep_old_seconds lets the old one work for some more time.',
       requestBody: JSON.stringify({
         name: 'Website chatbot',
         allowed_models: ['my-model'],

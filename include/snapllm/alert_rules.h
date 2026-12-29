@@ -31,6 +31,7 @@ constexpr int64_t kErrorWindow = 600;
 constexpr uint64_t kManyErrors = 10;            ///< Failed requests in this window
 constexpr int64_t kErrorPause = 3600;           ///< Until the next alert about them
 constexpr int64_t kWrongKeysPause = 600;
+constexpr int64_t kDay = 86400;
 constexpr size_t kMaxLimitAlerts = 20;          ///< At once. One more tells how many there are
 constexpr size_t kMaxSecurityAlerts = 5;        ///< Kept, since anybody can cause them
 
@@ -69,6 +70,14 @@ struct Level {
     bool refused = false;                       ///< A chat did not fit into the rest of the budget
 };
 
+/// An API key that will not work any more at some time.
+struct KeyEnd {
+    std::string id;
+    std::string name;
+    int64_t since = 0;                          ///< When this end was chosen
+    int64_t expires_at = 0;
+};
+
 struct ServerState {
     std::string name;
     std::optional<bool> online;                 ///< Nothing until it was asked for the first time
@@ -78,6 +87,7 @@ struct Situation {
     std::vector<Level> levels;
     std::vector<ServerState> servers;           ///< Without those that are switched off
     uint64_t failed_requests = 0;               ///< Since the start
+    std::vector<KeyEnd> keys{};                 ///< Those that expire
 };
 
 /// Compares the situation with the one before, so that each problem is reported once.
@@ -86,6 +96,8 @@ public:
     std::vector<Alert> look(const Situation& now, int warn_at_percent, Moment time);
     /// An address sent many wrong API keys. Returns nothing if there was an alert a moment ago.
     std::optional<Alert> wrong_keys(const std::string& address, Moment time);
+    /// A key was used from an address where it is not allowed, so somebody else may have it.
+    static Alert wrong_place(const std::string& id, const std::string& name, const std::string& address, int64_t time);
 
     /// What was reported and still lasts. Stored, so that a restart does not report it again.
     const std::set<std::string>& lasting() const { return lasting_; }
@@ -94,6 +106,8 @@ public:
 private:
     std::vector<Alert> look_at_limits(const std::vector<Level>& levels, int warn_at_percent, int64_t time,
                                       std::set<std::string>& lasting) const;
+    void look_at_keys(const std::vector<KeyEnd>& keys, int64_t time, std::set<std::string>& lasting,
+                      std::vector<Alert>& alerts) const;
 
     std::set<std::string> lasting_;
     std::map<std::string, int64_t> offline_since_;

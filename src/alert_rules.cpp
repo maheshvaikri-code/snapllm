@@ -11,6 +11,7 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <iterator>
 #include <stdexcept>
 
 namespace snapllm::alerts {
@@ -144,6 +145,7 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
     const int64_t time = moment.wall;
     std::set<std::string> lasting;  // What is not here again is over, also when a new month begins
     std::vector<Alert> alerts = look_at_limits(now.levels, warn_at_percent, time, lasting);
+    look_at_keys(now.keys, time, lasting, alerts);
 
     std::map<std::string, int64_t> offline;
     for (const auto& server : now.servers) {
@@ -181,12 +183,52 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
     return alerts;
 }
 
+/// Warns a week and a day before a key ends, and tells when it has. Whoever makes a key for
+/// a few hours knows that it ends soon, so keys with a short life are left out.
+void Watch::look_at_keys(const std::vector<KeyEnd>& keys, int64_t time, std::set<std::string>& lasting,
+                         std::vector<Alert>& alerts) const {
+    std::vector<Alert> found;
+    for (const auto& key : keys) {
+        const int64_t life = key.expires_at - key.since;
+        const int64_t left = key.expires_at - time;
+        const std::string mark = "|" + key.id + "|" + std::to_string(key.expires_at);
+        std::vector<std::string> stages;  // Each includes those before it
+        if (left <= 7 * kDay && life > 14 * kDay) stages.push_back("expires7" + mark);
+        if (left <= kDay && life > 2 * kDay) stages.push_back("expires1" + mark);
+        if (left <= 0 && life > 2 * kDay) stages.push_back("expired" + mark);
+        if (stages.empty()) continue;
+        const bool known = lasting_.count(stages.back()) != 0;
+        lasting.insert(stages.begin(), stages.end());
+        if (known) continue;
+        const int64_t days = (left + kDay - 1) / kDay;
+        const std::string name = "The API key '" + clean(key.name) + "' ";
+        found.push_back(make(left <= 0 ? "key.expired" : "key.expiring", "limits", time,
+                             left <= 0 ? name + "has expired. Programs that use it are refused."
+                                       : name + "expires in less than " + (days == 1 ? "a day" : std::to_string(days) + " days") + ". Give it more time, or renew it with a new end.",
+                             {{"id", key.id}, {"name", key.name}, {"expires_at", key.expires_at}}));
+    }
+    if (found.size() > kMaxLimitAlerts) {
+        const size_t more = found.size() - kMaxLimitAlerts;
+        found.erase(found.begin() + static_cast<std::ptrdiff_t>(kMaxLimitAlerts), found.end());
+        found.push_back(make("key.more", "limits", time, std::to_string(more) + " more API keys have expired or will soon. See API Keys.",
+                             {{"count", more}}));
+    }
+    alerts.insert(alerts.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
+}
+
 std::optional<Alert> Watch::wrong_keys(const std::string& address, Moment time) {
     if (wrong_keys_reported_ && time.steady - *wrong_keys_reported_ < kWrongKeysPause) return std::nullopt;
     wrong_keys_reported_ = time.steady;
     return make("access.many_wrong_keys", "security", time.wall,
                 "The address " + clean(address) + " sent many wrong API keys. See the audit log for others.",
                 {{"address", address}});
+}
+
+Alert Watch::wrong_place(const std::string& id, const std::string& name, const std::string& address, int64_t time) {
+    return make("access.key_from_wrong_address", "security", time,
+                "The API key '" + clean(name) + "' was refused, because it may not be used from the address " + clean(address) +
+                    ". If you do not know this address, renew the key and stop the old one.",
+                {{"id", id}, {"name", name}, {"address", address}});
 }
 
 Alert test_alert(int64_t time) {

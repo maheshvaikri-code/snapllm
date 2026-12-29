@@ -1559,6 +1559,10 @@ export interface ApiKeySettings extends KeyLimits {
   role: Role;
   /** Id of a team, whose limits count as well */
   team: string | null;
+  /** Unix time, or null for no end */
+  expires_at?: number | null;
+  /** Where the key works, for example 10.0.0.0/8. Empty means everywhere */
+  allowed_networks?: string[];
 }
 
 export interface TeamSettings extends KeyLimits {
@@ -1581,6 +1585,9 @@ export interface NamedApiKey extends ApiKeySettings {
   hint: string;
   created_at: number;
   enabled: boolean;
+  expired?: boolean;
+  /** The key from before the last renewal, while it still works */
+  old_key?: { hint: string; works_until: number } | null;
   last_used_at: number | null;
   today: UsageAmount;
   this_month: UsageAmount;
@@ -1590,6 +1597,8 @@ export interface ApiKeyListResponse {
   keys: NamedApiKey[];
   /** False when programs on this computer can leave out their key */
   key_required: boolean;
+  /** Null if a proxy hides it */
+  your_address?: string | null;
   server_date: string;
 }
 
@@ -1620,8 +1629,14 @@ export const createApiKey = async (
 
 export const updateApiKey = async (
   id: string,
-  changes: Partial<ApiKeySettings & { enabled: boolean }>,
+  changes: Partial<ApiKeySettings & { enabled: boolean; stop_old_key: boolean }>,
 ): Promise<{ key: NamedApiKey }> => (await api.post(`/keys/${encodeURIComponent(id)}`, changes)).data;
+
+/** Gives a key a new secret. The present one works for some more seconds. */
+export const renewApiKey = async (
+  id: string,
+  renewal: { keep_old_seconds: number; expires_at?: number | null },
+): Promise<{ api_key: string; key: NamedApiKey }> => (await api.post(`/keys/${encodeURIComponent(id)}/renew`, renewal)).data;
 
 export const deleteApiKey = async (id: string): Promise<void> => {
   await api.delete(`/keys/${encodeURIComponent(id)}`);

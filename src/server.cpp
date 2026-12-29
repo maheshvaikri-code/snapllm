@@ -714,6 +714,15 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         throw std::invalid_argument(
             "A strong API key is required when binding SnapLLM beyond loopback");
     }
+    for (const auto& text : config_.trusted_proxies) {
+        const auto network = parse_network(text);
+        if (!network) throw std::invalid_argument("Trusted proxies must be addresses such as 127.0.0.1 or 10.0.0.0/8, not '" + text + "'");
+        trusted_proxies_.push_back(*network);
+        if (network->bits < 128) {
+            LogLine() << "[Server] Every computer in the trusted network " << network->text()
+                      << " can claim to be any address. It should only have proxies." << std::endl;
+        }
+    }
     const char* network_guard = std::getenv("SNAPLLM_NETWORK_GUARD");
     if (!security::is_loopback_host(config_.host) &&
         (!network_guard || !security::is_valid_network_guard(network_guard))) {
@@ -1676,19 +1685,64 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
     const std::string bearer =
         space == std::string::npos ? std::string() : authorization.substr(space + 1);
     bool looks_named = false;
+    Caller refused;
     for (const auto& secret : {bearer, x_api_key}) {
         if (secret.rfind(ApiKeyStore::kPrefix, 0) != 0) continue;
         looks_named = true;
-        if (const auto key = api_keys_->find(secret)) {
+        const FoundKey found = api_keys_->look_up(secret);
+        if (found.state == FoundKey::State::Unknown) continue;
+        const ApiKey& key = found.key;
+        // Whoever sends such a secret had the key, so the reason is no news to a stranger
+        const auto refuse = [&](const std::string& reason) {
+            refused.key_id = key.id;
+            refused.refused = reason;
+        };
+        if (found.state == FoundKey::State::Expired) {
+            refuse("This API key has expired. Ask an admin for a new one");
+        } else if (found.state == FoundKey::State::Replaced) {
+            refuse("This API key was renewed, and the old one has ended. Use the new one");
+        } else if (const auto client = client_of(req); !key.access.networks.empty() && !client.is_in(key.access.networks)) {
+            refuse(client.known ? "This API key may not be used from the address " + client.text
+                                : "This API key works only from some addresses, and a proxy hides yours. An admin can name "
+                                  "the proxy in SNAPLLM_TRUSTED_PROXIES");
+            refused.wrong_address = true;
+        } else {
             // Whoever may change limits has none
-            Caller caller{key->limits.role, key->id, key->limits.role == Role::Admin ? ApiKeyLimits{} : key->limits, {}};
-            caller.limits.team = key->limits.team;
+            Caller caller{key.limits.role, key.id, key.limits.role == Role::Admin ? ApiKeyLimits{} : key.limits, {}};
+            caller.limits.team = key.limits.team;
             return with_team(std::move(caller));
         }
     }
+    if (!refused.refused.empty()) return refused;
     // Without an admin key only local programs can connect, and many of them
     // send a made-up key. A named key that no longer works is still refused.
     return admin_key.empty() && !looks_named ? admin : Caller{};
+}
+
+ClientAddress SnapLLMServer::client_of(const httplib::Request& req) const {
+    std::vector<std::string> forwarded_for;
+    for (size_t i = 0; i < req.get_header_value_count("X-Forwarded-For"); ++i) {
+        forwarded_for.push_back(req.get_header_value("X-Forwarded-For", "", i));
+    }
+    const bool other_signs = req.has_header("Forwarded") || req.has_header("X-Real-IP") || req.has_header("Via");
+    return find_client(req.remote_addr, forwarded_for, other_signs, trusted_proxies_);
+}
+
+/// Programs repeat what fails, so this is written once per hour, key and reason.
+void SnapLLMServer::report_refused_key(const Caller& caller, const httplib::Request& req, const std::string& request_id) {
+    {
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(refused_keys_mutex_);
+        const auto [last, first] = refused_keys_.try_emplace(caller.key_id + "|" + caller.refused.substr(0, 40), now);
+        if (!first && now - last->second < std::chrono::hours(1)) return;
+        last->second = now;
+    }
+    const auto [address, known] = client_of(req);
+    const std::string name = api_keys_->name_of(caller.key_id);
+    audit_log_->add({{}, caller.wrong_address ? "access.key_from_wrong_address" : "access.ended_key", caller.key_id + " " + name,
+                     caller.key_id, address, request_id, caller.wrong_address ? 403 : 401});
+    // Behind an unknown proxy the address would point at the wrong computer
+    if (caller.wrong_address && known) alerts_->key_from_wrong_place(caller.key_id, name, address);
 }
 
 Caller SnapLLMServer::with_team(Caller caller) const {
@@ -1732,14 +1786,22 @@ bool SnapLLMServer::authorize_request(
 
     if (!require_authentication) return true;
     const Caller caller = identify(req);
+    if (!caller.refused.empty()) {
+        report_refused_key(caller, req, res.get_header_value("X-Request-Id"));
+        if (!caller.wrong_address) res.set_header("WWW-Authenticate", "Bearer");
+        send_error(res, caller.refused, caller.wrong_address ? "permission_error" : "authentication_error",
+                   caller.wrong_address ? 403 : 401);
+        return false;
+    }
     if (caller.role == Caller::Role::Rejected) {
+        const std::string address = client_of(req).text;
         if (req.has_header("Authorization") || req.has_header("X-API-Key")) {
-            const auto wrong = wrong_keys_.add(req.remote_addr);
+            const auto wrong = wrong_keys_.add(address);
             const bool too_many = wrong.retry_after > 0;
             if (wrong.report) {
                 audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
-                                 req.remote_addr, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
-                if (too_many) alerts_->wrong_keys(req.remote_addr);
+                                 address, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
+                if (too_many) alerts_->wrong_keys(address);
             }
             if (too_many) {
                 res.set_header("Retry-After", std::to_string(wrong.retry_after));
@@ -1862,7 +1924,11 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         return true;
     }
     if (path.rfind("/api/v1/keys/", 0) == 0) {
-        handle_key_update(req, res, path.substr(std::string("/api/v1/keys/").size()));
+        const std::string rest = path.substr(std::string("/api/v1/keys/").size());
+        const size_t slash = rest.find('/');
+        if (slash == std::string::npos) handle_key_update(req, res, rest);
+        else if (rest.substr(slash) == "/renew") handle_key_renew(req, res, rest.substr(0, slash));
+        else return false;
         return true;
     }
     if (path == "/api/v1/teams") {
@@ -2123,6 +2189,38 @@ std::string audit_role(const json& body, const ApiKeyStore& keys) {
     return text;
 }
 
+/// When and from where a key works after a change, read from the reply: a request can ask for
+/// something else, and could have a secret in a wrong field.
+std::string audit_access(const json& body, const json& reply, bool renewed) {
+    std::string text;
+    if (!body.is_object() || !reply.is_object() || !reply.contains("key")) return text;
+    const json& key = reply["key"];
+    const auto date = [](const json& value) -> std::string {
+        const auto time = static_cast<std::time_t>(value.get<int64_t>());
+        std::tm parts{};
+#ifdef _WIN32
+        const bool valid = gmtime_s(&parts, &time) == 0;
+#else
+        const bool valid = gmtime_r(&time, &parts) != nullptr;
+#endif
+        char shown[40]{};
+        return valid && std::strftime(shown, sizeof(shown), "%Y-%m-%d %H:%M UTC", &parts) > 0 ? shown : value.dump();
+    };
+    if (body.contains("expires_at")) {
+        text += key["expires_at"].is_null() ? ", never expires" : ", expires " + date(key["expires_at"]);
+    }
+    if (body.contains("allowed_networks")) {
+        const json& networks = key["allowed_networks"];
+        constexpr size_t kMaxShown = 5;
+        text += networks.empty() ? ", from everywhere" : ", from";
+        for (size_t i = 0; i < std::min(networks.size(), kMaxShown); ++i) text += " " + networks[i].get<std::string>();
+        if (networks.size() > kMaxShown) text += " and " + std::to_string(networks.size() - kMaxShown) + " more";
+    }
+    if (renewed) text += key["old_key"].is_null() ? ", old key ended" : ", old key works until " + date(key["old_key"]["works_until"]);
+    else if (body.value("stop_old_key", json()) == json(true)) text += ", old key stopped";
+    return text;
+}
+
 /// Limits are no secret, and who raised one must be easy to find.
 std::string audit_limits(const json& body) {
     std::string text;
@@ -2266,10 +2364,22 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target.erase(part, req.method == "POST" ? std::string::npos : std::string("/documents").size());
             }
         }
+        if (action == "key.create") {
+            target += audit_access(json::parse(req.body, nullptr, false), json::parse(res.body, nullptr, false), false);
+        }
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
+            if (const auto part = target.find('/'); part != std::string::npos) {
+                if (target.substr(part) != "/renew") return;  // There is no such request
+                target.erase(part);
+                action = "key.renew";
+            }
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
-            if (req.method == "POST") target += audit_role(json::parse(req.body, nullptr, false), *api_keys_);
+            if (req.method == "POST") {
+                const json body = json::parse(req.body, nullptr, false);
+                if (action != "key.renew") target += audit_role(body, *api_keys_);
+                target += audit_access(body, json::parse(res.body, nullptr, false), action == "key.renew");
+            }
         }
         if (path == "/api/v1/teams/" && target.rfind("team_", 0) == 0) {
             const std::string name = api_keys_->team_name_of(target);
@@ -2319,7 +2429,7 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target += " " + person->label() + (person->blocked ? " (blocked)" : " (not blocked)");
             }
         }
-        audit_log_->add({{}, action, target, current_key_id, req.remote_addr,
+        audit_log_->add({{}, action, target, current_key_id, client_of(req).text,
                          res.get_header_value("X-Request-Id"), res.status});
         return;
     }

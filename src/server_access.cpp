@@ -60,6 +60,48 @@ bool read_amount(const json& body, const char* field, double maximum, double& va
 
 }  // namespace
 
+/// When and from where a key works. Fields that are left out stay as they are.
+static bool read_key_access(const json& body, ApiKeyAccess& access, std::string& error) {
+    // A misspelt limit would otherwise be a key without it. Fields of the reply may be sent back
+    static constexpr std::string_view kKnown[] = {
+        "name", "enabled", "role", "team", "allowed_models", "requests_per_minute", "tokens_per_day", "tokens_per_month",
+        "allow_cloud", "cost_per_month", "tool_servers", "expires_at", "allowed_networks", "stop_old_key",
+        "id", "hint", "created_at", "last_used_at", "today", "this_month", "expired", "renewed_at", "old_key"};
+    for (const auto& item : body.items()) {
+        if (std::find(std::begin(kKnown), std::end(kKnown), item.key()) != std::end(kKnown)) continue;
+        error = "Unknown field '" + item.key().substr(0, 100) + "'";
+        return false;
+    }
+    if (body.contains("expires_at")) {
+        const json& end = body["expires_at"];
+        const bool in_range = end.is_number_integer() && !(end.is_number_unsigned() &&
+            end.get<uint64_t>() > static_cast<uint64_t>(ApiKeyStore::kLatestExpiry)) && end.get<int64_t>() > 0;
+        if (!end.is_null() && !in_range) {
+            error = "'expires_at' must be a Unix time in seconds, or null for no end";
+            return false;
+        }
+        access.expires_at = end.is_null() ? 0 : end.get<int64_t>();
+    }
+    if (body.contains("allowed_networks")) {
+        const json& networks = body["allowed_networks"];
+        if (!networks.is_array() || networks.size() > ApiKeyStore::kMaxNetworks ||
+            !std::all_of(networks.begin(), networks.end(), [](const json& item) { return item.is_string(); })) {
+            error = "'allowed_networks' must be a list of up to " + std::to_string(ApiKeyStore::kMaxNetworks) +
+                    " addresses such as 192.168.1.20 or 10.0.0.0/8";
+            return false;
+        }
+        access.networks = networks.get<std::vector<std::string>>();
+    }
+    if (body.contains("stop_old_key")) {
+        if (!body["stop_old_key"].is_boolean()) {
+            error = "'stop_old_key' must be a boolean";
+            return false;
+        }
+        if (body["stop_old_key"].get<bool>()) access.old_until = 0;
+    }
+    return true;
+}
+
 bool read_team(const json& body, std::string& team, std::string& error) {
     if (!body.contains("team")) return true;
     if (!body["team"].is_string() && !body["team"].is_null()) {
@@ -170,7 +212,7 @@ json amount_json(const UsageAmount& amount) {
             {"cost", amount.cost}};
 }
 
-json key_json(const ApiKey& key, const UsageStore& usage) {
+json key_json(const ApiKey& key, const UsageStore& usage, int64_t now) {
     const int64_t last_used = usage.last_used(key.id);
     json result = {{"id", key.id},
                    {"name", key.name},
@@ -181,6 +223,12 @@ json key_json(const ApiKey& key, const UsageStore& usage) {
                    {"today", amount_json(usage.today(key.id))},
                    {"this_month", amount_json(usage.this_month(key.id))}};
     result.update(limits_json(key.limits));
+    result["expires_at"] = key.access.expires_at != 0 ? json(key.access.expires_at) : json(nullptr);
+    result["expired"] = key.expired(now);
+    result["allowed_networks"] = key.access.networks;
+    result["renewed_at"] = key.renewed_at != 0 ? json(key.renewed_at) : json(nullptr);
+    // Until then both secrets work
+    result["old_key"] = key.old_works(now) ? json{{"hint", key.old_hint}, {"works_until", key.access.old_until}} : json(nullptr);
     return result;
 }
 
@@ -201,9 +249,9 @@ json team_json(const Team& team, const UsageStore& usage, size_t keys) {
     return result;
 }
 
-/// Roles belong to keys and people, and teams have no team. Ignoring that could surprise an admin.
+/// Roles belong to keys and people, only keys have an end or addresses, and teams have no team. Ignoring that could surprise an admin.
 bool read_team_settings(const json& body, Team& team, std::string& error) {
-    for (const char* field : {"role", "team"}) {
+    for (const char* field : {"role", "team", "expires_at", "allowed_networks"}) {
         if (body.is_object() && body.contains(field)) {
             error = "A team has no '" + std::string(field) + "'";
             return false;
@@ -286,14 +334,17 @@ json server_json(const RemoteServers::Entry& entry, const std::map<std::string, 
 
 }  // namespace
 
-void SnapLLMServer::handle_keys_list(const httplib::Request&, httplib::Response& res) {
+void SnapLLMServer::handle_keys_list(const httplib::Request& req, httplib::Response& res) {
+    const ClientAddress client = client_of(req);
     json keys = json::array();
-    for (const auto& key : api_keys_->list()) keys.push_back(key_json(key, *usage_));
+    for (const auto& key : api_keys_->list()) keys.push_back(key_json(key, *usage_, api_keys_->now()));
     send_json(res, dump({
         {"status", "success"},
         {"keys", keys},
         // Without an admin key, local programs can leave out their key
         {"key_required", !current_api_key().empty()},
+        // To suggest it for a key. Unknown if a proxy that is not trusted hides it
+        {"your_address", client.known ? json(client.text) : json(nullptr)},
         {"server_date", usage_->date()}}));
 }
 
@@ -303,11 +354,12 @@ void SnapLLMServer::handle_key_create(const httplib::Request& req, httplib::Resp
     std::string error;
     bool enabled = true;
     ApiKeyLimits limits;
-    if (!read_key_settings(body, name, enabled, limits, error)) {
+    ApiKeyAccess access;
+    if (!read_key_settings(body, name, enabled, limits, error) || !read_key_access(body, access, error)) {
         send_error(res, error);
         return;
     }
-    const auto [key, secret] = api_keys_->create(name, limits, error);
+    const auto [key, secret] = api_keys_->create(name, limits, error, access);
     if (secret.empty()) {
         send_error(res, error);
         return;
@@ -315,7 +367,7 @@ void SnapLLMServer::handle_key_create(const httplib::Request& req, httplib::Resp
     res.set_header("Cache-Control", "no-store");
     send_json(res, dump({{"status", "success"},
                          {"api_key", secret},
-                         {"key", key_json(key, *usage_)}}), 201);
+                         {"key", key_json(key, *usage_, api_keys_->now())}}), 201);
 }
 
 void SnapLLMServer::handle_key_update(const httplib::Request& req, httplib::Response& res,
@@ -329,13 +381,37 @@ void SnapLLMServer::handle_key_update(const httplib::Request& req, httplib::Resp
     const json body = json::parse(req.body, nullptr, false);
     std::string error;
     if (!read_key_settings(body, key->name, key->enabled, key->limits, error) ||
-        !api_keys_->update(id, key->name, key->enabled, key->limits, error)) {
+        !read_key_access(body, key->access, error) ||
+        !api_keys_->update(id, key->name, key->enabled, key->limits, error, key->access)) {
         send_error(res, error);
         return;
     }
     const auto updated = api_keys_->get(id);
     send_json(res, dump({{"status", "success"},
-                         {"key", key_json(updated ? *updated : *key, *usage_)}}));
+                         {"key", key_json(updated ? *updated : *key, *usage_, api_keys_->now())}}));
+}
+
+void SnapLLMServer::handle_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    if (!api_keys_->get(id)) return send_error(res, "API key not found", "not_found", 404);
+    const json body = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
+    if (!body.is_object()) return send_error(res, "Request body must be a JSON object");
+    for (const auto& [field, value] : body.items()) {
+        // A misspelt one could end the old key at once
+        if (field != "keep_old_seconds" && field != "expires_at") return send_error(res, "Unknown field '" + field.substr(0, 100) + "'");
+    }
+    std::string error;
+    uint64_t keep_old = 0;
+    if (!read_limit(body, "keep_old_seconds", ApiKeyStore::kMaxOldSeconds, keep_old, error)) return send_error(res, error);
+    json limits = body;
+    limits.erase("keep_old_seconds");
+    ApiKeyAccess access;
+    if (!read_key_access(limits, access, error)) return send_error(res, error);
+    const auto [key, secret] = api_keys_->renew(id, static_cast<int64_t>(keep_old),
+        body.contains("expires_at") ? std::optional<int64_t>(access.expires_at) : std::nullopt, error);
+    if (secret.empty()) return send_error(res, error);
+    res.set_header("Cache-Control", "no-store");
+    send_json(res, dump({{"status", "success"}, {"api_key", secret}, {"key", key_json(key, *usage_, api_keys_->now())}}));
 }
 
 void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response& res,
@@ -404,8 +480,10 @@ void SnapLLMServer::handle_team_delete(const httplib::Request&, httplib::Respons
 
 void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
+    const auto key = api_keys_->get(caller.key_id);
     send_json(res, dump({{"status", "success"},
                          {"id", caller.key_id},
+                         {"expires_at", key && key->access.expires_at != 0 ? json(key->access.expires_at) : json(nullptr)},
                          {"name", caller_name(caller.key_id)},
                          {"signed_in", sign_on_->person(caller.key_id).has_value()},
                          {"team", caller.limits.team.empty() ? json(nullptr) : json(api_keys_->team_name_of(caller.limits.team))},

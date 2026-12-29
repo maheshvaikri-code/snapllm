@@ -82,7 +82,7 @@ ToolServers::Outcome SnapLLMServer::use_tool(const Caller& caller, const std::st
     }
     const auto record = [&](int status) {
         if (status == 429 && busy_tools_.add(caller.key_id).count > 1) return;  // Once a minute is enough
-        tool_log_->add({{}, "tool.call", name, caller.key_id, req.remote_addr, res.get_header_value("X-Request-Id"), status});
+        tool_log_->add({{}, "tool.call", name, caller.key_id, client_of(req).text, res.get_header_value("X-Request-Id"), status});
     };
     if (caller.role != Role::Admin) {
         if (const auto refusal = usage_->admit(caller)) {

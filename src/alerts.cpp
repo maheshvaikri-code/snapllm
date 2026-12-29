@@ -231,6 +231,13 @@ void Alerts::wrong_keys(const std::string& address) {
     }
 }
 
+void Alerts::key_from_wrong_place(const std::string& id, const std::string& name, const std::string& address) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    report({Watch::wrong_place(id, name, address, now().wall)});
+    look_now_ = true;
+    looking_.notify_all();
+}
+
 std::vector<Alert> Alerts::recent() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return {recent_.begin(), recent_.end()};
