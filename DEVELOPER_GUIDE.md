@@ -389,6 +389,59 @@ Counters start at 0 when the server starts, which Prometheus expects. They conta
 prompts and no names of API keys; use `/api/v1/usage` for the use per key. `/health` needs
 no key and only tells whether the server runs.
 
+### Traces
+
+A trace shows for one request how long it took, which models were tried, and why the first one did not
+answer. SnapLLM sends traces to every tool that reads [OpenTelemetry](https://opentelemetry.io) over HTTP
+with JSON (OTLP/HTTP), such as Jaeger, Grafana Tempo or the OpenTelemetry Collector. Set it up on the page
+**Metrics**, or:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/traces \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "url": "http://localhost:4318"}'
+```
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Snap as SnapLLM
+    participant Other as Connected server
+    participant Tool as Monitoring tool
+    App->>Snap: Chat, with or without traceparent
+    Snap->>Other: Chat with traceparent
+    Other-->>Snap: Reply
+    Snap-->>App: Reply
+    Note over Snap: Every 5 seconds, away from the requests
+    Snap->>Tool: POST /v1/traces
+```
+
+| Field | Meaning |
+|-------|---------|
+| `enabled` | Off at first |
+| `url` | `/v1/traces` is added if there is no path. It cannot have a `?`: enter keys as headers. The port is usually 4318; 4317 is for gRPC, which SnapLLM does not use |
+| `percent` | How many of 100 requests are recorded, 1 to 100. 100 if left out |
+| `headers` | For tools that need a key, such as `{"Authorization": "Bearer ..."}`. At most 10, stored encrypted. Only their names are shown. Needed again when the address changes to another server |
+
+- **Each request to a model** is a span such as `POST /v1/chat/completions` with the status, the request ID, and
+  the IDs of the API key and team. Each model that was tried is a span below it, such as `chat qwen3`, with
+  tokens, costs, the time to the first token (for streams) and the kind of error. The names follow the
+  [conventions for AI models](https://github.com/open-telemetry/semantic-conventions-genai), which can still change.
+- **Not in a trace:** prompts, replies, API keys, texts of errors, and addresses of clients. Requests with a wrong key
+  are not recorded. Names of models and servers are in it, and **they leave your network** if the tool is outside.
+- **Across programs:** if an app sends the header [`traceparent`](https://www.w3.org/TR/trace-context/), the request
+  becomes part of its trace, and the app decides whether it is recorded, not `percent`. SnapLLM sends the header
+  on to connected servers, but not to cloud providers.
+- **If the tool is away,** requests do not wait. Up to 2,000 traces are kept in memory and tried again after 5
+  seconds, then less often, up to every 2 minutes, or as long as the tool asks for, at most 5 minutes. When there are
+  more, or more than 20,000 spans, the oldest are lost. A stop sends up to
+  200 that are left, if the tool answers at once.
+- **`GET /api/v1/traces`** shows how many were sent, wait or were lost, and the last `problem`.
+  **`POST /api/v1/traces/test`** sends a test.
+- Outside your network, `https://` is needed. Environment variables such as `OTEL_EXPORTER_OTLP_ENDPOINT` are not
+  used, because they are often set for other programs.
+
 ### Guardrails
 
 Guardrails look for secrets and personal data in a request before a model gets it. Only admins can see and
@@ -717,7 +770,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers with their keys,
-single sign-on, webhooks, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, webhooks, the address for traces, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -737,7 +790,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts` and `document_keys`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts`, `guardrails`, `traces` and `document_keys`.
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.

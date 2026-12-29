@@ -12,6 +12,9 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- Add traces. SnapLLM can tell Jaeger, Grafana and other tools with OpenTelemetry how long each request took,
+  which models were tried and how many tokens they used, without prompts, replies and keys. This is off at first; set it
+  up on the page Metrics.
 - Add `/v1/images/generations`, so that apps made for OpenAI can create pictures with your image models.
 - Image models are no longer loaded again for each picture. Models of several files, such as FLUX and SD3,
   could make only one. Image models now need their memory until you unload them.

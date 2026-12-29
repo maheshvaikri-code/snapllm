@@ -10,6 +10,7 @@
 #pragma once
 
 #include "snapllm/alert_rules.h"
+#include "snapllm/outgoing_posts.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -77,7 +78,6 @@ private:
         Clock::time_point next{};                       ///< Not before
         Clock::time_point tried{};
     };
-    struct Sender;                                      ///< A request that can be ended early
     struct Outcome {
         std::string problem;
         bool try_again = false;
@@ -104,9 +104,7 @@ private:
     bool stopping_ = false;
     std::condition_variable looking_;
     std::condition_variable sending_;
-    std::mutex senders_mutex_;
-    std::vector<Sender*> senders_;
-    bool senders_stopped_ = false;
+    OutgoingPosts posts_;
     std::mutex state_mutex_;
     std::string saved_state_;
     std::thread looker_;

@@ -1,0 +1,45 @@
+/**
+ * @file outgoing_posts.h
+ * @brief Sends JSON to addresses that an admin has entered, for example webhooks
+ *
+ * It connects to the address that was checked, does not follow redirects, and can be ended early.
+ */
+
+#pragma once
+
+#include <chrono>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace snapllm {
+
+class OutgoingPosts {
+public:
+    using Headers = std::vector<std::pair<std::string, std::string>>;
+    struct Reply {
+        int status = 0;                 ///< 0 if there was no answer
+        std::string server;             ///< Name of the server
+        std::string problem;            ///< Why nothing was sent or answered
+        bool try_again = false;         ///< With no answer: it may work later
+        int retry_after = 0;            ///< Seconds that the server asks for
+        std::string body;               ///< As much as was asked for
+    };
+
+    Reply post(const std::string& url, const Headers& headers, const std::string& body, size_t keep_bytes = 0,
+               std::chrono::seconds longest = std::chrono::seconds(15));
+    /// Ends the requests that are sent now, and begins no new ones. Does not wait.
+    void cancel();
+    /// As `cancel`, but waits until they have ended.
+    void stop();
+
+private:
+    struct Sender;
+
+    std::mutex mutex_;
+    std::vector<Sender*> senders_;
+    bool stopped_ = false;
+};
+
+}  // namespace snapllm

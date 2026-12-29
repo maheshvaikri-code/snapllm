@@ -1230,6 +1230,7 @@ def check_backup(server, home):
                               encoding="utf-8", errors="replace", timeout=60)
         return done.returncode, done.stdout + done.stderr
 
+    call("POST", "/api/v1/traces", {"url": "http://127.0.0.1:9", "headers": {"X-Key": "tool-secret"}}, ADMIN)
     file = home / "test.snapbackup"
     check(run(server.env, "--backup", str(file), words="short")[0] == 1 and not file.exists(), "short passphrase")
     call("POST", "/api/v1/servers", {"name": "box", "url": "http://127.0.0.1:9", "api_key": "box-secret"}, ADMIN)
@@ -1247,6 +1248,8 @@ def check_backup(server, home):
         check(other.call("GET", "/v1/models", key=made["api_key"])[0] == 200, "restored key works")
         entry = other.call("POST", "/api/v1/servers/box/check", key=ADMIN)[1]["server"]  # Waits for the result
         check(entry["has_api_key"] and "decrypted" not in entry["error"], "restored server", entry)
+        traces = other.call("GET", "/api/v1/traces", key=ADMIN)[1]
+        check(traces["headers"] == ["X-Key"] and traces["problem"] is None, "restored traces", traces)
     finally:
         other.stop()
 
@@ -2008,7 +2011,7 @@ class Receiver:
 
     def __init__(self):
         owner = self
-        self.status, self.got = 204, []
+        self.status, self.got, self.reply = 204, [], b""
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -2020,8 +2023,9 @@ class Receiver:
                 self.send_response(owner.status)
                 if owner.status == 302:
                     self.send_header("Location", "/elsewhere")
-                self.send_header("Content-Length", "0")
+                self.send_header("Content-Length", str(len(owner.reply)))
                 self.end_headers()
+                self.wfile.write(owner.reply)
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
@@ -2162,6 +2166,209 @@ def check_alerts(binary, home):
     finally:
         server.stop()
     receiver.stop()
+
+
+class Collector(Receiver):
+    """Stands in for an OpenTelemetry collector."""
+
+    def spans(self):
+        """All spans, with simple attributes."""
+        found = []
+        for _, _, body in list(self.got):
+            for group in json.loads(body)["resourceSpans"]:
+                for span in group["scopeSpans"][0]["spans"]:
+                    values = {a["key"]: next(iter(a["value"].values())) for a in span["attributes"]}
+                    found.append({**span, "attributes": values})
+        return found
+
+    def trace(self, trace_id, seconds=15):
+        """The request and the models of a trace, once it has arrived."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            mine = [s for s in self.spans() if s["traceId"] == trace_id]
+            if mine:
+                return mine[0], mine[1:]
+            time.sleep(0.05)
+        return None, []
+
+
+def check_traces(binary, home):
+    """What a monitoring tool gets to know, and what not."""
+    folder = home / "tracing"
+    models = folder / "workspace" / "models"
+    models.mkdir(parents=True)
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    path, tool, other = "/api/v1/traces", Collector(), OtherServer()
+    tool.status = 200
+    base = tool.url[:tool.url.index("/hook")]
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    numbers = iter(range(1, 1000))
+    private = "A very private question"
+
+    def call(target, body=None, key=ADMIN, method="POST", **more):
+        return server.call(method, target, body, key, more=more)[:2]
+
+    def state():
+        return call(path, method="GET")[1]
+
+    def traced(target, body, key=ADMIN, flags="01"):
+        """Asks as part of a trace of the caller, and returns what the tool got to know."""
+        trace = "%032x" % next(numbers)
+        status, reply = call(target, body, key, traceparent=f"00-{trace}-00000000000000aa-{flags}")
+        if flags == "01":
+            call(path + "/test")      # Also sends at once what is waiting
+            request, tried = tool.trace(trace)
+            check(request and request["parentSpanId"] == "00000000000000aa" and request["kind"] == 2, "part of the caller's trace", request)
+            return status, request["attributes"], tried
+        return status, trace
+
+    def chat(model, **more):
+        return {"model": model, "max_tokens": 5, "messages": [{"role": "user", "content": private}], **more}
+
+    try:
+        operator = call("/api/v1/keys", {"name": "Operator", "role": "operator"})[1]["api_key"]
+        for method, target in (("GET", path), ("POST", path), ("POST", path + "/test")):
+            check(call(target, {}, None, method)[0] == 401 and call(target, {}, operator, method)[0] == 403, "only admins", target)
+        check(state()["enabled"] is False and state()["sends_to"] is None, "off at first")
+        check("address" in call(path + "/test")[1]["problem"], "a test without an address")
+        for bad in ([], {"enabled": True}, {"enabled": 1}, {"url": "localhost"}, {"url": "http://localhost:4318?key=a"}, {"url": 5}, {"percent": 0}, {"percent": 101}, {"percent": "5"},
+                    {"headers": []}, {"headers": {"a": 5}}, {"headers": {"Host": "x"}}, {"headers": {"a": "b\r\nc: d"}}, {"x": 1}):
+            check(call(path, bad)[0] == 400, "bad settings", bad)
+        status, saved = call(path, {"enabled": True, "url": base, "headers": {"X-Key": "tool-secret"}})
+        check(status == 200 and saved["headers"] == ["X-Key"] and state()["sends_to"] == base + "/v1/traces", "settings", saved)
+        check(call(path, {"url": "http://127.0.0.1:1"})[0] == 400, "headers do not go to another server")
+        check(call(path + "/test")[1]["problem"] is None and tool.got[0][0] == "/v1/traces" and
+              tool.got[0][1]["X-Key"] == "tool-secret" and tool.got[0][1]["Content-Type"] == "application/json", "a test")
+
+        tiny_hybrid_model.write_model(models / "plain.gguf", False)
+        call("/api/v1/models/load", {"model_id": "plain", "file_path": str(models / "plain.gguf")})
+        call("/api/v1/servers", {"name": "box", "url": other.url, "api_key": other.KEY})
+        deadline = time.time() + 15
+        while "org/chat" not in json.dumps(call("/v1/models", method="GET")[1]) and time.time() < deadline:
+            time.sleep(0.1)
+        names = [m["id"] for m in call("/v1/models", method="GET")[1]["data"]]
+        remote = {n.split("/", 1)[-1]: n for n in names if n.startswith("box/")}
+        check({"org/chat", "busy", "bad"} <= set(remote), "models of the other server", names)
+
+        # A model on this computer
+        for stream in (False, True):
+            status, request, tried = traced("/v1/chat/completions", chat("plain", stream=stream))
+            about = tried[0]["attributes"]
+            check(status == 200 and request["http.route"] == "/v1/chat/completions" and request["http.response.status_code"] == "200" and
+                  request["snapllm.api_key.id"] == "admin" and request["snapllm.request.id"].startswith("req_"), "request", request)
+            check(len(tried) == 1 and tried[0]["name"] == "chat plain" and tried[0]["kind"] == 1 and
+                  int(about["gen_ai.usage.input_tokens"]) > 5 and about["gen_ai.provider.name"] == "snapllm" and
+                  ("gen_ai.response.time_to_first_chunk" in about) == stream, "model", tried)
+        _, _, tried = traced("/v1/completions", {"model": "plain", "prompt": private, "max_tokens": 3})
+        check(tried[0]["attributes"]["gen_ai.operation.name"] == "text_completion", "completions", tried)
+        _, _, tried = traced("/api/v1/generate", {"model": "plain", "prompt": private, "max_tokens": 3})
+        check(len(tried) == 1 and int(tried[0]["endTimeUnixNano"]) >= int(tried[0]["startTimeUnixNano"]), "the first endpoint", tried)
+
+        # Models on another server, which gets to know its place in the trace
+        call("/api/v1/routes", {"name": "team", "models": [remote["busy"], remote["org/chat"]]})
+        for stream in (False, True):
+            status, request, tried = traced("/v1/chat/completions", chat("team", stream=stream), operator)
+            check(status == 200 and [t["name"] for t in tried] == ["chat " + remote["busy"], "chat " + remote["org/chat"]] and
+                  tried[0]["status"]["code"] == 2 and tried[0]["attributes"]["error.type"] == "503" and "status" not in tried[1] and
+                  tried[1]["kind"] == 3 and tried[1]["attributes"]["snapllm.server.name"] == "box" and
+                  tried[1]["attributes"]["server.port"] == other.url.rsplit(":", 1)[1] and
+                  tried[1]["attributes"]["gen_ai.usage.output_tokens"] == "7", "a model that is busy, and the next one", tried)
+            check(request["snapllm.api_key.id"].startswith("key_"), "the key by its id", request)
+            sent = [headers["traceparent"] for _, headers in other.requests[-2:]]
+            check(sent == [f"00-{t['traceId']}-{t['spanId']}-01" for t in tried], "the other server continues the trace", (sent, tried))
+        status, request, tried = traced("/v1/chat/completions", chat(remote["cut"], stream=True))
+        check(status == 200 and tried[0]["status"]["code"] == 2 and "error.type" in request, "a stream that breaks off", (request, tried))
+        status, request, tried = traced("/v1/chat/completions", chat(remote["bad"]))
+        check(status == 400 and "error.type" not in request and tried[0]["attributes"]["error.type"] == "400", "a wrong request", (request, tried))
+        status, request, tried = traced("/v1/embeddings", {"model": remote["org/chat"], "input": private})
+        check(status == 200 and tried[0]["attributes"]["gen_ai.operation.name"] == "embeddings", "embeddings", tried)
+        status, request, tried = traced("/v1/chat/completions", chat("nobody"))
+        check(status == 422 and not tried, "no such model", request)
+
+        # Not every request is recorded
+        status, unwanted = traced("/v1/chat/completions", chat(remote["org/chat"]), flags="00")
+        check(other.requests[-1][1]["traceparent"].startswith(f"00-{unwanted}-") and other.requests[-1][1]["traceparent"].endswith("-00"),
+              "the caller does not want this trace", other.requests[-1][1])
+        before = state()["sent"] + state()["waiting"]
+        call("/v1/chat/completions", chat("plain"), "wrong-key")
+        call("/v1/models", method="GET")
+        call(path, {"percent": 1})
+        for _ in range(30):
+            call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"})
+        check(state()["sent"] + state()["waiting"] - before < 10, "one percent", state())
+        call(path, {"percent": 100})
+        call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"}, traceparent="00-nonsense")
+        check(other.requests[-1][1]["traceparent"].count("-") == 3 and "nonsense" not in other.requests[-1][1]["traceparent"], "a header that is not valid")
+        call(path + "/test")
+        deadline = time.time() + 10
+        while state()["waiting"] and time.time() < deadline:
+            time.sleep(0.05)
+        check(state()["waiting"] == 0 and unwanted not in json.dumps(tool.spans()), "it was not recorded")
+
+        # The tool is away for a moment. Requests do not wait for it
+        tool.status = 503
+        for _ in range(3):
+            call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"})
+        call(path + "/test")
+        deadline = time.time() + 10
+        while not (state()["waiting"] == 3 and state()["problem"]) and time.time() < deadline:
+            time.sleep(0.1)
+        check(state()["waiting"] == 3 and "503" in state()["problem"], "they wait", state())
+        tool.status, sent = 200, state()["sent"]
+        call(path + "/test")
+        deadline = time.time() + 10
+        while state()["sent"] < sent + 3 and time.time() < deadline:
+            time.sleep(0.1)
+        check(state()["sent"] == sent + 3 and state()["waiting"] == 0 and state()["dropped"] == 0 and state()["problem"] is None, "and arrive later", (sent, state()))
+        tool.status = 400
+        call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"})
+        call(path + "/test")
+        deadline = time.time() + 10
+        while state()["dropped"] < 1 and time.time() < deadline:
+            time.sleep(0.1)
+        check(state()["dropped"] == 1 and state()["waiting"] == 0, "refused ones are not repeated", state())
+        tool.status = 200
+        for reply, fine in ((b'{"partialSuccess": {}}', True), (b'{"partialSuccess": {"rejectedSpans": "0"}}', True), (b"[[[", True),
+                            (b'{"partialSuccess": {"rejectedSpans": "2", "errorMessage": "no"}}', False)):
+            tool.reply = reply
+            check((call(path + "/test")[1]["problem"] is None) == fine, "a part was not accepted", reply)
+        before = state()
+        call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"})
+        deadline = time.time() + 10
+        while state()["sent"] == before["sent"] and time.time() < deadline:
+            time.sleep(0.1)
+        check(state()["sent"] == before["sent"] + 1 and state()["dropped"] == before["dropped"] and "all parts" in state()["problem"],
+              "the others arrived", state())
+        tool.reply = b""
+        for target in ("/api/v1/collections/col_x/search", "/api/v1/contexts/ctx_x/query"):
+            _, request, _ = traced(target, {"query": private})
+            check(request["http.route"] == target.replace("col_x", "{name}").replace("ctx_x", "{name}"), "names in paths", request)
+
+        known = b"".join(body for _, _, body in tool.got)
+        check(private.encode() not in known and b"tool-secret" not in known and operator.encode() not in known and ADMIN.encode() not in known and
+              other.KEY.encode() not in known and b"127.0.0.1" in known, "no prompts and no keys")
+        saved = (folder / "traces.json").read_text()
+        check("tool-secret" not in saved and "X-Key" not in saved, "headers are encrypted", saved)
+        log = json.dumps(call("/api/v1/audit", method="GET")[1])
+        check("traces.save" in log and "tool-secret" not in log, "in the audit log")
+
+        # Sends the last ones when it stops
+        last = "%032x" % next(numbers)
+        call("/v1/embeddings", {"model": remote["org/chat"], "input": "x"}, traceparent=f"00-{last}-00000000000000aa-01")
+        server.stop()
+        check(tool.trace(last, 1)[0], "sent before the end")
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        check(state()["enabled"] and state()["headers"] == ["X-Key"] and not state()["headers_unreadable"], "after a restart", state())
+        tool.stop()
+        call("/v1/chat/completions", chat("plain"))
+        started = time.time()
+        server.process.terminate()
+        server.process.wait(20)
+        check(time.time() - started < 8, "stops without the tool", time.time() - started)
+    finally:
+        if server.process.poll() is None:
+            server.stop()
+        other.stop()
 
 
 def check_guardrails(binary, home):
@@ -3123,6 +3330,7 @@ def main():
         check_upgrades(binary, home)
         check_first_start(binary, home)
         check_alerts(binary, home)
+        check_traces(binary, home)
         check_guardrails(binary, home)
         check_saved_replies(binary, home, model)
         check_completions(binary, home)
@@ -3141,10 +3349,10 @@ def main():
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
               b"box-secret" not in stored and b"cloud-secret" not in stored and
-              b"client-secret" not in stored and b"token-in-path" not in stored and b"whsec_" not in stored, "no secrets or prompts on disk")
+              b"client-secret" not in stored and b"token-in-path" not in stored and b"tool-secret" not in stored and b"whsec_" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
             for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key", "alerts.json",
-                         "alerts_state.json", "guardrails.json"):
+                         "alerts_state.json", "guardrails.json", "traces.json"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:

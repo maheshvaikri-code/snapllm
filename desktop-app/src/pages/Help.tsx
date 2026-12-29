@@ -101,6 +101,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/alerts', label: 'Open Alerts' },
       },
       {
+        title: 'See where the time goes',
+        lines: ['SnapLLM can send traces to Jaeger, Grafana and other tools: how long each request took, and which models were tried.'],
+        link: { path: '/metrics', label: 'Open Metrics' },
+      },
+      {
         title: 'Use other servers and the cloud',
         lines: [
           'Connect other SnapLLM, vLLM, SGLang or Ollama servers, or cloud providers.',

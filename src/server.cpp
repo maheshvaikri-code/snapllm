@@ -847,6 +847,10 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         return alert_situation();
     });
 
+    traces_ = std::make_unique<traces::Exporter>(access_dir / "traces.json",
+        json{{"service.name", "snapllm"}, {"service.version", SNAPLLM_VERSION}, {"service.instance.id", instance_id_}}, *secrets_);
+    traces_->start();
+
     setup_middleware();
     setup_routes();
 }
@@ -855,6 +859,7 @@ SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
     alerts_->stop();
+    traces_->stop();
 }
 
 // ============================================================================
@@ -897,6 +902,7 @@ void SnapLLMServer::record_usage(const Caller& caller, const std::string& model_
                                  const UsageAmount& amount) {
     if (model_id.empty()) return;
     usage_->record(caller.key_id, model_id, amount, caller.limits.team);
+    trace_usage(model_id, amount);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
     auto& metrics = model_metrics_[model_id];
     metrics.requests += amount.requests;
@@ -1163,7 +1169,13 @@ void SnapLLMServer::run_with_fallback(
         const InferenceGateGuard in_flight(true, [this, &model] { model_request_finished(model); });
         stats = {};
         bool wrote = false;
-        const auto mark = [&wrote] { wrote = true; };
+        std::optional<std::chrono::steady_clock::time_point> first_word;
+        const std::string span = trace_model_started();
+        const auto began = std::chrono::steady_clock::now();
+        const auto mark = [&] {
+            wrote = true;
+            first_word = std::chrono::steady_clock::now();
+        };
         const bool remote = !manager_->is_loaded(model) && remote_->server_of(model);
         if (attempt.begin && attempt.begin(model, remote, mark)) {
             // Answered or refused
@@ -1191,6 +1203,7 @@ void SnapLLMServer::run_with_fallback(
             const InferenceGateGuard gate_guard(true, [this, group = model] { release_inference_gate(group); });
             attempt.run(model, false, mark);
         }
+        trace_model_ended(span, attempt, model, remote, began, first_word, stats);
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
@@ -1245,6 +1258,7 @@ void SnapLLMServer::chat_with_fallback(
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
+    if (options.plain) attempt.operation = "text_completion";
     attempt.max_tokens = options.max_tokens;
     std::vector<std::string_view> texts;
     for (const auto& message : messages) texts.push_back(message.content);
@@ -1457,6 +1471,7 @@ bool SnapLLMServer::start() {
 void SnapLLMServer::stop() {
     if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
     alerts_->cancel();                 // A test could wait for a webhook
+    traces_->cancel();
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -1494,6 +1509,7 @@ void SnapLLMServer::setup_middleware() {
         {"Referrer-Policy", "no-referrer"}});
     svr_->set_pre_routing_handler([](const httplib::Request&, httplib::Response& res) {
         current_key_id.clear();
+        traces::active().reset();
         res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
         return httplib::Server::HandlerResponse::Unhandled;
     });
@@ -1502,6 +1518,7 @@ void SnapLLMServer::setup_middleware() {
         recorder_.request(req.method, req.path, res.status);
         // The status of a stream is sent before anything can fail, so streams count that themselves
         if (is_model_endpoint(req.method, req.path)) count_model_failure(res.status);
+        end_trace(res);
     });
 
     // Exception handler
@@ -1560,6 +1577,13 @@ Caller SnapLLMServer::with_team(Caller caller) const {
     return caller;
 }
 
+static bool is_context_question(const httplib::Request& req) {
+    static constexpr std::string_view kStart = "/api/v1/contexts/", kEnd = "/query";
+    const std::string_view path = req.path;
+    return req.method == "POST" && path.size() > kStart.size() + kEnd.size() && path.substr(0, kStart.size()) == kStart &&
+           path.substr(path.size() - kEnd.size()) == kEnd;
+}
+
 bool SnapLLMServer::authorize_request(
     const httplib::Request& req,
     httplib::Response& res,
@@ -1608,6 +1632,7 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     current_key_id = caller.key_id;
+    if (is_model_endpoint(req.method, req.path) || is_context_question(req)) begin_trace(req, res, caller);
     if (!role_allows(caller.role, req.method, req.path)) {
         const bool person = sign_on_->person(caller.key_id).has_value();
         send_error(res, std::string(person ? "Your role (" : "The role of this API key (") + role_name(caller.role) +
@@ -1709,6 +1734,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/api/v1/guardrails/test") {
         handle_guardrails_test(req, res);
+        return true;
+    }
+    if (path == "/api/v1/traces") {
+        handle_traces_save(req, res);
+        return true;
+    }
+    if (path == "/api/v1/traces/test") {
+        handle_traces_test(req, res);
         return true;
     }
     if (path == "/api/v1/alerts") {
@@ -1877,6 +1910,7 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/teams/", "team.delete"},
     {"POST", "/api/v1/guardrails", "guardrails.save"},
     {"DELETE", "/api/v1/saved-replies", "saved_replies.clear"},
+    {"POST", "/api/v1/traces", "traces.save"},
     {"POST", "/api/v1/alerts", "alerts.save"},
     {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
     {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
@@ -1976,6 +2010,11 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         }
         // Not the words, since more people can read the log
         if (body.contains("words") && body["words"].is_array()) add(std::to_string(body["words"].size()) + " words");
+        return changes;
+    }
+    if (action == "traces.save") {  // Never the headers, which can have an API key
+        std::string changes = body.contains("enabled") && body["enabled"].is_boolean() ? (body["enabled"].get<bool>() ? "on" : "off") : "changed";
+        if (body.contains("url") && body["url"].is_string()) changes += ", to " + alerts::shown_address(body["url"].get<std::string>());
         return changes;
     }
     if (action == "alerts.save") {
@@ -2310,6 +2349,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/guardrails", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_guardrails_get(req, res);
+    });
+    svr_->Get("/api/v1/traces", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_traces_get(req, res);
     });
     svr_->Get("/api/v1/alerts", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -3534,6 +3577,7 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
     bill_to(options, caller, req);
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
+    attempt.operation = "embeddings";
     attempt.texts = texts.size();
     auto guard = guardrails_->check({texts.begin(), texts.end()});
     attempt.bytes = [&] {
@@ -3619,6 +3663,7 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
     options.via = req.get_header_value(RemoteServers::kViaHeader);
     Attempt attempt;
     attempt.texts = documents.size();
+    attempt.operation = "rerank";
     std::vector<std::string_view> texts(documents.begin(), documents.end());
     texts.push_back(query);
     auto guard = guardrails_->check(std::move(texts));

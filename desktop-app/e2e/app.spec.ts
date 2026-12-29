@@ -1134,3 +1134,51 @@ test('saved answers are set up, and answering again asks for a new one', async (
   await expect(page.getByText(/Too busy/)).toBeVisible();
   await expect(page.getByText('Answer 3')).toBeVisible();
 });
+
+test('traces are set up, tested and turned off', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = [];
+  let state: Record<string, unknown> = {
+    enabled: false, url: '', percent: 100, headers: [], headers_unreadable: false, sends_to: null, last_success: null, problem: null, waiting: 0, sent: 0, dropped: 0,
+    https_supported: true,
+  };
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/me', (route) => route.fulfill({ json: { id: 'admin', name: 'Admin', role: 'admin' } }));
+  await page.route('**/api/v1/traces', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      sent.push(body);
+      state = { ...state, ...body, headers: Object.keys(body.headers ?? {}), sends_to: `${body.url ?? state.url}/v1/traces` };
+    }
+    return route.fulfill({ json: state });
+  });
+  await page.route('**/api/v1/traces/test', (route) => {
+    state = { ...state, problem: 'localhost answered with status 404' };
+    return route.fulfill({ json: { problem: state.problem } });
+  });
+
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Set up traces' }).click();
+  const dialog = page.getByRole('dialog');
+  const save = dialog.getByRole('button', { name: 'Send traces' });
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel('Address').fill('http://localhost:4318');
+  await dialog.getByLabel(/Headers/).fill('no colon');
+  await expect(dialog.getByText(/in its own line/)).toBeVisible();
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel(/Headers/).fill('X-Key: a:b\n');
+  await dialog.getByLabel('Requests to record').selectOption('10');
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent[0]).toEqual({ url: 'http://localhost:4318', percent: 10, enabled: true, headers: { 'X-Key': 'a:b' } });
+  await expect(page.getByText(/Sent to http:\/\/localhost:4318\/v1\/traces for 10% of requests/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Send test' }).click();
+  await expect(page.getByText('localhost answered with status 404')).toBeVisible();
+  await page.getByRole('button', { name: 'Change traces' }).click();
+  await dialog.getByLabel(/Headers/).fill('no colon');
+  await dialog.getByRole('checkbox', { name: /Delete the saved headers \(X-Key\)/ }).check();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => sent[1]).toEqual({ url: 'http://localhost:4318', percent: 10, headers: {} });
+  await page.getByRole('switch', { name: 'Send traces' }).click();
+  await expect.poll(() => sent[2]).toEqual({ enabled: false });
+});

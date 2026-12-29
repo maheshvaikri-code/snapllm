@@ -69,6 +69,7 @@
 #include "model_routes.h"
 #include "remote_servers.h"
 #include "alerts.h"
+#include "traces.h"
 #include "guardrails.h"
 #include "image_request.h"
 #include "reply_cache.h"
@@ -244,6 +245,7 @@ private:
     std::unique_ptr<guardrails::Guardrails> guardrails_;
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
+    std::unique_ptr<traces::Exporter> traces_;
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
@@ -333,6 +335,7 @@ private:
         size_t texts = 0;          ///< What a provider will charge for at most
         std::function<size_t()> bytes;  ///< Of all texts, as a provider gets them
         int max_tokens = 0;
+        const char* operation = "chat";  ///< For traces
     };
     static void read_cache_wishes(ChatOptions& options, const httplib::Request& req);
     void configure_saved_replies(const ServerConfig& config);
@@ -420,6 +423,21 @@ private:
     void handle_guardrails_get(const httplib::Request& req, httplib::Response& res);
     void handle_guardrails_save(const httplib::Request& req, httplib::Response& res);
     void handle_guardrails_test(const httplib::Request& req, httplib::Response& res);
+
+    // Traces (server_traces.cpp)
+    void begin_trace(const httplib::Request& req, const httplib::Response& res, const Caller& caller);
+    /// Called before the reply is sent. For a stream, the trace ends with it.
+    void end_trace(httplib::Response& res);
+    /// A model begins to work. Returns the id of its span, or an empty text.
+    static std::string trace_model_started();
+    void trace_model_ended(const std::string& span, const Attempt& attempt, const std::string& model, bool remote,
+                           std::chrono::steady_clock::time_point start,
+                           std::optional<std::chrono::steady_clock::time_point> first_word, const ChatStats& stats);
+    /// For requests that do not use `run_with_fallback`.
+    static void trace_usage(const std::string& model, const UsageAmount& amount);
+    void handle_traces_get(const httplib::Request& req, httplib::Response& res);
+    void handle_traces_save(const httplib::Request& req, httplib::Response& res);
+    void handle_traces_test(const httplib::Request& req, httplib::Response& res);
 
     // Alerts (server_alerts.cpp)
     alerts::Situation alert_situation() const;

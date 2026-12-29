@@ -477,6 +477,17 @@ data: [DONE]`,
   -d '{"name": "Ops", "url": "https://hooks.example.com/abc", "format": "slack"}'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/traces',
+      description: 'Send traces to a monitoring tool that reads OpenTelemetry over HTTP with JSON (admin key needed). They tell how long each request took and which models were tried, without prompts, replies and keys. percent is how many of 100 requests are recorded. GET shows the settings and whether the last ones arrived; POST /api/v1/traces/test sends a test.',
+      requestBody: JSON.stringify({ enabled: true, url: 'http://localhost:4318', percent: 100, headers: { Authorization: 'Bearer key-of-that-tool' } }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', enabled: true, url: 'http://localhost:4318', percent: 100, headers: ['Authorization'] }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/traces \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"enabled": true, "url": "http://localhost:4318"}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/audit',
       description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Needs the role viewer or higher.',

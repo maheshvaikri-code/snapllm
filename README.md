@@ -71,6 +71,7 @@ flowchart LR
     end
 
     alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
+    records -. "traces, if on" .-> tools["Jaeger, Grafana,<br/>OpenTelemetry"]
     engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
     connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
     connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
@@ -134,6 +135,7 @@ until an admin allows them.
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
+| **Traces** (new) | Jaeger, Grafana and other tools with OpenTelemetry show how long each request took and which models were tried, without prompts and replies. [Details](DEVELOPER_GUIDE.md#traces) |
 | **Encryption** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
 | **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
@@ -472,6 +474,8 @@ Metal, and default settings. Values are medians of 3 runs, or of 9 for the small
   it took 79 ms, because the code before the cursor stays in memory.
 - **Pictures** (28 December, one run): Stable Diffusion 1.5 (Q4_0) made a picture of 512 × 512 pixels with 20 steps
   in 14.9 s.
+- **Traces** (28 December, middle of 5 rounds of 400 short requests to a simulated server): a request took 0.27 ms with traces
+  and 0.26 ms without.
 - **Not measured yet:** NVIDIA GPUs, vLLM and SGLang.
 
 Your results depend on the model, hardware and settings. Measure a running server with
@@ -846,6 +850,7 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | GET, DELETE | `/api/v1/saved-replies` | What [saved answers](DEVELOPER_GUIDE.md#saved-answers) did, or delete them |
 | GET, POST | `/api/v1/guardrails` | Rules for secrets and personal data ([guardrails](DEVELOPER_GUIDE.md#guardrails)) |
 | POST | `/api/v1/guardrails/test` | Shows what a model in the cloud would get of a text |
+| GET, POST | `/api/v1/traces` | Where [traces](DEVELOPER_GUIDE.md#traces) are sent; `/test` at the end sends a test |
 | GET, POST | `/api/v1/alerts` | Recent [alerts](DEVELOPER_GUIDE.md#alerts), webhooks, and when to warn |
 | POST, DELETE | `/api/v1/alerts/webhooks`, `/api/v1/alerts/webhooks/{id}` | Add, change or delete a webhook; `/test` at the end sends a test |
 | GET | `/api/v1/audit` | Who changed what, and wrong API keys |

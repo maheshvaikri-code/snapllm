@@ -2110,6 +2110,129 @@
         }
       }
     },
+    "/api/v1/traces": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "getTraces",
+        "summary": "Where traces are sent",
+        "description": "Traces tell a monitoring tool how long each request to a model took and which models were tried. They never have prompts, replies or keys.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "percent", "headers", "headers_unreadable", "sends_to", "last_success", "problem", "waiting", "sent", "dropped", "https_supported"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "percent": {"type": "integer", "description": "How many of 100 requests are recorded"},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"},
+                    "sends_to": {"type": ["string", "null"], "description": "The complete address"},
+                    "last_success": {"type": ["integer", "null"], "description": "Unix time, or null if nothing arrived since the start"},
+                    "problem": {"type": ["string", "null"], "description": "Why the last try did not work"},
+                    "waiting": {"type": "integer", "description": "Requests that are not sent yet, at most 2000"},
+                    "sent": {"type": "integer", "description": "Requests since the start"},
+                    "dropped": {"type": "integer", "description": "Requests that could not be sent or were refused"},
+                    "https_supported": {"type": "boolean", "description": "False if this build cannot use https:// addresses"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "saveTraces",
+        "summary": "Choose where traces are sent",
+        "description": "Changes only the fields that are sent. If the address changes to another server, `headers` are needed again.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "url": {"type": "string", "description": "A tool that reads OTLP over HTTP with JSON. `/v1/traces` is added if there is no path", "maxLength": 2000},
+                  "percent": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100},
+                  "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "For example an API key of the tool. Replaces all of them. They are stored encrypted", "maxProperties": 10}
+                }
+              },
+              "example": {"enabled": true, "url": "http://localhost:4318", "headers": {"Authorization": "Bearer key-of-that-tool"}}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "percent", "headers", "headers_unreadable"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "percent": {"type": "integer", "description": "How many of 100 requests are recorded"},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/traces/test": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "testTraces",
+        "summary": "Send a test trace now",
+        "description": "Waits up to 20 seconds for the answer.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "problem": {"type": ["string", "null"], "description": "Why it did not arrive"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "tags": ["Access"],
@@ -6660,7 +6783,7 @@
           "problem": {"type": ["string", "null"], "description": "Why the rules could not be read. Nothing is sent to other servers then"}
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails"]}
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails", "traces"]}
     }
   }
 }

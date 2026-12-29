@@ -28,6 +28,9 @@ set(SNAPLLM_SOURCES
     answer_format.cpp           # JSON answers and required tool calls
     access_control.cpp          # Named API keys, limits and token usage
     alert_rules.cpp             # What is worth an alert, and what a webhook gets
+    trace_format.cpp            # What a trace is and how it is sent
+    traces.cpp                  # Sends traces to a monitoring tool
+    outgoing_posts.cpp          # Sends JSON to addresses that an admin has entered
     alerts.cpp                  # Looks for problems and reports them to webhooks
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
@@ -56,6 +59,7 @@ set(SNAPLLM_SOURCES
     sign_on.cpp                 # Signing in with a company account
     sign_on_rules.cpp           # Who may sign in, and stored settings of it
     server.cpp
+    server_traces.cpp           # Traces of requests, and their settings
     server_alerts.cpp           # Alert and webhook endpoints
     server_access.cpp           # Named API key and usage endpoints
     server_guardrails.cpp       # Guardrails in requests, and their settings
@@ -389,6 +393,7 @@ if(BUILD_TESTING)
         alert_rules.cpp
         guardrails.cpp
         backup.cpp
+        trace_format.cpp
         document_keys.cpp
         load_balancing.cpp
         model_routes.cpp
@@ -462,6 +467,30 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME alert_rules COMMAND snapllm_alert_rules_test)
+
+    add_executable(snapllm_trace_format_test
+        ${CMAKE_SOURCE_DIR}/tests/trace_format_test.cpp
+        alert_rules.cpp
+        trace_format.cpp
+        remote_address.cpp
+        server_limits.cpp
+    )
+    target_include_directories(snapllm_trace_format_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_trace_format_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(WIN32)
+        target_link_libraries(snapllm_trace_format_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_trace_format_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_trace_format_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME trace_format COMMAND snapllm_trace_format_test)
 
     add_executable(snapllm_guardrails_test
         ${CMAKE_SOURCE_DIR}/tests/guardrails_test.cpp
