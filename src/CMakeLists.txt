@@ -41,6 +41,7 @@ set(SNAPLLM_SOURCES
     draft.cpp                   # Guesses how a reply goes on
     embedding_engine.cpp        # Texts as vectors
     embedding_request.cpp       # What /v1/embeddings receives and returns
+    image_request.cpp           # What /v1/images/generations receives
     ranking_request.cpp         # What /v1/rerank receives and returns
     responses_api.cpp           # What /v1/responses receives and returns
     inference_gate.cpp          # How much runs on the GPU at the same time
@@ -329,6 +330,16 @@ if(BUILD_TESTING)
     target_include_directories(snapllm_embedding_request_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_draft_test ${CMAKE_SOURCE_DIR}/tests/draft_test.cpp draft.cpp)
     target_include_directories(snapllm_draft_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    add_executable(snapllm_image_request_test
+        ${CMAKE_SOURCE_DIR}/tests/image_request_test.cpp
+        image_request.cpp
+        server_limits.cpp
+    )
+    target_link_libraries(snapllm_image_request_test PRIVATE snapllm_server_security)
+    if(SNAPLLM_HAS_DIFFUSION)
+        target_link_libraries(snapllm_image_request_test PRIVATE stable-diffusion)
+        target_compile_definitions(snapllm_image_request_test PRIVATE SNAPLLM_TEST_IMAGE_LIBRARY=1)
+    endif()
     add_executable(snapllm_ranking_request_test
         ${CMAKE_SOURCE_DIR}/tests/ranking_request_test.cpp
         ranking_request.cpp
@@ -363,7 +374,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audit_log document_search draft embedding_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audit_log document_search draft embedding_request image_request inference_gate load_balancing metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>

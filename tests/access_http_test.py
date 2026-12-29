@@ -205,7 +205,7 @@ def check_teams(server):
 
     status, reply, _ = call("POST", path + "/" + team, {"enabled": False, "requests_per_minute": 0}, ADMIN)
     check(status == 200 and reply["team"]["allowed_models"] == ["shared"], "a change keeps the rest", reply)
-    for endpoint in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/api/v1/generate",
+    for endpoint in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/api/v1/generate",
                      "/api/v1/generate/batch", "/api/v1/vision/generate", "/api/v1/diffusion/generate"):
         status, reply, _ = call("POST", endpoint, {}, first)
         check(status == 403 and "paused" in json.dumps(reply), "a paused team", (endpoint, reply))
@@ -2958,6 +2958,28 @@ def check_documented_roles(server):
         call("DELETE", "/api/v1/keys/" + made["key"]["id"], key=ADMIN)
 
 
+def check_images(server):
+    """What can be checked without an image model, which would be too large here."""
+    path, old = "/v1/images/generations", "/api/v1/diffusion/generate"
+
+    def ask(target, **body):
+        return server.call("POST", target, body, ADMIN)[:2]
+
+    status, reply = ask(path, prompt="A cat")
+    if status == 501:
+        return  # This build has no image models
+    check(status == 400 and "No diffusion model loaded" in reply["error"]["message"], "no image model", reply)
+    check(ask(old, prompt="A cat")[0] == 400, "no image model, first endpoint")
+    check(ask(path, prompt="A cat", model="nobody")[0] == 404, "unknown image model")
+    for bad in ({}, {"prompt": 5}, {"prompt": "x", "n": 11}, {"prompt": "x", "size": "big"}, {"prompt": "x", "stream": True},
+                {"prompt": "x", "output_format": "webp"}, {"prompt": "x" * 8001}):
+        status, reply = ask(path, **bad)
+        check(status == 400 and "No diffusion" not in reply["error"]["message"], "bad image request", (str(bad)[:80], reply))
+    status, reply = ask(old, prompt="x" * 8001)
+    check(status == 400 and "No diffusion" not in reply["error"]["message"], "a prompt that is too long", reply)
+    check(server.call("POST", path, {"prompt": "x"})[0] == 401, "an API key is needed")
+
+
 def check_contexts(server):
     """A document that is read once, asked about, moved and deleted. Also the smaller endpoints."""
     def call(method, path, body=None):
@@ -3134,6 +3156,7 @@ def main():
                 check_connected_snapllm(server, binary, home)
                 check_local_guardrails(server)
                 check_contexts(server)
+                check_images(server)
             finally:
                 server.stop()
 
@@ -3168,7 +3191,7 @@ def main():
             # Image and vision models are too large for this test
             documented.check_unanswered({
                 ("GET", "/api/v1/images/{filename}"), ("GET", "/api/v1/videos/{video_id}/{filename}"),
-                ("POST", "/api/v1/diffusion/generate"), ("POST", "/api/v1/vision/generate"),
+                ("POST", "/api/v1/diffusion/generate"), ("POST", "/v1/images/generations"), ("POST", "/api/v1/vision/generate"),
                 ("POST", "/api/v1/diffusion/video"), ("POST", "/api/v1/models/cache/clear")})  # Not available yet
     finally:
         if failures:

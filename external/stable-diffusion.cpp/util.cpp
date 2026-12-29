@@ -615,7 +615,13 @@ std::vector<std::pair<std::string, float>> parse_prompt_attention(const std::str
             square_brackets.push_back((int)res.size());
         } else if (!weight.empty()) {
             if (!round_brackets.empty()) {
-                multiply_range(round_brackets.back(), std::stof(weight));
+                // SnapLLM: a weight such as "." or one with 100 digits is not an error of the server.
+                float multiplier = round_bracket_multiplier;
+                try {
+                    multiplier = std::stof(weight);
+                } catch (const std::exception&) {
+                }
+                multiply_range(round_brackets.back(), multiplier);
                 round_brackets.pop_back();
             }
         } else if (text == ")" && !round_brackets.empty()) {

@@ -4,23 +4,13 @@
  */
 
 #include "snapllm/diffusion_bridge.h"
+#include "snapllm/log_line.h"
 #include "stable-diffusion.h"
 #include <iostream>
 #include <filesystem>
 #include <chrono>
 #include <algorithm>
 #include <fstream>
-#include <map>
-
-// CUDA synchronization for consecutive generations
-#ifdef __CUDACC__
-#include <cuda_runtime.h>
-#else
-// Forward declare for non-CUDA compilation
-extern "C" {
-    int cudaDeviceSynchronize();
-}
-#endif
 
 // STB image write for saving output
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -41,34 +31,16 @@ static void sd_progress_bridge(int step, int steps, float time, void* data) {
     }
 }
 
-// Log callback for debugging - write to file since stdout/stderr capture issues on Windows threads
-static void sd_log_bridge(sd_log_level_t level, const char* text, void* data) {
-    const char* level_str = "INFO";
-    switch (level) {
-        case SD_LOG_DEBUG: level_str = "DEBUG"; break;
-        case SD_LOG_INFO:  level_str = "INFO";  break;
-        case SD_LOG_WARN:  level_str = "WARN";  break;
-        case SD_LOG_ERROR: level_str = "ERROR"; break;
-    }
-    // Write to file for reliable capture
-    FILE* f = fopen("D:/SnapLLM_Workspace/sd_debug.log", "a");
-    if (f) {
-        fprintf(f, "[SD %s] %s\n", level_str, text);
-        fclose(f);
-    }
+// Only problems: the other messages contain the prompts.
+static void sd_log_bridge(sd_log_level_t level, const char* text, void* /*data*/) {
+    if (level != SD_LOG_WARN && level != SD_LOG_ERROR) return;
+    std::string line = text ? text : "";
+    while (!line.empty() && line.back() == '\n') line.pop_back();
+    LogLine(std::cerr) << "[Images] " << line << std::endl;
 }
 
 DiffusionBridge::DiffusionBridge(const std::string& workspace_root)
     : workspace_root_(workspace_root) {
-
-    // VERY FIRST OUTPUT - write to file for debugging (use C:\ temp as fallback)
-    FILE* dbg = fopen("C:/temp/diffusion_init.log", "w");
-    if (!dbg) dbg = fopen("D:/SnapLLM_Workspace/diffusion_init.log", "w");
-    if (dbg) {
-        fprintf(dbg, "DiffusionBridge constructor called\n");
-        fprintf(dbg, "Workspace: %s\n", workspace_root.c_str());
-        fclose(dbg);
-    }
 
     // Create workspace directory
     std::filesystem::create_directories(workspace_root_);
@@ -83,7 +55,7 @@ DiffusionBridge::DiffusionBridge(const std::string& workspace_root)
 
 DiffusionBridge::~DiffusionBridge() {
     // Free all loaded contexts
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
     for (auto& [name, ctx] : model_contexts_) {
         if (ctx) {
             free_sd_ctx(ctx);
@@ -98,7 +70,7 @@ bool DiffusionBridge::load_model(
     const std::string& vae_path,
     bool force_reload
 ) {
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
 
     // Check if already loaded
     if (!force_reload && model_contexts_.count(model_name) > 0) {
@@ -108,12 +80,7 @@ bool DiffusionBridge::load_model(
 
     // Unload if reloading
     if (model_contexts_.count(model_name) > 0) {
-        free_sd_ctx(model_contexts_[model_name]);
-        model_contexts_.erase(model_name);
-        if (model_vram_usage_.count(model_name)) {
-            total_vram_used_ -= model_vram_usage_[model_name];
-            model_vram_usage_.erase(model_name);
-        }
+        remove(model_name);
     }
 
     std::cout << "[DiffusionBridge] Loading model: " << model_name << std::endl;
@@ -143,6 +110,7 @@ bool DiffusionBridge::load_model(
     // Initialize context parameters
     sd_ctx_params_t params;
     sd_ctx_params_init(&params);
+    params.free_params_immediately = false;  // Or the model could only make one picture
 
     params.model_path = model_path.c_str();
     params.vae_path = vae_path.empty() ? nullptr : vae_path.c_str();
@@ -160,8 +128,6 @@ bool DiffusionBridge::load_model(
     }
 
     // Store context and info
-    model_contexts_[model_name] = ctx;
-
     DiffusionModelInfo info;
     info.name = model_name;
     info.model_path = model_path;
@@ -170,7 +136,7 @@ bool DiffusionBridge::load_model(
     info.default_size = get_default_size(arch);
     info.vram_usage_mb = estimated_vram_mb;
     info.is_loaded = true;
-    model_info_[model_name] = info;
+    add(info, ctx);
 
     // Update VRAM tracking
     model_vram_usage_[model_name] = estimated_vram_mb;
@@ -190,13 +156,14 @@ bool DiffusionBridge::load_flux_model(
     const std::string& t5xxl_path,
     const std::string& vae_path
 ) {
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
 
     std::cout << "[DiffusionBridge] Loading FLUX model: " << model_name << std::endl;
 
     // Initialize context parameters for FLUX
     sd_ctx_params_t params;
     sd_ctx_params_init(&params);
+    params.free_params_immediately = false;  // Or the model could only make one picture
 
     params.diffusion_model_path = unet_path.c_str();
     params.clip_l_path = clip_l_path.c_str();
@@ -213,8 +180,6 @@ bool DiffusionBridge::load_flux_model(
         return false;
     }
 
-    model_contexts_[model_name] = ctx;
-
     DiffusionModelInfo info;
     info.name = model_name;
     info.model_path = unet_path;
@@ -224,13 +189,13 @@ bool DiffusionBridge::load_flux_model(
     info.architecture = "flux";
     info.default_size = {1024, 1024};
     info.is_loaded = true;
-    model_info_[model_name] = info;
+    add(info, ctx);
 
     return true;
 }
 
 bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
 
     // Immediate debug output
     std::cout << "[DiffusionBridge] >>> load_multifile_model ENTRY <<<" << std::endl;
@@ -283,6 +248,7 @@ bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
     // Initialize context parameters
     sd_ctx_params_t ctx_params;
     sd_ctx_params_init(&ctx_params);
+    ctx_params.free_params_immediately = false;  // Or the model could only make one picture
 
     ctx_params.diffusion_model_path = params.diffusion_model_path.c_str();
     ctx_params.vae_path = params.vae_path.c_str();
@@ -339,8 +305,6 @@ bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
     }
 
     // Store context and info
-    model_contexts_[params.model_name] = ctx;
-
     DiffusionModelInfo info;
     info.name = params.model_name;
     info.diffusion_model_path = params.diffusion_model_path;
@@ -355,7 +319,7 @@ bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
     info.vram_usage_mb = estimated_vram_mb;
     info.is_loaded = true;
     info.is_video_model = is_video;
-    model_info_[params.model_name] = info;
+    add(info, ctx);
 
     // Update VRAM tracking
     model_vram_usage_[params.model_name] = estimated_vram_mb;
@@ -375,7 +339,7 @@ GenerationResult DiffusionBridge::generate_image(
     GenerationResult result;
     result.model_type = ModelType::IMAGE_DIFFUSION;
 
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
 
     // Check if model is loaded
     auto ctx_it = model_contexts_.find(model_name);
@@ -385,50 +349,6 @@ GenerationResult DiffusionBridge::generate_image(
     }
 
     sd_ctx_t* ctx = ctx_it->second;
-
-    // Workaround for stable-diffusion.cpp CUDA buffer bug:
-    // Recreate context if this is not the first generation
-    // This ensures clean CUDA state between generations
-    static std::map<std::string, int> generation_count;
-    generation_count[model_name]++;
-    int gen_num = generation_count[model_name];
-
-    std::cout << "[DiffusionBridge] Generation #" << gen_num << " for model " << model_name << std::endl;
-    std::cout.flush();
-
-    if (gen_num > 1) {
-        std::cout << "[DiffusionBridge] Recreating context for clean CUDA state..." << std::endl;
-        std::cout.flush();
-
-        // Get model info before freeing
-        auto info_it = model_info_.find(model_name);
-        if (info_it != model_info_.end()) {
-            std::string model_path = info_it->second.model_path;
-            std::string vae_path = info_it->second.vae_path;
-
-            // Free old context
-            free_sd_ctx(ctx);
-
-            // Recreate context
-            sd_ctx_params_t ctx_params;
-            sd_ctx_params_init(&ctx_params);
-            ctx_params.model_path = model_path.c_str();
-            ctx_params.vae_path = vae_path.empty() ? nullptr : vae_path.c_str();
-            ctx_params.n_threads = get_num_physical_cores();
-            ctx_params.wtype = SD_TYPE_COUNT;
-            ctx_params.rng_type = CUDA_RNG;
-            ctx_params.diffusion_flash_attn = true;
-
-            ctx = new_sd_ctx(&ctx_params);
-            if (!ctx) {
-                result.error_message = "Failed to recreate context";
-                return result;
-            }
-
-            model_contexts_[model_name] = ctx;
-            ctx_it = model_contexts_.find(model_name);
-        }
-    }
 
     std::cout << "\n[DiffusionBridge] Generating image..." << std::endl;
     std::cout << "[DiffusionBridge] Prompt bytes: " << params.prompt.size() << std::endl;
@@ -457,7 +377,12 @@ GenerationResult DiffusionBridge::generate_image(
     auto start_time = std::chrono::high_resolution_clock::now();
 
     // Generate image (call C API with global namespace)
-    sd_image_t* images = ::generate_image(ctx, &gen_params);
+    sd_image_t* images = nullptr;
+    try {
+        images = ::generate_image(ctx, &gen_params);
+    } catch (const std::exception& error) {  // For example a text that its search patterns cannot handle
+        std::cerr << "[DiffusionBridge] " << error.what() << std::endl;
+    }
 
     auto end_time = std::chrono::high_resolution_clock::now();
     result.generation_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
@@ -513,7 +438,7 @@ GenerationResult DiffusionBridge::generate_video(
     GenerationResult result;
     result.model_type = ModelType::VIDEO_DIFFUSION;
 
-    std::lock_guard<std::mutex> lock(models_mutex_);
+    std::lock_guard<std::mutex> lock(work_mutex_);
 
     // Check if model is loaded
     auto ctx_it = model_contexts_.find(model_name);
@@ -605,24 +530,37 @@ bool DiffusionBridge::apply_lora(
     return false;
 }
 
-void DiffusionBridge::unload_model(const std::string& model_name) {
-    std::lock_guard<std::mutex> lock(models_mutex_);
-
-    auto it = model_contexts_.find(model_name);
-    if (it != model_contexts_.end()) {
-        if (it->second) {
-            free_sd_ctx(it->second);
+/// The caller holds `work_mutex_`.
+void DiffusionBridge::remove(const std::string& model_name) {
+    sd_ctx_t* context = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(models_mutex_);
+        const auto entry = model_contexts_.find(model_name);
+        if (entry != model_contexts_.end()) {
+            context = entry->second;
+            model_contexts_.erase(entry);
         }
-        model_contexts_.erase(it);
+        model_info_.erase(model_name);
     }
-
-    model_info_.erase(model_name);
-
-    if (model_vram_usage_.count(model_name)) {
-        total_vram_used_ -= model_vram_usage_[model_name];
-        model_vram_usage_.erase(model_name);
+    if (context) free_sd_ctx(context);
+    const auto usage = model_vram_usage_.find(model_name);
+    if (usage != model_vram_usage_.end()) {
+        total_vram_used_ -= usage->second;
+        model_vram_usage_.erase(usage);
     }
+}
 
+/// The caller holds `work_mutex_`.
+void DiffusionBridge::add(const DiffusionModelInfo& info, sd_ctx_t* context) {
+    std::lock_guard<std::mutex> lock(models_mutex_);
+    model_contexts_[info.name] = context;
+    model_info_[info.name] = info;
+}
+
+void DiffusionBridge::unload_model(const std::string& model_name) {
+    std::lock_guard<std::mutex> lock(work_mutex_);
+
+    remove(model_name);
     std::cout << "[DiffusionBridge] Model '" << model_name << "' unloaded" << std::endl;
 }
 
@@ -640,10 +578,10 @@ std::vector<std::string> DiffusionBridge::get_loaded_models() const {
     return models;
 }
 
-const DiffusionModelInfo* DiffusionBridge::get_model_info(const std::string& model_name) const {
+std::optional<DiffusionModelInfo> DiffusionBridge::get_model_info(const std::string& model_name) const {
     std::lock_guard<std::mutex> lock(models_mutex_);
     auto it = model_info_.find(model_name);
-    return it != model_info_.end() ? &it->second : nullptr;
+    return it != model_info_.end() ? std::optional(it->second) : std::nullopt;
 }
 
 void DiffusionBridge::set_progress_callback(ProgressCallback callback) {
@@ -677,6 +615,20 @@ bool DiffusionBridge::save_image(
     return result != 0;
 }
 
+std::string DiffusionBridge::encode_image(const std::vector<uint8_t>& image_data, const ImageSize& size, int jpeg_quality) {
+    std::string file;
+    if (size.width <= 0 || size.height <= 0 ||
+        image_data.size() != static_cast<size_t>(size.width) * static_cast<size_t>(size.height) * 3) return file;
+    const auto write = [](void* target, void* data, int length) {
+        static_cast<std::string*>(target)->append(static_cast<const char*>(data), static_cast<size_t>(length));
+    };
+    const int written = jpeg_quality > 0
+        ? stbi_write_jpg_to_func(write, &file, size.width, size.height, 3, image_data.data(), jpeg_quality)
+        : stbi_write_png_to_func(write, &file, size.width, size.height, 3, image_data.data(), size.width * 3);
+    if (!written) file.clear();
+    return file;
+}
+
 bool DiffusionBridge::ensure_vram_space(size_t needed_mb) {
     if (total_vram_used_ + needed_mb <= VRAM_BUDGET_MB) {
         return true;
@@ -697,24 +649,9 @@ std::string DiffusionBridge::evict_lru_model() {
     // Simple eviction: remove first model (TODO: implement proper LRU)
     if (model_contexts_.empty()) return "";
 
-    auto it = model_contexts_.begin();
-    std::string model_name = it->first;
-
+    const std::string model_name = model_contexts_.begin()->first;
     std::cout << "[DiffusionBridge] Evicting model: " << model_name << std::endl;
-
-    if (it->second) {
-        free_sd_ctx(it->second);
-    }
-    model_contexts_.erase(it);
-    model_info_.erase(model_name);
-
-    if (model_vram_usage_.count(model_name)) {
-        size_t freed = model_vram_usage_[model_name];
-        total_vram_used_ -= freed;
-        model_vram_usage_.erase(model_name);
-        std::cout << "[DiffusionBridge] Freed " << freed << " MB VRAM" << std::endl;
-    }
-
+    remove(model_name);
     return model_name;
 }
 

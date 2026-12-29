@@ -18,6 +18,7 @@
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <optional>
 #include <functional>
 
 // Forward declaration for stable-diffusion.cpp context
@@ -227,9 +228,9 @@ public:
     /**
      * @brief Get model info
      * @param model_name Model name
-     * @return Model info or nullptr if not loaded
+     * @return Model info, or nothing if not loaded
      */
-    const DiffusionModelInfo* get_model_info(const std::string& model_name) const;
+    std::optional<DiffusionModelInfo> get_model_info(const std::string& model_name) const;
 
     /**
      * @brief Set progress callback
@@ -250,6 +251,9 @@ public:
         const std::string& output_path
     );
 
+    /// The content of a PNG or JPEG file. `jpeg_quality` is 0 for PNG, or 1 to 100. Empty if it failed.
+    static std::string encode_image(const std::vector<uint8_t>& image_data, const ImageSize& size, int jpeg_quality = 0);
+
     /**
      * @brief Get VRAM budget in MB
      */
@@ -267,6 +271,10 @@ private:
     // Model storage
     std::unordered_map<std::string, DiffusionModelInfo> model_info_;
     std::unordered_map<std::string, sd_ctx_t*> model_contexts_;
+    /// Held while a model is loaded, used or removed. Always locked before `models_mutex_`.
+    std::mutex work_mutex_;
+    /// For the maps. Only who holds `work_mutex_` changes them, and may read them without this one.
+    /// Locked for a moment only, so that the models can be listed while a picture is made.
     mutable std::mutex models_mutex_;
 
     // VRAM management
@@ -276,6 +284,9 @@ private:
 
     // vPID workspace for caching
     std::unordered_map<std::string, std::shared_ptr<VPIDWorkspace>> model_workspaces_;
+
+    void add(const DiffusionModelInfo& info, sd_ctx_t* context);
+    void remove(const std::string& model_name);
 
     /**
      * @brief Ensure enough VRAM space by evicting models

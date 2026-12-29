@@ -1148,6 +1148,10 @@ public:
     }
 
     std::string apply_loras_from_prompt(const std::string& prompt) {
+        // SnapLLM: without a folder for LoRAs, <lora:name:1> would open any file on the computer.
+        if (lora_model_dir.empty()) {
+            return prompt;
+        }
         auto result_pair                                = extract_and_remove_lora(prompt);
         std::unordered_map<std::string, float> lora_f2m = result_pair.first;  // lora_name -> multiplier
 

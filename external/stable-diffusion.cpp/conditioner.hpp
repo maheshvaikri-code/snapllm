@@ -196,6 +196,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
 
     std::vector<int> convert_token_to_id(std::string text) {
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);
@@ -245,6 +249,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
         }
 
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);
@@ -376,6 +384,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
         }
 
         auto on_new_token_cb = [&](std::string& str, std::vector<int32_t>& bpe_tokens) -> bool {
+            // SnapLLM: without a folder for embeddings, a word would open files elsewhere on Windows.
+            if (embd_dir.empty()) {
+                return false;
+            }
             size_t word_end       = str.find(",");
             std::string embd_name = word_end == std::string::npos ? str : str.substr(0, word_end);
             embd_name             = trim(embd_name);

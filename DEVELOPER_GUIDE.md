@@ -1927,6 +1927,34 @@ POST /api/v1/vision/generate
 
 ## Image Generation API
 
+### Pictures for OpenAI Apps
+
+Apps and SDKs made for OpenAI can create pictures with an image model on this computer:
+
+```python
+from openai import OpenAI
+import base64
+
+client = OpenAI(base_url="http://localhost:6930/v1", api_key="...")
+reply = client.images.generate(model="sd15", prompt="A lighthouse at dawn", size="512x512")
+open("lighthouse.png", "wb").write(base64.b64decode(reply.data[0].b64_json))
+```
+
+- **Model:** load a Stable Diffusion, SDXL, SD3 or FLUX model first. If an app always asks for the same model of OpenAI,
+  create a [route](#model-routes) with that name. Models on other servers cannot be used here.
+- **Size:** `auto` takes what suits the model. Other sizes must be multiples of 64; FLUX and SD3 also take
+  multiples of 16. `n` can be 1 to 10. All pictures of a request can have 16 million pixels together.
+- **Quality:** `low`, `medium`, `high`, `xhigh` and `max` stand for 10 to 50 steps. Files with `turbo`, `lightning`,
+  `schnell`, `lcm` or `hyper` in their name get 2 to 8. More steps take longer.
+- **Format:** `output_format` can be `png` or `jpeg`. The reply contains the pictures, and the server keeps none. With
+  `response_format` set to `url`, it saves them and sends addresses. Opening these needs an API key too.
+- **More than OpenAI has:** `negative_prompt`, `steps`, `cfg_scale` and `seed`. The reply has the `seed`; the next
+  pictures of a request count on from it.
+- Not supported: `stream`, transparent backgrounds, WebP, and changing existing pictures.
+- When the client closes the connection, the picture that is being made is still finished, and the next ones are not started.
+
+A prompt can have at most 8,000 bytes. `<lora:name:1>` in a prompt is normal text.
+
 ### Generate Image
 
 ```
@@ -1962,7 +1990,7 @@ POST /api/v1/diffusion/generate
 ```json
 {
   "status": "success",
-  "image": "<base64-encoded-image>",
+  "images": ["http://localhost:6930/api/v1/images/chatcmpl-123.png"],
   "seed": 42,
   "generation_time_s": 8.5
 }

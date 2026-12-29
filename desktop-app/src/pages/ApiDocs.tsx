@@ -187,6 +187,17 @@ data: [DONE]`,
     },
     {
       method: 'POST',
+      path: '/v1/images/generations',
+      description: 'Create pictures with an image model on this computer, from apps made for OpenAI. Also takes n, quality, output_format (png or jpeg), response_format (b64_json or url), negative_prompt, steps and seed.',
+      requestBody: JSON.stringify({ model: 'sd15', prompt: 'A lighthouse at dawn', size: '512x512' }, null, 2),
+      responseBody: JSON.stringify({ created: 1798500000, data: [{ b64_json: '...' }], model: 'sd15', output_format: 'png', size: '512x512', seed: 1234 }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/v1/images/generations \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "sd15", "prompt": "A lighthouse at dawn", "size": "512x512"}'`,
+    },
+    {
+      method: 'POST',
       path: '/v1/responses',
       description: 'Generate an answer in the newer format of OpenAI. Supports streaming, function tools, and text.format for JSON. SnapLLM does not store chats, so send the whole conversation in input; previous_response_id is refused.',
       requestBody: JSON.stringify({

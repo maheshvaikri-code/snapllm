@@ -8,7 +8,7 @@ namespace snapllm::metrics {
 namespace {
 
 constexpr std::string_view kEndpoints[] = {
-    "/", "/api", "/health", "/v1/health", "/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages",
+    "/", "/api", "/health", "/v1/health", "/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/images/generations", "/v1/messages",
     "/v1/rerank", "/v2/rerank",
     "/api/v1/alerts", "/api/v1/alerts/webhooks", "/api/v1/guardrails", "/api/v1/guardrails/test", "/api/v1/saved-replies", "/api/v1/audit", "/api/v1/auth/bootstrap", "/api/v1/auth/callback", "/api/v1/auth/key",
     "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/methods", "/api/v1/backup", "/api/v1/backup/check",
