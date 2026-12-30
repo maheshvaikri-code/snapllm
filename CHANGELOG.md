@@ -28,11 +28,11 @@
 - The desktop app also connects to a server on its computer that uses `https://`.
 - Send new entries of the audit log to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry collectors or other programs. While
   the other place is away, entries wait in the log. Set it up on the Audit Log page.
-- Show token economics on the Dashboard: tokens and cloud costs of the last 30 days, a forecast, the models and keys that cost most,
-  and what your own models save compared with the price of a cloud model that you enter.
 - Add SCIM: login providers such as Okta and Microsoft Entra report who has left. These people lose their sessions and personal keys
   at once, and their batches wait. Turn it on under When somebody leaves on the Single Sign-On page. Earlier versions of SnapLLM do not
   read the sign-on settings then, because they would let these people in.
+- Show token economics on the Dashboard: tokens and cloud costs of the last 30 days, a forecast, the models and keys that cost most,
+  and what your own models save compared with the price of a cloud model that you enter.
 - Add personal API keys: people who sign in with their company account make their own keys for editors and scripts on the
   new page My API Keys. All keys of a person share the limits of that person, and stop when the person is blocked or has not signed in for a while.
   An admin allows them on the Single Sign-On page. Earlier versions of SnapLLM do not read the key file as long as
