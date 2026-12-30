@@ -171,6 +171,9 @@ endif()
 if(SNAPLLM_VULKAN)
     target_compile_definitions(snapllm PRIVATE SNAPLLM_HAS_VULKAN=1)
 endif()
+if(SNAPLLM_ROCM)
+    target_compile_definitions(snapllm PRIVATE SNAPLLM_HAS_ROCM=1)
+endif()
 
 # https:// to and from other programs. Off by default: a program that needs OpenSSL does
 # not start on computers without it, unless it is linked statically. The downloads do that,

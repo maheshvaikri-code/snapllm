@@ -45,6 +45,7 @@ if(SNAPLLM_ENABLE_DIFFUSION)
         set(GGML_CUDA ${SNAPLLM_CUDA} CACHE BOOL "Enable CUDA for GGML in SD" FORCE)
 
         set(SD_VULKAN ${SNAPLLM_VULKAN} CACHE BOOL "Enable Vulkan backend for SD" FORCE)
+        set(SD_HIPBLAS ${SNAPLLM_ROCM} CACHE BOOL "Enable ROCm backend for SD" FORCE)
 
         # Image generation uses the GPU on Apple Silicon. It shares llama.cpp's
         # ggml, so that must have Metal too.

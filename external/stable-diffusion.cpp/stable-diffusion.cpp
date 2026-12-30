@@ -156,20 +156,22 @@ public:
     void init_backend() {
 #ifdef SD_USE_CUDA
         LOG_DEBUG("Using CUDA backend");
+#ifndef SD_USE_HIP
         backend = ggml_backend_cuda_init(0);
+#endif
 #endif
 #ifdef SD_USE_METAL
         LOG_DEBUG("Using Metal backend");
         backend = ggml_backend_metal_init();
 #endif
-#ifdef SD_USE_VULKAN
-        LOG_DEBUG("Using Vulkan backend");
+#if defined(SD_USE_VULKAN) || defined(SD_USE_HIP)
+        LOG_DEBUG("Using Vulkan or ROCm backend");
         // SnapLLM: the same GPU as for text. It took the last one, which can be the slow one of a laptop.
         ggml_backend_dev_t device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
         if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
         if (device) backend = ggml_backend_dev_init(device, nullptr);
         if (!backend) {
-            LOG_WARN("Failed to initialize Vulkan backend");
+            LOG_WARN("No GPU can be used");
         }
 #endif
 #ifdef SD_USE_OPENCL
@@ -315,9 +317,10 @@ public:
             backend = ggml_backend_cpu_init();
         }
 #endif
-#ifdef SD_USE_VULKAN
-        // SnapLLM: Vulkan has no fallback when the memory is full. 2 GB is what a 512x512 picture needs to calculate.
-        if (!ggml_backend_is_cpu(backend)) {
+#if defined(SD_USE_VULKAN) || defined(SD_USE_HIP)
+        // SnapLLM: these have no fallback when the memory is full. 2 GB is what a 512x512 picture needs to calculate.
+        // Larger families keep parts of the model on the CPU, so their size says little.
+        if ((sd_version_is_sd1(version) || sd_version_is_sdxl(version)) && !ggml_backend_is_cpu(backend)) {
             size_t free_bytes = 0, total_bytes = 0;
             ggml_backend_dev_memory(ggml_backend_get_device(backend), &free_bytes, &total_bytes);
             if (free_bytes > total_bytes) free_bytes = 0;

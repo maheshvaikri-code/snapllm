@@ -33,7 +33,8 @@
 #endif
 
 // Forward declarations for CUDA functions (loaded dynamically or linked)
-#ifdef GGML_USE_CUDA
+// ggml also sets this for ROCm, which does not have these functions
+#if defined(GGML_USE_CUDA) && !defined(SNAPLLM_HAS_ROCM)
 extern "C" {
     int cudaSetDevice(int device);
     int cudaMalloc(void** devPtr, size_t size);

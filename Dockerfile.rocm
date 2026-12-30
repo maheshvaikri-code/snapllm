@@ -1,0 +1,64 @@
+# For GPUs of AMD on Linux. Build and start it with docker-compose.rocm.yml.
+# The web UI is the same for every kind of computer, so it is built only once
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS ui
+
+WORKDIR /src/desktop-app
+COPY desktop-app/package.json desktop-app/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY desktop-app/ ./
+RUN npm run build
+
+FROM rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054 AS build
+
+# Kinds of GPU to build for. One kind builds much faster; `rocminfo | grep gfx` names yours.
+ARG GPU_TARGETS="gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201"
+ARG SNAPLLM_ENABLE_DIFFUSION=ON
+ARG SNAPLLM_ENABLE_MULTIMODAL=ON
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git libssl-dev pkg-config python3 hipblas-dev rocblas-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN HIPCXX=/opt/rocm/llvm/bin/clang HIP_PATH=/opt/rocm \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DSNAPLLM_CUDA=OFF -DSNAPLLM_ROCM=ON -DSNAPLLM_HTTPS=ON \
+    -DGPU_TARGETS="${GPU_TARGETS}" \
+    -DSNAPLLM_ENABLE_DIFFUSION=${SNAPLLM_ENABLE_DIFFUSION} \
+    -DSNAPLLM_ENABLE_MULTIMODAL=${SNAPLLM_ENABLE_MULTIMODAL} \
+    -DSNAPLLM_ENABLE_PYTHON_BINDINGS=OFF
+# One job per core, but at least 2 GB of memory for each
+RUN jobs="$(awk -v cores="$(nproc)" '/^MemTotal:/ { m = int($2 / 2000000); if (m < 1) m = 1; print (m < cores ? m : cores) }' /proc/meminfo)"; \
+    cmake --build build --config Release --target snapllm_cli -j"$jobs"
+
+# Without the compiler, which is most of the ROCm image
+FROM ubuntu:24.04 AS runtime
+ARG SNAPLLM_VERSION=dev
+LABEL org.opencontainers.image.title="SnapLLM ROCm" \
+      org.opencontainers.image.description="Local multi-model inference API for GPUs of AMD" \
+      org.opencontainers.image.version="${SNAPLLM_VERSION}" \
+      org.opencontainers.image.source="https://github.com/maheshvaikri-code/snapllm"
+ENV DEBIAN_FRONTEND=noninteractive \
+    LD_LIBRARY_PATH=/opt/rocm/lib \
+    SNAPLLM_MODELS_PATH=/models \
+    SNAPLLM_NETWORK_GUARD=loopback-port-publish \
+    SNAPLLM_CORS_ORIGINS=http://localhost:6930,http://127.0.0.1:6930
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates libgomp1 libssl3t64 \
+    && rm -rf /var/lib/apt/lists/*
+# The same package sources and key as in the image above
+COPY --from=build /etc/apt/trusted.gpg /etc/apt/trusted.gpg
+COPY --from=build /etc/apt/preferences.d/rocm-pin-600 /etc/apt/preferences.d/rocm-pin-600
+COPY --from=build /etc/apt/sources.list.d/rocm.list /etc/apt/sources.list.d/amdgpu.list /etc/apt/sources.list.d/
+RUN apt-get update && apt-get install -y --no-install-recommends hipblas rocblas hip-runtime-amd \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+RUN groupadd --system snapllm && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
+    && mkdir -p /workspace /models && chown -R snapllm:snapllm /app /workspace /models
+COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
+COPY --from=ui /src/desktop-app/dist /app/ui
+COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/
+USER snapllm:snapllm
+EXPOSE 6930
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
+  CMD ["/bin/sh", "-c", "wget -qO- http://127.0.0.1:6930/health >/dev/null || wget -qO- --no-check-certificate https://127.0.0.1:6930/health >/dev/null || exit 1"]
+CMD ["snapllm", "--server", "--host", "0.0.0.0", "--port", "6930", "--workspace-root", "/workspace"]

@@ -1,0 +1,18 @@
+# For GPUs of AMD on Linux. Not loaded automatically; request it explicitly:
+#
+#   export SNAPLLM_RENDER_GROUP=$(getent group render | cut -d: -f3)
+#   docker compose -f docker-compose.yml -f docker-compose.rocm.yml up --build
+#
+# Requires the amdgpu driver on this computer. ROCm itself is in the image. Choose the
+# models folder with SNAPLLM_HOST_MODELS_PATH.
+services:
+  snapllm:
+    image: snapllm:rocm
+    build:
+      dockerfile: Dockerfile.rocm
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      # Members of this group may use the GPU. Its number differs between computers.
+      - "${SNAPLLM_RENDER_GROUP:?Set it to the number of the group render, see docker-compose.rocm.yml}"

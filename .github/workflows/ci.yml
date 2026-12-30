@@ -196,6 +196,42 @@ jobs:
           SNAPLLM_TEST_GPU: Vulkan0
         run: bash scripts/ci_http_tests.sh build_vulkan/bin/snapllm
 
+  rocm-linux:
+    # Builds for one kind of GPU, and starts without one: GitHub has none of AMD.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake curl git python3 hipblas-dev rocblas-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Configure
+        env:
+          HIPCXX: /opt/rocm/llvm/bin/clang
+          HIP_PATH: /opt/rocm
+        run: >-
+          cmake -S . -B build_rocm
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_ROCM=ON
+          -DGPU_TARGETS=gfx1100
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_rocm -j 4
+      - name: Contains ROCm
+        run: ldd build_rocm/bin/snapllm | grep libamdhip64
+      - name: C++ regression tests
+        run: ctest --test-dir build_rocm --output-on-failure -j 2
+      - name: Starts without a GPU
+        run: bash scripts/ci_smoke_test.sh build_rocm/bin/snapllm
+
   vulkan-windows:
     runs-on: windows-2022
     steps:
