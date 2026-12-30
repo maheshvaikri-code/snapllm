@@ -72,6 +72,7 @@
 #include "remote_servers.h"
 #include "alerts.h"
 #include "traces.h"
+#include "audit_forwarder.h"
 #include "guardrails.h"
 #include "tool_servers.h"
 #include "image_request.h"
@@ -266,6 +267,8 @@ private:
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     std::unique_ptr<traces::Exporter> traces_;
+    std::mutex audit_forwarding_changes_;
+    std::unique_ptr<audit_forward::Forwarder> audit_forwarder_;  // Its thread uses the logs and the names of keys
     std::unique_ptr<batches::Queue> batches_;  // Its threads use the ones above
     WorkspacePaths workspace_paths_;
     std::unique_ptr<httplib::Server> svr_;
@@ -552,6 +555,14 @@ private:
     void handle_traces_get(const httplib::Request& req, httplib::Response& res);
     void handle_traces_save(const httplib::Request& req, httplib::Response& res);
     void handle_traces_test(const httplib::Request& req, httplib::Response& res);
+
+    // Copies of the audit log elsewhere (server_audit.cpp)
+    void start_audit_forwarding(const std::filesystem::path& folder);
+    void handle_audit_forwarding_get(const httplib::Request& req, httplib::Response& res);
+    void handle_audit_forwarding_save(const httplib::Request& req, httplib::Response& res);
+    void handle_audit_forwarding_test(const httplib::Request& req, httplib::Response& res);
+    /// Id of who sent the request that this thread works on.
+    static std::string caller_id();
 
     // Alerts (server_alerts.cpp)
     alerts::Situation alert_situation() const;

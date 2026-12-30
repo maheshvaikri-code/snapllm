@@ -31,6 +31,7 @@ constexpr int64_t kErrorWindow = 600;
 constexpr uint64_t kManyErrors = 10;            ///< Failed requests in this window
 constexpr int64_t kErrorPause = 3600;           ///< Until the next alert about them
 constexpr int64_t kWrongKeysPause = 600;
+constexpr int64_t kSecondsNotForwarded = 300;   ///< Entries of the audit log
 constexpr int64_t kDay = 86400;
 constexpr size_t kMaxLimitAlerts = 20;          ///< At once. One more tells how many there are
 constexpr size_t kMaxSecurityAlerts = 5;        ///< Kept, since anybody can cause them
@@ -88,6 +89,9 @@ struct Situation {
     std::vector<ServerState> servers;           ///< Without those that are switched off
     uint64_t failed_requests = 0;               ///< Since the start
     std::vector<KeyEnd> keys{};                 ///< Those that expire
+    /// Seconds since the audit log could not be sent, or 0 if it can.
+    std::optional<int64_t> audit_failing{};     ///< Nothing until it was tried
+    bool audit_forwarded = false;               ///< Whether it is sent at all
 };
 
 /// Compares the situation with the one before, so that each problem is reported once.

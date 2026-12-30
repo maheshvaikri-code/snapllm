@@ -130,6 +130,23 @@ void check_servers() {
     assert(watch.look({}, 80, after(1200)).empty() && watch.lasting().empty());  // Removed
 }
 
+void check_audit_forwarding() {
+    Watch watch;
+    const auto look = [&](std::optional<int64_t> failing, int64_t time) {
+        Situation now;
+        now.audit_forwarded = true;
+        now.audit_failing = failing;
+        return types(watch.look(now, 80, after(time)));
+    };
+    assert(look(std::nullopt, 0).empty() && look(0, 10).empty() && look(200, 210).empty());
+    assert(look(300, 310) == Types{"audit.not_forwarded"} && look(900, 910).empty());
+    assert(look(std::nullopt, 920).empty());                        // Just after a restart
+    assert(look(1, 925).empty());
+    assert(look(0, 930) == Types{"audit.forwarded"} && look(0, 940).empty());
+    assert(look(300, 1300) == Types{"audit.not_forwarded"});
+    assert(watch.look({}, 80, after(1400)).empty() && watch.lasting().empty());  // Turned off
+}
+
 void check_errors() {
     Watch watch;
     const auto look = [&](uint64_t failed, int64_t time) { return types(watch.look({{}, {}, failed}, 80, after(time))); };
@@ -278,6 +295,7 @@ int main() {
     check_limits();
     check_key_ends();
     check_servers();
+    check_audit_forwarding();
     check_errors();
     check_webhooks();
     check_messages();

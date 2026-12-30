@@ -1761,6 +1761,7 @@ def check_backup(server, home):
         return done.returncode, done.stdout + done.stderr
 
     call("POST", "/api/v1/traces", {"url": "http://127.0.0.1:9", "headers": {"X-Key": "tool-secret"}}, ADMIN)
+    call("POST", "/api/v1/audit/forwarding", {"url": "http://127.0.0.1:9", "format": "splunk", "headers": {"X-Key": "tool-secret"}}, ADMIN)
     file = home / "test.snapbackup"
     check(run(server.env, "--backup", str(file), words="short")[0] == 1 and not file.exists(), "short passphrase")
     call("POST", "/api/v1/servers", {"name": "box", "url": "http://127.0.0.1:9", "api_key": "box-secret"}, ADMIN)
@@ -1780,6 +1781,8 @@ def check_backup(server, home):
         check(entry["has_api_key"] and "decrypted" not in entry["error"], "restored server", entry)
         traces = other.call("GET", "/api/v1/traces", key=ADMIN)[1]
         check(traces["headers"] == ["X-Key"] and traces["problem"] is None, "restored traces", traces)
+        copies = other.call("GET", "/api/v1/audit/forwarding", key=ADMIN)[1]
+        check(copies["headers"] == ["X-Key"] and copies["format"] == "splunk" and copies["problem"] is None, "restored forwarding", copies)
     finally:
         other.stop()
 
@@ -2720,6 +2723,176 @@ class Collector(Receiver):
                 return mine[0], mine[1:]
             time.sleep(0.05)
         return None, []
+
+
+class LogStore(Receiver):
+    """Stands in for a place that keeps copies of the audit log."""
+
+    def __init__(self, status=200, reply=b"{}"):
+        super().__init__()
+        self.status, self.reply = status, reply
+        self.base = self.url[:self.url.index("/hook")]
+
+    def entries(self, log="changes"):
+        """Those that were accepted as a list of JSON, without tests."""
+        return [e for path, _, body in list(self.got) if path == "/list" for e in json.loads(body) if e["log"] == log]
+
+    def until(self, done, seconds=20):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if done():
+                return True
+            time.sleep(0.05)
+        return False
+
+
+def check_audit_forwarding(binary, home):
+    """Copies of the audit log in another place."""
+    folder = home / "forwarding"
+    folder.mkdir()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+    path, store, second = "/api/v1/audit/forwarding", LogStore(), LogStore(reply=b'{"text":"Success","code":0}')
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+
+    def call(target, body=None, key=ADMIN, method="POST"):
+        return server.call(method, target, body, key)[:2]
+
+    def state():
+        return call(path, method="GET")[1]
+
+    def make(name):
+        return call("/api/v1/keys", {"name": name})[1]["api_key"]
+
+    def arrived(target, where=store):
+        return where.until(lambda: any(target in body.decode() for _, _, body in list(where.got)))
+
+    try:
+        operator = call("/api/v1/keys", {"name": "Before", "role": "operator"})[1]["api_key"]
+        for method, target in (("GET", path), ("POST", path), ("POST", path + "/test")):
+            check(call(target, {}, None, method)[0] == 401 and call(target, {}, operator, method)[0] == 403, "only admins", target)
+        check(state()["enabled"] is False and state()["sends_to"] is None and state()["waiting"] == 0, "off at first", state())
+        check("address" in call(path + "/test")[1]["problem"], "a test without an address")
+        for bad in ([], {"enabled": True}, {"enabled": 1}, {"url": "localhost"}, {"url": "http://localhost/?key=a"}, {"url": 5}, {"format": "syslog"}, {"format": 1},
+                    {"headers": []}, {"headers": {"a": 5}}, {"headers": {"Host": "x"}}, {"headers": {"a": "b\r\nc: d"}}, {"x": 1}):
+            check(call(path, bad)[0] == 400, "bad settings", bad)
+        status, saved = call(path, {"enabled": True, "format": "json", "url": store.base + "/list", "headers": {"X-Key": "tool-secret"}})
+        check(status == 200 and saved["headers"] == ["X-Key"] and saved["sends_to"] == store.base + "/list", "settings", saved)
+        check(call(path, {"url": second.base})[0] == 400, "headers do not go to another server")
+        check(call(path + "/test")[1]["problem"] is None and store.got[-1][1]["X-Key"] == "tool-secret", "a test")
+
+        secret = make("First")
+        check(arrived("First"), "a change arrives", state())
+        first = store.entries()
+        check(not any(e["target"].startswith("Before") for e in first), "begins with the next entry", first)
+        entry = next(e for e in first if e["action"] == "key.create")
+        check(entry["actor"] == "admin" and entry["actor_name"] and entry["status"] == 201 and entry["address"] == "127.0.0.1" and
+              entry["request_id"].startswith("req_") and entry["service"] == "snapllm" and entry["host"], "what an entry has", entry)
+
+        # The other side is away, and SnapLLM starts again in the meantime
+        store.status = 503
+        make("Away one")
+        check(store.until(lambda: "503" in (state()["problem"] or "") and state()["waiting"] >= 1), "a problem is shown", state())
+        make("Away two")
+        server.stop()
+        store.got.clear()
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        make("Away three")
+        check("503" in call(path + "/test")[1]["problem"], "a test that does not arrive")
+        store.got.clear()
+        store.status = 200
+        call(path + "/test")          # Also sends at once what is waiting
+        check(arrived("Away three") and store.until(lambda: state()["waiting"] == 0), "all arrive later", state())
+        targets = [e["target"] for e in store.entries()]
+        check(all(any(name in target for target in targets) for name in ("Away one", "Away two", "Away three")), "nothing is lost", targets)
+        numbers = [e["number"] for e in first + store.entries()]
+        check(numbers == list(range(numbers[0], numbers[0] + len(numbers))) and state()["lost"] == 0, "numbers without a gap", numbers)
+        text = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
+        check("snapllm_audit_entries_waiting 0" in text and "snapllm_audit_entries_lost_total 0" in text, "metrics")
+
+        # To another place: the old one gets to know it, and the new one goes on where the old one ended
+        status, saved = call(path, {"format": "splunk", "url": second.base, "headers": {"Authorization": "Splunk tool-secret"}})
+        check(status == 200 and saved["sends_to"] == second.base + "/services/collector/event", "another place", saved)
+        last = store.entries()[-1]
+        check(last["action"] == "audit_forwarding.end" and last["actor"] == "admin", "the old place knows that it ends", last)
+        check(second.until(lambda: second.got), "the new place")
+        event = json.loads(second.got[0][2].decode().splitlines()[0])
+        check(event["event"]["action"] == "audit_forwarding.save" and event["event"]["number"] == last["number"] + 1 and
+              second.got[0][1]["Authorization"] == "Splunk tool-secret" and abs(event["time"] - time.time()) < 60, "goes on", event)
+
+        # While it is off, entries wait
+        call(path, {"enabled": False})
+        check("audit_forwarding.end" in second.got[-1][2].decode(), "turned off")
+        seen = len(second.got)
+        make("While off")
+        time.sleep(1.5)
+        check(len(second.got) == seen and state()["waiting"] >= 1, "nothing is sent", state())
+        check("snapllm_audit_entries" not in server.call("GET", "/api/v1/metrics", key=ADMIN)[1], "no metrics while it is off")
+        call(path, {"enabled": True})
+        check(arrived("While off", second), "sent when it is on again")
+
+        # Elasticsearch, which may refuse single entries
+        second.reply = b'{"errors":false,"items":[]}'
+        call(path, {"format": "elasticsearch"})
+        make("Elastic")
+        check(arrived("Elastic", second), "Elasticsearch", state())
+        target, _, body = second.got[-1]
+        lines = body.decode().split("\n")
+        check(target.startswith("/logs-snapllm-default/_bulk?") and lines[-1] == "" and len(lines) % 2 == 1 and "_id" in json.loads(lines[0])["create"], "bulk", (target, lines))
+        call(path, {"format": "opentelemetry"})
+        second.reply = b'{"partialSuccess":{"rejectedLogRecords":"1"}}'
+        make("Otel")
+        check(arrived("Otel", second) and second.got[-1][0] == "/v1/logs" and "resourceLogs" in json.loads(second.got[-1][2]), "OpenTelemetry")
+        check(second.until(lambda: state()["lost"] >= 1) and "did not accept" in state()["problem"], "refused entries", state())
+
+        # An answer that is too large is sent in parts; here even one entry is too much
+        second.reply, second.status = b"", 413
+        make("Large one")
+        check(second.until(lambda: "413" in (state()["problem"] or "")), "too large", state())
+        second.status = 200
+        make("Large two")
+        call(path + "/test")
+        check(second.until(lambda: state()["waiting"] == 0), "sent after all", state())
+
+        # The last ones are sent at the end
+        make("The last")
+        server.stop()
+        if os.name != "nt":  # There, the test can only end the process at once
+            check(arrived("The last", second), "sent before the end")
+
+        # Somebody changes the files to hide something
+        log = folder / "audit.log"
+        changed = log.read_text().replace("Away one", "Away xxx")
+        log.write_text(changed)
+        positions = folder / "audit_forwarding.state"
+        kept = json.loads(positions.read_text())
+        kept["positions"]["changes"]["number"] += 1000
+        positions.write_text(json.dumps(kept))
+        second.got.clear()
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        check(arrived("The last", second), "positions that were changed do not count", state())
+        sent = b"".join(body for _, _, body in second.got)
+        check(b"First" in sent and b"Away xxx" not in sent and state()["lost"] >= 1, "a changed entry is not sent", state())
+
+        known = b"".join(body for _, _, body in store.got + second.got)
+        check(b"tool-secret" not in known and secret.encode() not in known and operator.encode() not in known and ADMIN.encode() not in known, "no keys")
+        saved = (folder / "audit_forwarding.json").read_text()
+        check("tool-secret" not in saved and "Authorization" not in saved, "headers are encrypted", saved)
+        check("tool-secret" not in json.dumps(call("/api/v1/audit", method="GET")[1]), "no keys in the log itself")
+        check(call("/api/v1/audit/check", method="GET")[1]["logs"][1]["problems"] == [], "the log of tools has not begun")
+
+        second.stop()
+        call("/api/v1/keys", {"name": "Nobody listens"})
+        started = time.time()
+    finally:
+        server.stop()
+    check(time.time() - started < 10, "the server stops quickly")
+    (folder / "audit_forwarding.json").write_text('{"version": 99}')
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+    try:
+        check("newer version" in state()["problem"] and call(path, {"enabled": False})[0] == 400, "unreadable settings are kept")
+    finally:
+        server.stop()
+    store.stop()
 
 
 def check_traces(binary, home):
@@ -5047,6 +5220,7 @@ def main():
         check_first_start(binary, home)
         check_alerts(binary, home)
         check_traces(binary, home)
+        check_audit_forwarding(binary, home)
         check_guardrails(binary, home)
         check_speech(binary, home)
         check_tool_servers(binary, home)
@@ -5075,7 +5249,8 @@ def main():
               b"client-secret" not in stored and b"token-in-path" not in stored and b"tool-secret" not in stored and b"tool-server-secret" not in stored and b"whsec_" not in stored, "no secrets or prompts on disk")
         if os.name != "nt":
             for name in ("keys.json", "usage.json", "servers.json", "sign_on.json", "audit.log", "encryption_key", "alerts.json",
-                         "alerts_state.json", "guardrails.json", "traces.json", "tool_servers.json"):
+                         "alerts_state.json", "guardrails.json", "traces.json", "tool_servers.json",
+                         "audit_forwarding.json", "audit_forwarding.state"):
                 for path in home.rglob(name):
                     check(path.stat().st_mode & 0o077 == 0, "private file", path)
         if model:

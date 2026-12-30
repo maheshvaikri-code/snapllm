@@ -34,6 +34,9 @@ set(SNAPLLM_SOURCES
     alerts.cpp                  # Looks for problems and reports them to webhooks
     backup.cpp                  # Backup and restore
     audit_log.cpp               # Changes to the server and refused keys
+    audit_format.cpp            # What its entries look like for other programs
+    audit_forwarder.cpp         # Sends them, for example to Splunk
+    server_audit.cpp            # Endpoints for that
     chat_engine.cpp             # Several chats with one model at the same time
     document_search.cpp         # Passages of documents that fit a question
     document_store.cpp          # Collections of documents on disk
@@ -449,6 +452,8 @@ if(BUILD_TESTING)
         alert_rules.cpp
         guardrails.cpp
         backup.cpp
+        audit_format.cpp
+        audit_log.cpp
         trace_format.cpp
         document_keys.cpp
         load_balancing.cpp
@@ -551,6 +556,32 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME trace_format COMMAND snapllm_trace_format_test)
+
+    add_executable(snapllm_audit_format_test
+        ${CMAKE_SOURCE_DIR}/tests/audit_format_test.cpp
+        alert_rules.cpp
+        audit_format.cpp
+        audit_log.cpp
+        trace_format.cpp
+        remote_address.cpp
+        server_limits.cpp
+    )
+    target_include_directories(snapllm_audit_format_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/external
+        ${CMAKE_SOURCE_DIR}/external/llama.cpp/vendor/hash/sha256
+    )
+    target_link_libraries(snapllm_audit_format_test PRIVATE
+        snapllm_server_security snapllm_encryption vendor::hash)
+    if(WIN32)
+        target_link_libraries(snapllm_audit_format_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_audit_format_test PRIVATE pthread)
+    endif()
+    target_compile_options(snapllm_audit_format_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
+    )
+    add_test(NAME audit_format COMMAND snapllm_audit_format_test)
 
     add_executable(snapllm_guardrails_test
         ${CMAKE_SOURCE_DIR}/tests/guardrails_test.cpp

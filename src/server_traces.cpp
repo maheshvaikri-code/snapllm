@@ -40,19 +40,12 @@ bool read_settings(const json& body, traces::Settings& settings, std::string& er
             settings.url = value.get<std::string>();
         } else if (field == "percent" && value.is_number_integer() && value >= 1 && value <= 100) {
             settings.percent = value.get<int>();
-        } else if (field == "headers" && value.is_object()) {
-            settings.headers.clear();
-            settings.unreadable_headers.clear();
-            for (const auto& [name, text] : value.items()) {
-                if (!text.is_string()) {
-                    error = "The values in 'headers' must be texts";
-                    return false;
-                }
-                settings.headers[name] = text.get<std::string>();
-            }
-        } else if (field == "enabled" || field == "url" || field == "percent" || field == "headers") {
+        } else if (field == "headers") {
+            error = traces::change_headers(value, settings.headers, settings.unreadable_headers);
+            if (!error.empty()) return false;
+        } else if (field == "enabled" || field == "url" || field == "percent") {
             error = "'" + field + "' must be " + (field == "enabled" ? "a boolean" : field == "url" ? "a string"
-                : field == "percent" ? "a whole number from 1 to 100" : "an object");
+                : "a whole number from 1 to 100");
             return false;
         } else {
             error = "Unknown field '" + field.substr(0, 100) + "'";

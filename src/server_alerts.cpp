@@ -119,6 +119,16 @@ alerts::Situation SnapLLMServer::alert_situation() const {
         }
     }
     now.failed_requests = model_failures_.load();
+    if (audit_forwarder_ && audit_forwarder_->settings().enabled) {
+        const auto status = audit_forwarder_->status();
+        now.audit_forwarded = true;
+        if (status.failing_since) {
+            const auto lasted = std::chrono::steady_clock::now() - *status.failing_since;
+            now.audit_failing = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::seconds>(lasted).count());
+        } else if (status.last_success > 0) {
+            now.audit_failing = 0;
+        }
+    }
     return now;
 }
 

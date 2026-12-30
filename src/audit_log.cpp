@@ -18,19 +18,6 @@ using json = nlohmann::json;
 
 constexpr size_t kMaximumTargetBytes = 300;
 
-std::string utc_time() {
-    const std::time_t now = std::time(nullptr);
-    std::tm parts{};
-#ifdef _WIN32
-    gmtime_s(&parts, &now);
-#else
-    gmtime_r(&now, &parts);
-#endif
-    char text[32];
-    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &parts);
-    return text;
-}
-
 // The checksum is the last field, and covers everything before it byte for byte
 constexpr std::string_view kCheckField = ",\"check\":\"";
 constexpr size_t kCheckBytes = 44;  // 32 bytes as base64
@@ -50,12 +37,6 @@ std::optional<std::string_view> before_checksum(std::string_view line) {
     return line.substr(0, line.size() - kTail);
 }
 
-struct Numbered {
-    std::string series;
-    uint64_t number = 0;
-    std::string time;
-};
-
 bool has_checksum(const encryption::Key& key, std::string_view line) {
     const auto text = before_checksum(line);
     if (!text) return false;
@@ -72,13 +53,21 @@ bool is_unprotected(std::string_view line) {
     return item.is_object() && !item.contains("check") && !item.contains("number");
 }
 
+AuditEntry entry_of(const json& item) {
+    const auto text = [&item](const char* field) {
+        return item.contains(field) && item[field].is_string() ? item[field].get<std::string>() : std::string();
+    };
+    const int status = item.contains("status") && item["status"].is_number_integer() ? item["status"].get<int>() : 0;
+    return {text("time"), text("action"), text("target"), text("actor"), text("address"), text("request_id"), status};
+}
+
 /// Nothing if the line is not as it was written.
-std::optional<Numbered> read_checked(const encryption::Key& key, std::string_view line) {
+std::optional<AuditLog::Kept> read_checked(const encryption::Key& key, std::string_view line) {
     if (!has_checksum(key, line)) return std::nullopt;
     const json item = json::parse(line, nullptr, false);
     if (!item.is_object() || !item.contains("number") || !item["number"].is_number_unsigned() || !item.contains("series") ||
         !item["series"].is_string() || !item.contains("time") || !item["time"].is_string()) return std::nullopt;
-    return Numbered{item["series"].get<std::string>(), item["number"].get<uint64_t>(), item["time"].get<std::string>()};
+    return AuditLog::Kept{entry_of(item), item["series"].get<std::string>(), item["number"].get<uint64_t>()};
 }
 
 std::string read_file(const std::filesystem::path& path) {
@@ -97,6 +86,19 @@ std::vector<std::string_view> lines_of(std::string_view text) {
 }
 
 }  // namespace
+
+std::string audit_time() {
+    const std::time_t now = std::time(nullptr);
+    std::tm parts{};
+#ifdef _WIN32
+    gmtime_s(&parts, &now);
+#else
+    gmtime_r(&now, &parts);
+#endif
+    char text[32];
+    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &parts);
+    return text;
+}
 
 AuditLog::AuditLog(std::filesystem::path path, KeySource key, uintmax_t max_file_bytes)
     : path_(std::move(path)), key_(std::move(key)), max_file_bytes_(max_file_bytes) {}
@@ -156,17 +158,22 @@ void AuditLog::save_state() {
     state_saved_ = security::write_private_file(beside(kState), with_checksum(*secret_, item.dump()) + "\n");
 }
 
+std::optional<AuditLog::Kept> AuditLog::latest_kept() const {
+    for (const auto& path : files()) {
+        const std::string text = read_file(path);
+        const auto lines = lines_of(text);
+        for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
+            if (auto entry = read_checked(*secret_, *line)) return entry;
+        }
+    }
+    return std::nullopt;
+}
+
 void AuditLog::begin() {
     started_ = true;
     const auto saved = read_state();
     auto paths = files();
-    std::optional<Numbered> latest;
-    for (const auto& path : paths) {
-        const std::string text = read_file(path);
-        const auto lines = lines_of(text);
-        for (auto line = lines.rbegin(); line != lines.rend() && !latest; ++line) latest = read_checked(*secret_, *line);
-        if (latest) break;
-    }
+    const auto latest = latest_kept();
     if (saved && latest && latest->series == saved->series) {
         state_ = *saved;
         state_.last = (std::max)(state_.last, latest->number);
@@ -174,7 +181,7 @@ void AuditLog::begin() {
         return;
     }
     // The beginning, as it is now
-    std::optional<Numbered> first;
+    std::optional<Kept> first;
     state_ = {};
     std::reverse(paths.begin(), paths.end());
     for (const auto& path : paths) {
@@ -189,11 +196,11 @@ void AuditLog::begin() {
         state_.series = latest->series;
         state_.last = latest->number;
         state_.first = first->number;
-        state_.since = first->time;
+        state_.since = first->entry.time;
         state_.start_unknown = true;
     } else {
         state_.series = encryption::to_base64(encryption::random_bytes(9));
-        state_.since = utc_time();
+        state_.since = audit_time();
         state_.restarted = saved.has_value();
     }
     save_state();
@@ -237,6 +244,12 @@ void AuditLog::start_new_file() {
 }
 
 bool AuditLog::add(AuditEntry entry) {
+    const bool written = write(std::move(entry));
+    if (listener_) listener_();
+    return written;
+}
+
+bool AuditLog::write(AuditEntry entry) {
     if (entry.target.size() > kMaximumTargetBytes) entry.target.resize(kMaximumTargetBytes);
     json item = {
         {"action", entry.action}, {"target", entry.target},
@@ -244,7 +257,7 @@ bool AuditLog::add(AuditEntry entry) {
         {"status", entry.status}};
 
     std::lock_guard<std::mutex> lock(mutex_);
-    item["time"] = utc_time();
+    item["time"] = entry.time = audit_time();
     const bool with_key = load_key(true);
     if (with_key) {
         if (!started_) begin();
@@ -252,6 +265,8 @@ bool AuditLog::add(AuditEntry entry) {
         item["series"] = state_.series;
         // Counted even if it cannot be written, so that a check notices the gap
         item["number"] = ++state_.last;
+        recent_.push_back({std::move(entry), state_.series, state_.last});
+        if (recent_.size() > kRecent) recent_.pop_front();
     }
     std::string line = item.dump(-1, ' ', false, json::error_handler_t::replace);
     if (with_key) line = with_checksum(*secret_, std::move(line));
@@ -286,14 +301,7 @@ std::vector<AuditEntry> AuditLog::latest(size_t count, const Filter& fits) const
         for (auto line = lines.rbegin(); line != lines.rend() && result.size() < count; ++line) {
             const json item = json::parse(*line, nullptr, false);
             if (!item.is_object()) continue;  // Cut off by a crash
-            const auto text = [&item](const char* field) {
-                return item.contains(field) && item[field].is_string() ? item[field].get<std::string>()
-                                                                       : std::string();
-            };
-            const int status = item.contains("status") && item["status"].is_number_integer()
-                ? item["status"].get<int>() : 0;
-            AuditEntry entry{text("time"), text("action"), text("target"), text("actor"),
-                             text("address"), text("request_id"), status};
+            AuditEntry entry = entry_of(item);
             if (!fits || fits(entry)) result.push_back(std::move(entry));
         }
     }
@@ -384,7 +392,7 @@ AuditCheck AuditLog::check() const {
             last = entry->number;
             if (state && current == state->series) end = last;
             result.last_number = entry->number;
-            result.last_time = entry->time;
+            result.last_time = entry->entry.time;
             ++result.good;
         }
     }
@@ -400,6 +408,94 @@ AuditCheck AuditLog::check() const {
             result.problems.insert(result.problems.begin(), {Kind::Missing, state->earlier - result.earlier, ""});
             ++result.problem_count;
         }
+    }
+    return result;
+}
+
+AuditLog::Position AuditLog::last_position() const {
+    if (started_) return {state_.series, state_.last};
+    if (!found_end_) {
+        found_end_.emplace();
+        if (const auto latest = latest_kept()) {
+            *found_end_ = {latest->series, latest->number};
+            const auto saved = read_state();
+            if (saved && saved->series == latest->series) found_end_->number = (std::max)(latest->number, saved->last);
+        }
+    }
+    return *found_end_;
+}
+
+AuditLog::Position AuditLog::end() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return load_key(false) ? last_position() : Position{};
+}
+
+AuditLog::Following AuditLog::after(const Position& position, size_t count) const {
+    Following result;
+    const auto take = [&](Kept entry) {
+        result.missing += entry.number - 1 - (entry.series == result.end.series ? result.end.number : 0);
+        result.end = {entry.series, entry.number};
+        result.entries.push_back(std::move(entry));
+    };
+    std::vector<std::string> contents;  // The oldest first
+    std::vector<Kept> recent;
+    Position last;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!load_key(false)) {
+            std::error_code ignored;
+            result.end = position;
+            result.no_key = std::filesystem::exists(path_, ignored);
+            return result;
+        }
+        last = last_position();
+        // Otherwise a number that is too high would hold back everything until the log gets there
+        if (position.series != last.series || position.number <= last.number) result.end = position;
+        if (result.end == last) return result;
+        const auto next = std::find_if(recent_.begin(), recent_.end(), [&](const Kept& entry) {
+            return entry.series != result.end.series || entry.number > result.end.number;
+        });
+        const auto room = static_cast<std::ptrdiff_t>((std::min)(count, static_cast<size_t>(recent_.end() - next)));
+        recent.assign(next, next + room);
+        // From memory if nothing is between. Nobody can change it there
+        if (!recent.empty() && recent.front().series == result.end.series && recent.front().number == result.end.number + 1) {
+            for (auto& entry : recent) take(std::move(entry));
+            return result;
+        }
+        for (const auto& path : files()) contents.push_back(read_file(path));
+    }
+    std::reverse(contents.begin(), contents.end());
+
+    const Position from = result.end;
+    bool found = from.series.empty();
+    std::map<std::string, uint64_t> highest;  // A copy of an old entry is not a new one
+    std::vector<Kept> kept;
+    const auto read = [&] {
+        for (const auto& content : contents) {
+            for (const auto line : lines_of(content)) {
+                auto entry = read_checked(*secret_, line);
+                if (!entry) continue;
+                if (!recent.empty() && entry->series == recent.front().series && entry->number >= recent.front().number) return;
+                if (!found && entry->series == from.series) {
+                    found = true;
+                    kept.clear();  // These were before it
+                }
+                uint64_t& number = highest[entry->series];
+                if (entry->number <= number) continue;
+                number = entry->number;
+                if (entry->series == from.series && entry->number <= from.number) continue;
+                kept.push_back(std::move(*entry));
+                if (found && kept.size() >= count) return;
+            }
+        }
+    };
+    read();
+    if (kept.empty()) kept = std::move(recent);
+    if (kept.size() > count) kept.resize(count);
+    for (auto& entry : kept) take(std::move(entry));
+    if (result.entries.empty()) {
+        if (last.number > 0) result.missing = last.number - (last.series == from.series ? from.number : 0);
+        result.end = last;
     }
     return result;
 }

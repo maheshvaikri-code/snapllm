@@ -21,6 +21,8 @@
 - Add the route modes Cheapest and Fastest. They choose the model with the lowest price, or with the quickest replies lately.
 - Search the audit log by person, subject, result and period, and export it as CSV. Its entries have checksums, and Check for
   tampering on the Audit Log page finds entries that were changed, removed or added.
+- Send new entries of the audit log to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry collectors or other programs. While
+  the other place is away, entries wait in the log. Set it up on the Audit Log page.
 - Add SCIM: login providers such as Okta and Microsoft Entra report who has left. These people lose their sessions and personal keys
   at once, and their batches wait. Turn it on under When somebody leaves on the Single Sign-On page. Earlier versions of SnapLLM do not
   read the sign-on settings then, because they would let these people in.

@@ -549,6 +549,17 @@ data: [DONE]`,
   -d '{"enabled": true, "url": "http://localhost:4318"}'`,
     },
     {
+      method: 'POST',
+      path: '/api/v1/audit/forwarding',
+      description: 'Send new entries of the audit log to another place (admin key needed). format is opentelemetry, splunk, elasticsearch or json. While the place is away or this is off, entries wait in the log. GET shows the settings and how many were sent, wait or were lost; POST /api/v1/audit/forwarding/test sends a test.',
+      requestBody: JSON.stringify({ enabled: true, format: 'splunk', url: 'https://splunk.example.com:8088', headers: { Authorization: 'Splunk token-of-the-collector' } }, null, 2),
+      responseBody: JSON.stringify({ status: 'success', enabled: true, format: 'splunk', url: 'https://splunk.example.com:8088', headers: ['Authorization'], sends_to: 'https://splunk.example.com:8088/services/collector/event' }, null, 2),
+      curlExample: `curl -X POST ${serverUrl}/api/v1/audit/forwarding \\
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"enabled": true, "format": "opentelemetry", "url": "http://localhost:4318"}'`,
+    },
+    {
       method: 'GET',
       path: '/api/v1/audit',
       description: 'Who changed settings, keys, routes and models, and wrong API keys; newest first. Search with text, action, result, from and to; add format=csv for a spreadsheet. /api/v1/audit/check tells whether the log was changed. Needs the role viewer or higher.',

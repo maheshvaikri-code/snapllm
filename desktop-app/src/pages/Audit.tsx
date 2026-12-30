@@ -7,6 +7,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Download, ScrollText, ShieldCheck } from 'lucide-react';
 import { checkAudit, getAudit, getAuditCsv, handleApiError, type AuditCheck, type AuditEntry, type AuditProblem } from '../lib/api';
+import { useMe } from '../lib/roles';
+import AuditForwardingCard from '../components/AuditForwardingCard';
 import { Alert, Badge, Button, Card, EmptyState, Input, Select, Spinner } from '../components/ui';
 
 const ACTIONS: Record<string, string> = {
@@ -25,6 +27,8 @@ const ACTIONS: Record<string, string> = {
   'saved_replies.clear': 'Deleted saved answers',
   'alerts.save': 'Changed when limits are reported',
   'traces.save': 'Changed where traces are sent',
+  'audit_forwarding.save': 'Changed where the audit log is copied to',
+  'audit_forwarding.end': 'Ended copying the audit log to a place',
   'webhook.create': 'Added a webhook',
   'webhook.update': 'Changed a webhook',
   'webhook.delete': 'Deleted a webhook',
@@ -64,7 +68,7 @@ const ACTIONS: Record<string, string> = {
 /** The first part of the action */
 const SUBJECTS = [
   ['', 'Everything'], ['access', 'Refused API keys'], ['key', 'API keys'], ['personal_key', 'Personal API keys'], ['sign_in', 'Sign-ins'],
-  ['person', 'People'], ['scim', 'Reports of the login provider'], ['team', 'Teams'], ['config', 'Settings'], ['route', 'Routes'],
+  ['person', 'People'], ['scim', 'Reports of the login provider'], ['team', 'Teams'], ['config', 'Settings'], ['audit_forwarding', 'Copies of this log'], ['route', 'Routes'],
   ['server', 'Servers'], ['tool_server', 'Tool servers'], ['tool', 'Used tools'], ['model', 'Models'], ['backup', 'Backups'],
 ].map(([value, label]) => ({ value, label }));
 const RESULTS = [
@@ -139,6 +143,7 @@ function CheckResult({ check, onClose }: { check: AuditCheck; onClose: () => voi
 }
 
 export default function Audit() {
+  const role = useMe()?.role;
   const [limit, setLimit] = useState('100');
   const [text, setText] = useState('');
   const [action, setAction] = useState('');
@@ -198,6 +203,7 @@ export default function Audit() {
           </Button>
         </div>
       </div>
+      {role === 'admin' && <AuditForwardingCard />}
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-64">
           <Input label="Search" type="search" maxLength={100} placeholder="Name, address or request" value={text} onChange={(event) => setText(event.target.value)} />

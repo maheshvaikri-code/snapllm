@@ -32,4 +32,4 @@ of the oldest entry that is kept, the number of entries from before this feature
 - Somebody can remove the log and its state, or put a log without checksums there. It then looks new. The check shows since when
   the log is protected, so that this can be compared.
 - If two servers use the same config folder, their entries have the same numbers, which the check reports.
-- Entries are not sent to another system. Export them, or collect `audit.log` with another program.
+- Copies in another place are a decision of their own, see ADR 024.

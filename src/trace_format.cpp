@@ -47,12 +47,6 @@ json value_of(const json& value) {
     return {{"stringValue", value}};
 }
 
-json attributes_of(const json& attributes) {
-    json list = json::array();
-    for (const auto& [key, value] : attributes.items()) list.push_back({{"key", key}, {"value", value_of(value)}});
-    return list;
-}
-
 /// Names that belong to the request itself could change where or how it goes.
 bool is_usable_header(const std::string& name) {
     static constexpr std::string_view kReserved[] = {"host", "content-length", "content-type", "transfer-encoding",
@@ -72,6 +66,12 @@ json common_json(const Settings& settings) {
 }
 
 }  // namespace
+
+json attributes_of(const json& attributes) {
+    json list = json::array();
+    for (const auto& [key, value] : attributes.items()) list.push_back({{"key", key}, {"value", value_of(value)}});
+    return list;
+}
 
 std::optional<Parent> parse_parent(std::string_view header) {
     // 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
@@ -140,11 +140,16 @@ std::string endpoint(const std::string& url) {
 std::string check(const Settings& settings) {
     if (settings.percent < 1 || settings.percent > 100) return "'percent' must be a whole number from 1 to 100";
     if (settings.enabled && settings.url.empty()) return "Enter the address of your monitoring tool";
+    return check_destination(settings.url, settings.headers, "http://localhost:4318");
+}
+
+std::string check_destination(const std::string& url, const Headers& headers, const std::string& example) {
     // The address is shown and not encrypted
-    if (settings.url.find('?') != std::string::npos) return "The address cannot have a '?'. Enter keys as headers";
-    if (!settings.url.empty() && endpoint(settings.url).empty()) return "The address must look like http://localhost:4318";
-    if (settings.headers.size() > kMaxHeaders) return "There can be at most " + std::to_string(kMaxHeaders) + " headers";
-    for (const auto& [name, value] : settings.headers) {
+    if (url.find('?') != std::string::npos) return "The address cannot have a '?'. Enter keys as headers";
+    std::string ignored;
+    if (!url.empty() && !alerts::split_address(url, ignored)) return "The address must look like " + example;
+    if (headers.size() > kMaxHeaders) return "There can be at most " + std::to_string(kMaxHeaders) + " headers";
+    for (const auto& [name, value] : headers) {
         if (!is_usable_header(name)) return "One of the headers has a name that cannot be used";
         const bool plain = std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
         if (value.empty() || value.size() > kMaxHeaderBytes || !plain || value.front() == ' ' || value.back() == ' ') {
@@ -152,6 +157,38 @@ std::string check(const Settings& settings) {
         }
     }
     return {};
+}
+
+std::string change_headers(const json& value, Headers& headers, std::string& unreadable) {
+    if (!value.is_object()) return "'headers' must be an object";
+    headers.clear();
+    unreadable.clear();
+    for (const auto& [name, text] : value.items()) {
+        if (!text.is_string()) return "The values in 'headers' must be texts";
+        headers[name] = text.get<std::string>();
+    }
+    return {};
+}
+
+void read_headers(const json& file, encryption::SecretBox& secrets, const char* context, Headers& headers, std::string& unreadable) {
+    if (file.contains("headers")) {
+        headers = file["headers"].get<Headers>();
+    } else if (const std::string sealed = file.value("encrypted_headers", ""); !sealed.empty()) {
+        if (const auto plain = secrets.open(sealed, context)) headers = json::parse(*plain).get<Headers>();
+        else unreadable = sealed;
+    }
+}
+
+bool write_headers(json& file, encryption::SecretBox& secrets, const char* context, const Headers& headers,
+                   const std::string& unreadable, std::string& error) {
+    if (!headers.empty()) {
+        const auto sealed = secrets.seal(json(headers).dump(), context, error);
+        if (!sealed) return false;
+        file["encrypted_headers"] = *sealed;
+    } else if (!unreadable.empty()) {
+        file["encrypted_headers"] = unreadable;  // Its key may come back
+    }
+    return true;
 }
 
 Settings read(const std::string& text, encryption::SecretBox& secrets) {
@@ -162,15 +199,7 @@ Settings read(const std::string& text, encryption::SecretBox& secrets) {
         settings.enabled = file.at("enabled").get<bool>();
         settings.url = file.at("url").get<std::string>();
         settings.percent = file.at("percent").get<int>();
-        if (file.contains("headers")) {
-            settings.headers = file["headers"].get<std::map<std::string, std::string>>();
-        } else if (const std::string sealed = file.value("encrypted_headers", ""); !sealed.empty()) {
-            if (const auto plain = secrets.open(sealed, kContext)) {
-                settings.headers = json::parse(*plain).get<std::map<std::string, std::string>>();
-            } else {
-                settings.unreadable_headers = sealed;
-            }
-        }
+        read_headers(file, secrets, kContext, settings.headers, settings.unreadable_headers);
         if (!check(settings).empty()) throw std::runtime_error("");
         return settings;
     } catch (const std::exception&) {
@@ -180,13 +209,7 @@ Settings read(const std::string& text, encryption::SecretBox& secrets) {
 
 std::optional<std::string> write(const Settings& settings, encryption::SecretBox& secrets, std::string& error) {
     json file = common_json(settings);
-    if (!settings.headers.empty()) {
-        const auto sealed = secrets.seal(json(settings.headers).dump(), kContext, error);
-        if (!sealed) return std::nullopt;
-        file["encrypted_headers"] = *sealed;
-    } else if (!settings.unreadable_headers.empty()) {
-        file["encrypted_headers"] = settings.unreadable_headers;  // Its key may come back
-    }
+    if (!write_headers(file, secrets, kContext, settings.headers, settings.unreadable_headers, error)) return std::nullopt;
     return file.dump(2) + "\n";
 }
 

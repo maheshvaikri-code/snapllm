@@ -131,6 +131,9 @@ path method description
 /api/v1/people/{id} POST "Block or unblock a person: blocked (admin)"
 /api/v1/audit GET "Who changed what, and wrong API keys; ?limit=1..1000, text, action, result, from, to, format=csv (role viewer)"
 /api/v1/audit/check GET "Whether entries of the audit log were changed, removed or added (role viewer)"
+/api/v1/audit/forwarding GET "Where new entries of the audit log are sent, and how many wait or were lost (admin key)"
+/api/v1/audit/forwarding POST "Send new entries elsewhere: enabled, format=opentelemetry|splunk|elasticsearch|json, url, headers (admin key)"
+/api/v1/audit/forwarding/test POST "Send a test entry now (admin key)"
 /api/v1/metrics GET "Counters in the text format of Prometheus (role viewer)"
 /api/v1/usage GET "Usage per day, key, model and team; ?days= or ?from=&to=, ?key_id=, ?team_id=, ?format=csv"
 

@@ -33,6 +33,83 @@ void write_lines(const fs::path& path, const std::vector<std::string>& lines) {
     for (const auto& line : lines) output << line << "\n";
 }
 
+/// Copies the log elsewhere as the forwarder does.
+void check_following(const fs::path& folder) {
+    encryption::Key secret;
+    secret.bytes.fill(9);
+    const AuditLog::KeySource key = [&](bool, std::string&) { return std::optional<encryption::Key>(secret); };
+    const fs::path path = folder / "followed.log";
+    const auto targets = [](const AuditLog::Following& found) {
+        std::string text;
+        for (const auto& kept : found.entries) text += kept.entry.target;
+        return text;
+    };
+    AuditLog::Position middle;
+    {
+        AuditLog log(path, key);
+        check(log.end() == AuditLog::Position{} && log.after({}, 10).entries.empty() && !log.after({}, 10).no_key, "nothing to copy");
+        check(log.check().problem_count == 0, "asking for the end does not begin the log");
+        int calls = 0;
+        log.on_add([&] { ++calls; });
+        for (const char* name : {"a", "b", "c", "d", "e"}) log.add(entry(name));
+        check(calls == 5, "tells about new entries");
+        const auto first = log.after({}, 2);
+        check(targets(first) == "ab" && first.missing == 0 && first.end.number == 2 && first.entries[0].entry.status == 201, "the oldest first");
+        middle = first.end;
+        check(targets(log.after(middle, 10)) == "cde" && log.after(middle, 10).end == log.end(), "goes on");
+        check(log.after(log.end(), 10).entries.empty(), "all copied");
+        check(targets(log.after({log.end().series, 99}, 10)) == "abcde", "a number that is too high begins again");
+        check(targets(log.after({"other", 3}, 10)) == "abcde", "an unknown log begins again");
+        // What is in memory cannot be changed by others
+        auto lines = read_lines(path);
+        const auto good = lines;
+        lines[3].replace(lines[3].find("\"d\""), 3, "\"x\"");
+        write_lines(path, lines);
+        check(targets(log.after(middle, 10)) == "cde", "from memory");
+        write_lines(path, good);
+    }
+    const auto good = read_lines(path);
+    {
+        AuditLog log(path, key);
+        check(log.end().number == 5 && targets(log.after(middle, 10)) == "cde" && targets(log.after(middle, 2)) == "cd", "after a restart");
+        log.add(entry("f"));
+        check(targets(log.after(middle, 10)) == "cde", "from the file up to the restart");
+        check(targets(log.after(log.after(middle, 10).end, 10)) == "f", "and then from memory");
+    }
+    auto lines = read_lines(path);
+    lines[2].replace(lines[2].find("\"c\""), 3, "\"x\"");
+    lines.push_back(good[0]);  // A copy of an old one
+    write_lines(path, lines);
+    {
+        const auto found = AuditLog(path, key).after(middle, 10);
+        check(targets(found) == "def" && found.missing == 1, "a changed entry is missing, a copied one is not new");
+    }
+    lines.erase(lines.begin() + 2, lines.end());
+    write_lines(path, lines);
+    {
+        const AuditLog log(path, key);
+        const auto found = log.after(middle, 10);
+        check(found.entries.empty() && found.missing == 4 && found.end == log.end(), "the end was removed");
+        check(log.after(found.end, 10).missing == 0, "tells it once");
+    }
+    {
+        std::ofstream(path, std::ios::trunc);
+        AuditLog log(path, key);
+        log.add(entry("new"));
+        check(targets(log.after(middle, 10)) == "new" && log.after(middle, 10).entries[0].series != middle.series, "another log");
+    }
+    const fs::path small = folder / "small.log";  // Files are full at once, and memory too
+    AuditLog log(small, key, 20000);
+    log.add(entry("first"));
+    const auto begin = log.end();
+    for (int i = 0; i < 1500; ++i) log.add(entry("many"));
+    const auto rest = log.after(begin, 5000);
+    check(rest.missing > 0 && rest.missing + rest.entries.size() == 1500 && rest.end == log.end(), "counts what is gone");
+
+    AuditLog locked(small, [](bool, std::string&) { return std::optional<encryption::Key>(); });
+    check(locked.after({}, 10).no_key && locked.end() == AuditLog::Position{}, "without the key");
+}
+
 void check_protection(const fs::path& folder) {
     using Kind = AuditProblem::Kind;
     encryption::Key secret;
@@ -238,6 +315,7 @@ int main() {
         check(log.latest(1).at(0).target.size() == 300, "long targets are cut");
     }
     check_protection(folder);
+    check_following(folder);
     std::error_code error;
     fs::remove_all(folder, error);
 

@@ -863,6 +863,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     if (!guardrails_->problem().empty()) {
         std::cerr << "[Guardrails] " << guardrails_->problem() << " Until then nothing is sent to other servers." << std::endl;
     }
+    start_audit_forwarding(access_dir);
     alerts_ = std::make_unique<alerts::Alerts>(access_dir / "alerts.json", access_dir / "alerts_state.json", *secrets_);
     alerts_->start([this] {
         replies_.numbers();            // Also removes those that are too old
@@ -884,6 +885,7 @@ SnapLLMServer::~SnapLLMServer() {
     batches_->stop();
     alerts_->stop();
     traces_->stop();
+    audit_forwarder_->stop();  // After everything that writes to the log
 #ifdef SNAPLLM_HAS_MULTIMODAL
     get_multimodal_bridge()->unload();  // At the end of the program the graphics library may be gone first
 #endif
@@ -1659,6 +1661,7 @@ void SnapLLMServer::stop() {
     if (running_.exchange(false)) LogLine() << "\n[SnapLLM Server] Shutting down...\n";
     alerts_->cancel();                 // A test could wait for a webhook
     traces_->cancel();
+    audit_forwarder_->cancel();
     tools_->cancel();
     batches_->cancel_running();
     svr_->stop();                      // Does nothing if it is not listening
@@ -1683,6 +1686,8 @@ namespace {
 /// request itself can replace the key that it was sent with.
 thread_local std::string current_key_id;
 }  // namespace
+
+std::string SnapLLMServer::caller_id() { return current_key_id; }
 
 void SnapLLMServer::setup_middleware() {
     svr_->set_default_headers({
@@ -2075,6 +2080,14 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_traces_test(req, res);
         return true;
     }
+    if (path == "/api/v1/audit/forwarding") {
+        handle_audit_forwarding_save(req, res);
+        return true;
+    }
+    if (path == "/api/v1/audit/forwarding/test") {
+        handle_audit_forwarding_test(req, res);
+        return true;
+    }
     if (path == "/api/v1/alerts") {
         handle_alerts_save(req, res);
         return true;
@@ -2275,6 +2288,7 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/guardrails", "guardrails.save"},
     {"DELETE", "/api/v1/saved-replies", "saved_replies.clear"},
     {"POST", "/api/v1/traces", "traces.save"},
+    {"POST", "/api/v1/audit/forwarding", "audit_forwarding.save"},
     {"POST", "/api/v1/alerts", "alerts.save"},
     {"POST", "/api/v1/alerts/webhooks", "webhook.create"},
     {"POST", "/api/v1/alerts/webhooks/", "webhook.update"},
@@ -2426,7 +2440,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         if (body.contains("words") && body["words"].is_array()) add(std::to_string(body["words"].size()) + " words");
         return changes;
     }
-    if (action == "traces.save") {  // Never the headers, which can have an API key
+    if (action == "traces.save" || action == "audit_forwarding.save") {  // Never the headers, which can have an API key
         std::string changes = body.contains("enabled") && body["enabled"].is_boolean() ? (body["enabled"].get<bool>() ? "on" : "off") : "changed";
         if (body.contains("url") && body["url"].is_string()) changes += ", to " + alerts::shown_address(body["url"].get<std::string>());
         return changes;
@@ -2823,6 +2837,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/traces", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_traces_get(req, res);
+    });
+    svr_->Get("/api/v1/audit/forwarding", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_audit_forwarding_get(req, res);
     });
     svr_->Get("/api/v1/alerts", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
