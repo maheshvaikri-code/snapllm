@@ -5,18 +5,25 @@
 
 namespace snapllm {
 
-GpuMemory detect_apple_gpu_memory() {
+GpuMemory detect_gpu_memory() {
     GpuMemory memory;
-#if defined(__APPLE__) && defined(__arm64__)
-    ggml_backend_dev_t device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-    if (device) {
-        constexpr std::size_t bytes_per_mb = 1024U * 1024U;
+#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN)
+    constexpr std::size_t bytes_per_mb = 1024U * 1024U;
+    const auto add = [&](ggml_backend_dev_t device) {
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
-        memory.total_mb = total_bytes / bytes_per_mb;
+        memory.total_mb += total_bytes / bytes_per_mb;
         // ggml subtracts without a check, so the result wraps when over-allocated
-        memory.free_mb = free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
+        memory.free_mb += free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
+        memory.name += (memory.name.empty() ? "" : " + ") + std::string(ggml_backend_dev_description(device));
+    };
+    for (std::size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        const auto device = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU) add(device);
+    }
+    if (memory.name.empty()) {
+        if (const auto device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU)) add(device);
     }
 #endif
     return memory;

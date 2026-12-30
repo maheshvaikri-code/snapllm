@@ -38,6 +38,7 @@ endif()
 # Build Options
 # =============================================================================
 option(SNAPLLM_CUDA "Enable CUDA/GPU support" ON)
+option(SNAPLLM_VULKAN "Use GPUs from AMD, Intel and NVIDIA through Vulkan; needs the Vulkan headers and loader, and CUDA switched off" OFF)
 option(SNAPLLM_AVX2 "Enable AVX2 optimizations" ON)
 option(SNAPLLM_OPENMP "Enable OpenMP for parallel processing" ON)
 option(SNAPLLM_ENABLE_DIFFUSION "Enable image generation support" ON)
@@ -66,6 +67,7 @@ message(STATUS "  SnapLLM v${PROJECT_VERSION}")
 message(STATUS "========================================")
 message(STATUS "  Build Type:    ${CMAKE_BUILD_TYPE}")
 message(STATUS "  CUDA/GPU:      ${SNAPLLM_CUDA}")
+message(STATUS "  Vulkan:        ${SNAPLLM_VULKAN}")
 message(STATUS "  AVX2:          ${SNAPLLM_AVX2}")
 message(STATUS "  OpenMP:        ${SNAPLLM_OPENMP}")
 message(STATUS "  Diffusion:     ${SNAPLLM_ENABLE_DIFFUSION}")
@@ -94,6 +96,22 @@ if(SNAPLLM_CUDA)
 else()
     set(GGML_CUDA OFF CACHE BOOL "Enable CUDA" FORCE)
     message(STATUS "CUDA disabled - CPU only mode")
+endif()
+
+# =============================================================================
+# Vulkan Configuration
+# =============================================================================
+if(SNAPLLM_VULKAN)
+    if(SNAPLLM_CUDA)
+        message(FATAL_ERROR "Choose one: -DSNAPLLM_VULKAN=ON needs -DSNAPLLM_CUDA=OFF")
+    endif()
+    set(GGML_VULKAN ON CACHE BOOL "Enable Vulkan" FORCE)
+    if(APPLE)
+        # Only one of them can have the GPU. This is for tests: Metal is the better choice on a Mac.
+        set(GGML_METAL OFF CACHE BOOL "Enable Metal" FORCE)
+    endif()
+else()
+    set(GGML_VULKAN OFF CACHE BOOL "Enable Vulkan" FORCE)
 endif()
 
 # =============================================================================

@@ -168,6 +168,10 @@ if(SNAPLLM_HAS_MULTIMODAL)
     target_compile_definitions(snapllm PUBLIC SNAPLLM_HAS_MULTIMODAL=1)
 endif()
 
+if(SNAPLLM_VULKAN)
+    target_compile_definitions(snapllm PRIVATE SNAPLLM_HAS_VULKAN=1)
+endif()
+
 # https:// to and from other programs. Off by default: a program that needs OpenSSL does
 # not start on computers without it, unless it is linked statically. The downloads do that,
 # with external/openssl/build.cmake.

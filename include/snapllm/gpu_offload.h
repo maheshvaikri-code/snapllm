@@ -1,6 +1,6 @@
 /**
  * @file gpu_offload.h
- * @brief Chooses how much of a model to place on an Apple Silicon GPU
+ * @brief Chooses how much of a model to place on a GPU of Apple, or on one that is used through Vulkan
  */
 
 #pragma once
@@ -33,14 +33,16 @@ inline int layers_that_fit(std::size_t model_mb, std::size_t free_mb, int layer_
 struct GpuMemory {
     std::size_t free_mb = 0;
     std::size_t total_mb = 0;  // 0 when it could not be detected
+    std::string name;
 };
 
 /**
- * GPU memory on Apple Silicon, as reported by Metal. The total is the share of
- * unified memory macOS recommends for the GPU, not the size of installed RAM.
- * Always empty on other systems, which keep their existing defaults.
+ * GPU memory as reported by Metal or Vulkan, of the GPUs that llama.cpp uses: all dedicated ones, or
+ * else the first integrated one. For GPUs that share the memory of the computer, the total is what the
+ * system recommends, not the size of installed RAM.
+ * Always empty with CUDA, which keeps its existing defaults.
  */
-GpuMemory detect_apple_gpu_memory();
+GpuMemory detect_gpu_memory();
 
 /// Number of layers recorded in a GGUF file, or 32 if it cannot be read.
 int gguf_layer_count(const std::string& path);

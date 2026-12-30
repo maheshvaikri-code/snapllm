@@ -78,7 +78,7 @@ flowchart LR
     records -. "audit log, if on" .-> siem["Splunk, Elasticsearch,<br/>Grafana Loki"]
     records -. "traces, if on" .-> tools["Jaeger, Grafana,<br/>OpenTelemetry"]
     toolgate --> mcp["MCP servers<br/>files, calendars, databases"]
-    engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
+    engine --> hw["Your GPU or CPU<br/>CUDA, Metal, Vulkan"]
     connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
     connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
 ```
@@ -104,7 +104,7 @@ until an admin allows them.
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
 | **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba (new) |
-| **Uses your hardware** | NVIDIA GPUs with CUDA, Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
+| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new), Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
 | **Pictures in chats** (new) | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
@@ -656,6 +656,7 @@ programs yourself: `python3 scripts/compare_speed.py old/snapllm new/snapllm mod
 - **Linux**: GCC 11+ or Clang 14+
 - **macOS**: Xcode command line tools, on Apple Silicon
 - **CUDA**: 12.x (for NVIDIA GPUs)
+- **Vulkan**: headers and loader 1.4.357 or later, and Python 3 (for GPUs of AMD and Intel)
 - **CMake**: 3.18+
 - **Node.js**: 20.19+ (for the web UI)
 
@@ -755,6 +756,24 @@ source, not Docker.** Docker on macOS cannot use the Apple GPU, so models run on
 the CPU only and are much slower. The download needs an Apple Silicon Mac with
 macOS 14 or later (before 1.18.0: macOS 26). It is not signed by Apple; see
 [Opening it on a Mac](QUICKSTART.md#opening-it-on-a-mac).
+
+### GPUs of AMD and Intel
+
+The `vulkan` downloads for Windows and Linux use GPUs of AMD and Intel, and NVIDIA GPUs without CUDA, through
+[Vulkan](https://www.vulkan.org). Graphics cards and the graphics of processors both work. SnapLLM asks the GPU how much memory
+is free, and keeps part of a chat model on the CPU if it does not fit. SD 1.x and SDXL image models use the GPU too; others run on the CPU.
+
+- **Needed:** a graphics driver with Vulkan 1.2 or later. Windows drivers include it. On Ubuntu, install `mesa-vulkan-drivers`.
+  Without Vulkan on the computer the program does not start; use the `cpu` download then.
+- **Several GPUs:** SnapLLM uses graphics cards before the graphics of the processor. `GGML_VK_VISIBLE_DEVICES=0` chooses one.
+- The first answer after a start takes about two seconds longer, because the GPU programs are made then.
+- **Tested so far** on an Apple GPU through MoltenVK, and on GitHub with a driver that calculates on the CPU. Reports from AMD and Intel GPUs are welcome.
+
+Measured on 30 December 2026 on an Apple M6 (16 GB) through MoltenVK: Qwen3-1.7B (Q8_0) answered a short question with 50 tokens/s,
+compared with 63 with Metal, including the time to read the question. A 512x512 picture with SD 1.5 (Q4_0) and 12 steps took 7.4 s.
+On a Mac, Metal is the better choice.
+
+To build it, see [Build with Vulkan](DEVELOPER_GUIDE.md#build-with-vulkan).
 
 ### Verify a download
 
