@@ -348,7 +348,7 @@ With OpenSSL 3 and its header files from your system, for example `libssl-dev` o
 Or build it into the program, as the downloads do:
 
 ```bash
-cmake -DTO=build_openssl -P external/openssl/build.cmake   # Needs Perl, on Windows also NASM and Visual Studio
+cmake -DTO=build_openssl -P external/openssl/build.cmake   # Needs Perl, on Windows also Visual Studio
 cmake -S . -B build -DSNAPLLM_HTTPS=ON -DOPENSSL_ROOT_DIR="$PWD/build_openssl" -DOPENSSL_USE_STATIC_LIBS=ON
 ```
 
