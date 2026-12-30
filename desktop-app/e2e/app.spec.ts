@@ -795,7 +795,7 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
     const names = sent.models as string[];
     routes = [{
       name: sent.name, mode: sent.mode, active_model: names.find((name) => name !== 'later'),
-      models: names.map((name) => ({ name, loaded: name !== 'later', usual_cost: name === 'later' ? 0.0123 : 0, usual_seconds: name === 'later' ? null : 2.34 })),
+      models: names.map((name) => ({ name, loaded: name !== 'later', usual_cost: name === 'later' ? 0.0123 : 0, usual_seconds: name === 'later' ? null : 2.34, share: (sent.shares as number[] | undefined)?.[names.indexOf(name)] ?? null })),
     }];
     return reply(route, { status: 'success', name: sent.name });
   });
@@ -847,6 +847,34 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
     expect(sent.mode).toBe(mode.toLowerCase());
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/route-${mode}.png` });
   }
+
+  // By percent: two shares follow each other, three have to fit
+  await page.getByRole('button', { name: 'Edit fast' }).click();
+  await page.getByRole('radio', { name: /^By percent/ }).check();
+  await expect(page.getByText('A model with 0% answers only if the others cannot.')).toBeInViewport();
+  const [later, small] = ['later', 'small'].map((name) => page.getByLabel(`Percent for ${name}`));
+  await expect(later).toHaveValue('50');
+  await small.fill('90');
+  await expect(later).toHaveValue('10');
+  await page.getByRole('button', { name: 'big', exact: true }).click();
+  await expect(page.getByLabel('Percent for big')).toHaveValue('0');
+  await small.fill('80');
+  const saveButton = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(page.getByText('The shares add up to 90%. They must be 100% together.')).toBeVisible();
+  await expect(saveButton).toBeDisabled();
+  await small.fill('');
+  await expect(page.getByText('Each share must be a whole number from 0 to 100.')).toBeVisible();
+  await small.fill('90');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/route-percent-form.png` });
+  await saveButton.click();
+  await expect(page.getByTestId('route-fast').getByText('New conversations are split by percent')).toBeVisible();
+  await expect(page.getByTestId('route-fast').getByText('90%')).toBeVisible();
+  await expect(page.getByTestId('route-fast').getByText('Only if the others cannot answer')).toBeVisible();
+  expect(sent).toEqual({ name: 'fast', models: ['later', 'small', 'big'], mode: 'split', shares: [10, 90, 0], previous_name: 'fast' });
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/route-percent.png` });
+  await page.getByRole('button', { name: 'Edit fast' }).click();
+  await expect(small).toHaveValue('90');
+  await page.getByRole('button', { name: 'Cancel' }).click();
 
   await page.getByRole('button', { name: 'Delete fast' }).click();
   await page.getByRole('button', { name: 'Delete route' }).click();

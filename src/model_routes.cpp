@@ -29,6 +29,17 @@ bool is_valid_name(const std::string& name) {
 
 bool is_pattern(const std::string& name) { return !name.empty() && name.back() == '*'; }
 
+std::string check_shares(const ModelRoute& route) {
+    if (route.mode != RouteMode::Split) return route.shares.empty() ? "" : "Only a route with the mode split has 'shares'";
+    if (route.shares.size() != route.models.size()) return "'shares' needs one number for each model";
+    int total = 0;
+    for (const int share : route.shares) {
+        if (share < 0 || share > 100) return "Shares must be whole numbers from 0 to 100";
+        total += share;
+    }
+    return total == 100 ? "" : "The shares must add up to 100, not " + std::to_string(total);
+}
+
 std::string check(const ModelRoute& route) {
     if (!is_valid_name(route.name)) return "The name must have 1 to 200 characters";
     if (route.name.front() == ' ' || route.name.back() == ' ') {
@@ -48,7 +59,7 @@ std::string check(const ModelRoute& route) {
             return "The model '" + route.models[i] + "' is listed twice";
         }
     }
-    return {};
+    return check_shares(route);
 }
 
 }  // namespace
@@ -69,8 +80,10 @@ ModelRouteStore::ModelRouteStore(std::filesystem::path path) : path_(std::move(p
             } else if (item.value("prefer_idle", false)) {  // Before there were modes
                 mode = RouteMode::Overflow;
             }
-            routes_.push_back({item.at("name").get<std::string>(),
-                               item.at("models").get<std::vector<std::string>>(), mode});
+            ModelRoute route{item.at("name").get<std::string>(), item.at("models").get<std::vector<std::string>>(), mode,
+                             item.value("shares", std::vector<int>())};
+            if (const auto problem = check_shares(route); !problem.empty()) throw std::runtime_error(problem);
+            routes_.push_back(std::move(route));
         }
     } catch (const std::exception& e) {
         routes_.clear();
@@ -89,6 +102,7 @@ bool ModelRouteStore::write(std::vector<ModelRoute> routes, std::string& error) 
     for (const auto& route : routes) {
         items.push_back({{"name", route.name}, {"models", route.models},
                          {"mode", route_mode_name(route.mode)}});
+        if (!route.shares.empty()) items.back()["shares"] = route.shares;
     }
     const json content = {{"version", kFileVersion}, {"routes", std::move(items)}};
     if (!security::write_private_file(
@@ -177,13 +191,17 @@ ModelChoice choose_models(const ModelChoiceInput& input, const std::optional<Mod
     // A key that may use the route may use its models through it
     ModelChoice choice;
     choice.mode = route->mode;
+    choice.route = route->name;
     bool any_allowed = false;
     std::string names;
-    for (const auto& model : route->models) {
+    for (size_t i = 0; i < route->models.size(); ++i) {
+        const std::string& model = route->models[i];
         if (!input.may_use(model, route->name)) continue;
         any_allowed = true;
         names += (names.empty() ? "" : ", ") + model;
-        if (contains(input.loaded, model)) choice.models.push_back(model);
+        if (!contains(input.loaded, model)) continue;
+        choice.models.push_back(model);
+        if (i < route->shares.size()) choice.shares[model] = route->shares[i];
     }
     if (!any_allowed) return {{}, Problem::NotAllowed, not_allowed, {}};
     if (choice.models.empty()) {

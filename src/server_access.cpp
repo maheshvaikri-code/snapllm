@@ -953,15 +953,23 @@ void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Res
     json routes = json::array();
     for (const auto& route : routes_->list()) {
         json models = json::array();
-        for (const auto& model : route.models) {
+        for (size_t i = 0; i < route.models.size(); ++i) {
+            const std::string& model = route.models[i];
             models.push_back({{"name", model},
                               {"loaded", std::find(loaded.begin(), loaded.end(), model) != loaded.end()},
                               {"usual_cost", nullptr},
-                              {"usual_seconds", nullptr}});
+                              {"usual_seconds", nullptr},
+                              {"share", i < route.shares.size() ? json(route.shares[i]) : json(nullptr)}});
             if (const auto price = usual_price(model)) models.back()["usual_cost"] = *price;
             if (const auto speed = speeds_.find(model); speed && speed->exact) models.back()["usual_seconds"] = std::round(speed->seconds * 1000.0) / 1000.0;
         }
-        const auto choice = resolve_model(route.name, loaded, caller);
+        auto choice = resolve_model(route.name, loaded, caller);
+        if (choice.mode == RouteMode::Split) {  // The one with the largest share that works
+            choice.mode = RouteMode::Order;
+            std::stable_sort(choice.models.begin(), choice.models.end(), [&](const std::string& a, const std::string& b) {
+                return choice.shares[a] > choice.shares[b];
+            });
+        }
         routes.push_back({{"name", route.name},
                           {"models", models},
                           {"mode", route_mode_name(route.mode)},
@@ -987,16 +995,28 @@ void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Resp
     const auto mode = !body.contains("mode") ? RouteMode::Order
         : is_text("mode") ? parse_route_mode(body["mode"].get<std::string>()) : std::nullopt;
     if (!mode) {
-        send_error(res, "'mode' must be order, overflow, share, cheapest or fastest");
+        send_error(res, "'mode' must be order, overflow, share, cheapest, fastest or split");
         return;
     }
     if (body.contains("previous_name") && !is_text("previous_name")) {
         send_error(res, "'previous_name' must be a string");
         return;
     }
+    std::vector<int> shares;
+    if (body.contains("shares") && !body["shares"].is_null()) {
+        const bool numbers = body["shares"].is_array() &&
+            std::all_of(body["shares"].begin(), body["shares"].end(), [](const json& share) {
+                return share.is_number_integer() && share >= 0 && share <= 100;
+            });
+        if (!numbers) {
+            send_error(res, "'shares' must be a list of whole numbers from 0 to 100");
+            return;
+        }
+        shares = body["shares"].get<std::vector<int>>();
+    }
     const ModelRoute route{body["name"].get<std::string>(),
                            body["models"].get<std::vector<std::string>>(),
-                           *mode};
+                           *mode, std::move(shares)};
     // Lists of allowed models can name routes. Otherwise an operator could put any model behind such a name
     const Caller caller = identify(req);
     for (const auto& model : route.models) {

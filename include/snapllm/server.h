@@ -246,6 +246,8 @@ private:
     std::unique_ptr<ContextManager> context_manager_;
     std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
+    /// Of all routes, so that a conversation also stays when its route begins to split. Two entries for each chat
+    ChatPlacement conversations_{100000};
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::timed_mutex audit_read_mutex_;      ///< One search of all files at a time
     std::unique_ptr<AuditLog> audit_log_;
@@ -309,6 +311,8 @@ private:
     metrics::Recorder recorder_;
     std::atomic<uint64_t> routing_cursor_{0};
     std::atomic<uint64_t> route_turn_{0};
+    std::mutex split_turns_mutex_;
+    std::map<std::string, uint64_t> split_turns_;  ///< Of each route that splits, so that others do not disturb it
     ModelSpeeds speeds_;
 
     void record_chat_metrics(const Caller& caller, const std::string& model_id,

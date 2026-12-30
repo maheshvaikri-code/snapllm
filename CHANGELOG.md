@@ -16,6 +16,8 @@
   it a new secret, and the old one can work for some more time, so that apps change without a break. Alerts tell
   before a key ends, and when one is used from another address. Earlier versions of SnapLLM do not read the key file
   as long as a key has such a limit, because they would ignore it.
+- Add the route mode By percent: each model gets a share of the new conversations, for example 10% to try a new model.
+  A conversation stays with the model that began it.
 - Add the route modes Cheapest and Fastest. They choose the model with the lowest price, or with the quickest replies lately.
 - Search the audit log by person, subject, result and period, and export it as CSV. Its entries have checksums, and Check for
   tampering on the Audit Log page finds entries that were changed, removed or added.

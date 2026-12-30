@@ -61,11 +61,20 @@ int main() {
         check(!store.match("fast") && store.list().front().name == "quick", "rename keeps the place");
         check(store.save({"quick", {"large"}, RouteMode::Order}, "", error) && store.list().size() == 3, "replace");
         check(!store.remove("fast", error) && error.empty(), "remove unknown");
+        const auto split = [&](std::vector<int> shares, RouteMode mode = RouteMode::Split) {
+            return store.save({"trial", {"large", "small"}, mode, std::move(shares)}, "", error);
+        };
+        check(!split({}) && !split({100}) && !split({50, 40, 10}) && !split({90, 20}) && !split({110, -10}) && !split({0, 0}),
+              "shares that do not fit");
+        check(!split({50, 50}, RouteMode::Share), "shares without split");
+        check(split({90, 10}), "split");
         check(store.remove("claude-haiku*", error), "remove");
     }
     {
         ModelRouteStore store(file);
-        check(store.list().size() == 2 && store.match("claude-x")->mode == RouteMode::Overflow, "kept after restart");
+        check(store.list().size() == 3 && store.match("claude-x")->mode == RouteMode::Overflow, "kept after restart");
+        check(store.match("trial")->mode == RouteMode::Split && store.match("trial")->shares == std::vector<int>{90, 10} &&
+              store.match("claude-x")->shares.empty(), "shares kept after restart");
     }
     std::ofstream(file) << R"({"version": 1, "routes": [
         {"name": "a", "models": ["m"], "prefer_idle": true}, {"name": "b", "models": ["m"], "prefer_idle": false}]})";
@@ -74,6 +83,8 @@ int main() {
         check(store.list().size() == 2 && store.match("a")->mode == RouteMode::Overflow &&
               store.match("b")->mode == RouteMode::Order, "file from before there were modes");
     }
+    std::ofstream(file) << R"({"version": 1, "routes": [{"name": "a", "models": ["m", "n"], "mode": "split", "shares": [90]}]})";
+    check(ModelRouteStore(file).damaged(), "a file with wrong shares");
     std::ofstream(file) << "{ damaged";
     {
         ModelRouteStore store(file);
@@ -104,6 +115,11 @@ int main() {
     const ModelRoute shared{"fast", {"small", "large"}, RouteMode::Share};
     check(choose({{"small", "large"}, {}}, "fast", shared).mode == RouteMode::Share, "mode of the route");
     check(choose({{"small", "large"}, {}}, "small", shared).mode == RouteMode::Order, "a plain model has no mode");
+
+    const ModelRoute trial{"trial", {"large", "absent", "small"}, RouteMode::Split, {70, 20, 10}};
+    const auto some = choose({{"small", "large"}, {}}, "trial", trial);
+    check(some.models == Models{"large", "small"} && some.shares == std::map<std::string, int>{{"large", 70}, {"small", 10}},
+          "shares stay with their models");
 
     std::cout << (failures ? "Model route tests failed" : "All model route tests passed") << std::endl;
     return failures ? 1 : 0;

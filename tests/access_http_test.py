@@ -496,7 +496,7 @@ def check_routes(server):
     status, reply, _ = call("POST", "/api/v1/routes", {"name": "team/fast*", "models": ["m1", "m2"]}, ADMIN)
     check(status == 200, "add route", reply)
     routes = call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]
-    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False, "usual_cost": None, "usual_seconds": None}, {"name": "m2", "loaded": False, "usual_cost": None, "usual_seconds": None}],
+    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False, "usual_cost": None, "usual_seconds": None, "share": None}, {"name": "m2", "loaded": False, "usual_cost": None, "usual_seconds": None, "share": None}],
                       "mode": "order", "active_model": None}], "list routes", routes)
     status, reply, _ = call("POST", "/api/v1/generate", {"model": "team/fast-1", "prompt": "x"}, ADMIN)
     check(status == 422 and "m1, m2" in reply["error"]["message"], "no model of the route is loaded", reply)
@@ -1418,6 +1418,169 @@ def check_price_and_speed(server):
     for target in ("routes/pick", "servers/paid", "servers/mine", "keys/" + made["key"]["id"]):
         check(call("DELETE", "/api/v1/" + target, key=ADMIN)[0] == 200, "clean up " + target)
     call("POST", "/api/v1/config", {"cloud_providers": False}, ADMIN)
+
+
+def check_split(server):
+    """Routes that give each model a share of the new conversations."""
+    call = server.call
+    down = set()
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def answer(self, status, kind, data):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.answer(200, "application/json", json.dumps({"data": [{"id": name} for name in ("old", "new", "spare")]}).encode())
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model = body["model"]
+            if self.path.endswith("/embeddings"):
+                data = {"data": [{"index": i, "embedding": [1.0, 0.5, i]} for i in range(len(body["input"]))], "usage": {"prompt_tokens": 9}}
+                return self.answer(200, "application/json", json.dumps(data).encode())
+            if model in down:
+                return self.answer(400, "application/json", b'{"error": {"message": "sorry"}}')
+            say = f"I am {model}."
+            if "tool_call" in str(body.get("messages")):
+                say = f'<think>I am {model}, so I look.</think>\n<tool_call>\n{{"name": "look", "arguments": {{"b": "x y", "a": "{model}"}}}}\n</tool_call>'
+            text = {"text": say} if "prompt" in body else {"delta": {"content": say}}
+            events = ({"choices": [{"delta": {"reasoning_content": "Hm. "}}]},
+                      {"choices": [{**text, "finish_reason": "stop"}]},
+                      {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+            self.answer(200, "text/event-stream", b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events) + b"data: [DONE]\n\n")
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    web.daemon_threads = True
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    status, reply, _ = call("POST", "/api/v1/servers", {"name": "s", "url": f"http://127.0.0.1:{web.server_address[1]}"}, ADMIN)
+    check(status == 200, "connect", reply)
+
+    def save(shares, models=("s/old", "s/new", "s/spare"), mode="split"):
+        return call("POST", "/api/v1/routes", {"name": "trial", "models": list(models), "mode": mode, "shares": shares}, ADMIN)
+
+    def shown():
+        return next(r for r in call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"] if r["name"] == "trial")
+
+    def chat(messages, stream=False):
+        body = {"model": "trial", "max_tokens": 50, "messages": messages, "stream": stream}
+        status, reply, _ = call("POST", "/v1/chat/completions", body, ADMIN)
+        check(status == 200, "chat", reply)
+        if stream:
+            return next(name for name in ("old", "new", "spare") if f"I am {name}." in reply)
+        return reply["model"].removeprefix("s/")
+
+    question = [{"role": "system", "content": "Be kind."}, {"role": "user", "content": "Hi"}]
+
+    for bad in (None, [], [100], [50, 40, 9], [50, 50, 50], [50, 50.5, -0.5], [101, -1, 0], ["90", 5, 5], [True, 50, 49], "90", {"a": 1}, [2**64 - 1, 1, 100]):
+        status, reply, _ = save(bad)
+        check(status == 400 and "hares" in str(reply), "bad shares", (bad, status, reply))
+    check(save([90, 10, 0], mode="share")[0] == 400, "shares need the mode split")
+    check(save(None, mode="share")[0] == 200 and shown()["models"][0]["share"] is None, "other modes have no shares")
+    check(save([30, 70, 0])[0] == 200, "save")
+    state = shown()
+    check(state["mode"] == "split" and [m["share"] for m in state["models"]] == [30, 70, 0] and
+          state["active_model"] == "s/new", "shares are shown", state)
+
+    # Everybody begins with the same words, and still each model gets its share
+    save([80, 20, 0])
+    begun = [chat(question, stream=i % 2 == 0) for i in range(50)]
+    check(36 <= begun.count("old") <= 44 and begun.count("new") == 50 - begun.count("old"), "each its share", begun)
+    # The conversation goes on with the model that began it
+    for name in ("old", "new"):
+        messages = question + [{"role": "assistant", "content": f"I am {name}."}, {"role": "user", "content": "Go on"}]
+        for _ in range(6):
+            check(chat(messages, stream=_ % 2 == 0) == name, "a conversation stays", name)
+
+    # Also with tools, reasoning and documents, where the app sends something else than the model wrote
+    def talk(path, body, key=ADMIN):
+        status, reply, _ = call("POST", path, {"model": "trial", "max_tokens": 50, **body}, key)
+        check(status == 200, "talk", (path, status, reply))
+        return reply
+
+    def stays(name, begin, go_on, rounds=10):
+        """Many conversations begin alike. Each one has to go on with its model."""
+        save([50, 50, 0])
+        begun = [begin() for _ in range(rounds)]
+        models = [reply["model"] for reply in begun]
+        check(4 <= models.count("s/old") <= 6, name + ": both begin", models)
+        after = [go_on(reply)["model"] for reply in begun]
+        check(after == models, name + ": each stays", (models, after))
+
+    chats = "/v1/chat/completions"
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}]
+    stays("tools", lambda: talk(chats, {"messages": question, "tools": tools, "tool_choice": "required"}),
+          lambda reply: talk(chats, {"tools": tools, "messages": question + [
+              reply["choices"][0]["message"], {"role": "tool", "tool_call_id": reply["choices"][0]["message"]["tool_calls"][0]["id"], "content": "Seen"}]}))
+    blocks = [{"name": "look", "input_schema": {"type": "object"}}]
+    thinking = {"type": "enabled", "budget_tokens": 1024}
+    stays("tools of Anthropic", lambda: talk("/v1/messages", {"messages": question[1:], "tools": blocks, "thinking": thinking}),
+          lambda reply: talk("/v1/messages", {"tools": blocks, "messages": question[1:] + [{"role": "assistant", "content": reply["content"]}, {
+              "role": "user", "content": [{"type": "tool_result", "tool_use_id": reply["content"][-1]["id"], "content": "Seen"}]}]}))
+    stays("reasoning", lambda: talk("/v1/messages", {"messages": question[1:], "thinking": thinking}),
+          lambda reply: talk("/v1/messages", {"messages": question[1:] + [{"role": "assistant", "content": reply["content"]}, {"role": "user", "content": "Go on"}]}))
+    stays("responses", lambda: talk("/v1/responses", {"input": "Hi", "instructions": "Be kind."}),
+          lambda reply: talk("/v1/responses", {"instructions": "Be brief.", "input": [{"role": "user", "content": "Hi"}, *reply["output"], {"role": "user", "content": "Go on"}]}))
+
+    def go_on(reply, **more):
+        return talk(chats, {"messages": question + [reply["choices"][0]["message"], {"role": "user", "content": "Go on"}], **more})
+    stays("stop words", lambda: talk(chats, {"messages": question, "stop": ["."]}), go_on)
+    status, made, _ = call("POST", "/api/v1/collections", {"name": "Papers", "embedding_model": "s/spare"}, ADMIN)
+    check(status == 201, "collection", made)
+    papers = made["collection"]["id"]
+    status, reply, _ = call("POST", f"/api/v1/collections/{papers}/documents", {"name": "One", "text": "Snails are slow. " * 20}, ADMIN)
+    check(status == 201, "document", reply)
+    stays("documents", lambda: talk(chats, {"messages": question, "collection": papers}), lambda reply: go_on(reply, collection=papers))
+    check(call("DELETE", f"/api/v1/collections/{papers}", key=ADMIN)[0] == 200, "delete the collection")
+
+    # Texts of a program begin alike, and each one counts
+    save([80, 20, 0])
+    text = "Classify this ticket as urgent or not urgent. Answer with one word only. The ticket is: "
+    used = [talk("/v1/completions", {"prompt": text + str(i)})["model"] for i in range(20)]
+    check(3 <= used.count("s/new") <= 5, "completions are split", used)
+
+    # A route that begins to split leaves its conversations where they are
+    status, reply, _ = save(None, models=("s/old", "s/new"), mode="order")
+    begun = [talk(chats, {"messages": [{"role": "user", "content": f"Question {i}"}]}) for i in range(6)]
+    save([10, 90, 0])
+    after = [talk(chats, {"messages": [{"role": "user", "content": f"Question {i}"}, reply["choices"][0]["message"], {"role": "user", "content": "Go on"}]})["model"]
+             for i, reply in enumerate(begun)]
+    check(after == ["s/old"] * 6, "conversations from before stay", after)
+
+    # No share any more: also conversations leave, and it only answers if the others cannot
+    save([100, 0, 0])
+    messages = question + [{"role": "assistant", "content": "I am new."}, {"role": "user", "content": "Go on"}]
+    check({chat(messages) for _ in range(5)} == {"old"}, "conversations leave a model without a share")
+    save([0, 95, 5])
+    down.update(("new", "spare"))
+    check({chat(question) for _ in range(6)} == {"old"}, "a model without a share steps in")
+    down.clear()
+
+    # Saved answers do not bring back a model that should not answer any more
+    settings = {"save_replies": True, "saved_replies_minutes": 5, "saved_replies_mb": 2}
+    check(call("POST", "/api/v1/config", settings, ADMIN)[0] == 200, "save answers")
+    save([0, 100, 0])
+    check(chat(question) == "new" and chat(question) == "new", "a saved answer")
+    save([100, 0, 0])
+    check(chat(question) == "old", "not from the model without a share")
+    save([50, 50, 0])
+    begun = [chat(question) for _ in range(20)]
+    check(8 <= begun.count("old") <= 12, "shares count for saved answers, too", begun)
+    call("POST", "/api/v1/config", {"save_replies": False}, ADMIN)
+
+    # A key without permission for a model gets the others
+    made = call("POST", "/api/v1/keys", {"name": "One only", "allowed_models": ["s/new"]}, ADMIN)[1]
+    replies = {call("POST", "/v1/chat/completions", {"model": "trial", "messages": question}, made["api_key"])[1].get("model") for _ in range(6)}
+    check(replies == {"s/new"}, "only models that the key may use", replies)
+    web.shutdown()
+    for target in ("routes/trial", "servers/s", "keys/" + made["key"]["id"]):
+        check(call("DELETE", "/api/v1/" + target, key=ADMIN)[0] == 200, "clean up " + target)
 
 
 def check_connected_snapllm(server, binary, home):
@@ -4900,6 +5063,7 @@ def main():
             check_remote_embeddings(server)
             check_sharing(server)
             check_price_and_speed(server)
+            check_split(server)
             check_cloud(server)
             check_sign_on(server)
             check_backup(server, other_home)

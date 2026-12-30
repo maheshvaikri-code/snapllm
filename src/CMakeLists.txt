@@ -52,6 +52,7 @@ set(SNAPLLM_SOURCES
     responses_api.cpp           # What /v1/responses receives and returns
     inference_gate.cpp          # How much runs on the GPU at the same time
     load_balancing.cpp          # Which model of a route answers
+    conversation.cpp            # Recognises a conversation
     model_routes.cpp            # Names that stand for a list of models
     metrics.cpp                 # Counters for Prometheus
     remote_address.cpp          # Which addresses may be connected to
@@ -312,7 +313,9 @@ if(BUILD_TESTING)
     target_link_libraries(snapllm_model_routes_test PRIVATE snapllm_server_security)
     add_executable(snapllm_load_balancing_test
         ${CMAKE_SOURCE_DIR}/tests/load_balancing_test.cpp
+        conversation.cpp
         load_balancing.cpp
+        reply_parser.cpp
     )
     target_link_libraries(snapllm_load_balancing_test PRIVATE snapllm_server_security)
     add_executable(snapllm_inference_gate_test

@@ -20,16 +20,24 @@
 
 namespace snapllm {
 
+/// FNV-1a over several texts. The borders between them count.
+struct TextHash {
+    uint64_t value = 14695981039346656037ULL;
+    void add(const std::string& text);
+    void add_pictures(const ChatMessageData& message);
+};
+
 enum class RouteMode {
     Order,                     ///< The first model that works
     Overflow,                  ///< In order, but full servers come last
     Share,                     ///< Where the conversation is, or else the least busy one
     Cheapest,                  ///< The lowest price; of equal ones as with Share
-    Fastest                    ///< The quickest replies lately
+    Fastest,                   ///< The quickest replies lately
+    Split                      ///< Each model gets its share of the new conversations
 };
-inline constexpr RouteMode kRouteModes[] = {RouteMode::Order, RouteMode::Overflow, RouteMode::Share, RouteMode::Cheapest, RouteMode::Fastest};
+inline constexpr RouteMode kRouteModes[] = {RouteMode::Order, RouteMode::Overflow, RouteMode::Share, RouteMode::Cheapest, RouteMode::Fastest, RouteMode::Split};
 
-/// Whether it matters who has a conversation in memory, and equal models take turns.
+/// Whether conversations stay where they are, and new ones take turns.
 inline bool keeps_conversations(RouteMode mode) { return mode != RouteMode::Order && mode != RouteMode::Overflow; }
 
 const char* route_mode_name(RouteMode mode);
@@ -50,6 +58,7 @@ struct ModelState {
     double tried_ago = 1e9;    ///< Seconds since the end of the latest try
     bool being_tried = false;  ///< This model has a chat in progress
     bool failing = false;      ///< Its latest replies were all errors
+    int share = 0;             ///< With Split. 0: only if the others cannot answer
 };
 
 /// How long models take, from their latest replies. Only in memory.
@@ -109,11 +118,17 @@ public:
     static constexpr size_t kMaxChats = 10000;
     static constexpr auto kKeep = std::chrono::minutes(30);
 
+    explicit ChatPlacement(size_t most = kMaxChats) : most_(most) {}
+
     void remember(const std::vector<ChatMessageData>& messages, const std::string& model,
                   Clock::time_point now = Clock::now());
     /// The model with the longest known beginning of this conversation, or empty.
     std::string find(const std::vector<ChatMessageData>& messages,
                      Clock::time_point now = Clock::now()) const;
+
+    /// The same with hashes of beginnings, the shortest first.
+    void remember_key(uint64_t key, const std::string& model, Clock::time_point now = Clock::now());
+    std::string find_keys(const std::vector<uint64_t>& beginnings, Clock::time_point now = Clock::now()) const;
 
 private:
     struct Entry {
@@ -122,6 +137,7 @@ private:
         Clock::time_point used;
     };
 
+    const size_t most_;
     mutable std::mutex mutex_;
     std::list<Entry> entries_;     ///< Latest first
     std::unordered_map<uint64_t, std::list<Entry>::iterator> by_key_;

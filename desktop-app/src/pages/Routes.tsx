@@ -3,7 +3,7 @@
 // Names such as "fast" that stand for a list of models
 // ============================================================================
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Waypoints, X } from 'lucide-react';
@@ -28,6 +28,7 @@ const MODES: Array<{ value: RouteMode; title: string; text: string }> = [
   { value: 'share', title: 'Share', text: 'Chats are spread over all models. A conversation stays with the one that knows it.' },
   { value: 'cheapest', title: 'Cheapest', text: 'The model with the lowest price answers. Your own models cost nothing.' },
   { value: 'fastest', title: 'Fastest', text: 'The model with the quickest replies lately answers. SnapLLM measures them while you chat.' },
+  { value: 'split', title: 'By percent', text: 'Each model gets a part of the new conversations, for example 10% to try a new model. A conversation stays with its model.' },
 ];
 
 const MODE_SUMMARY: Record<RouteMode, string> = {
@@ -36,10 +37,15 @@ const MODE_SUMMARY: Record<RouteMode, string> = {
   share: ' · shares chats between all',
   cheapest: ' · chooses the lowest price',
   fastest: ' · chooses the quickest replies',
+  split: '',
 };
 
 /** Why a route with this mode chooses a model or not */
-const reasonFor = (mode: RouteMode, { usual_cost: cost, usual_seconds: seconds }: ModelRoute['models'][number]): string | null => {
+const reasonFor = (mode: RouteMode, { usual_cost: cost, usual_seconds: seconds, share }: ModelRoute['models'][number]): string | null => {
+  if (mode === 'split') {
+    if (!share) return 'Only if the others cannot answer';
+    return seconds == null ? null : reasonFor('fastest', { name: '', loaded: true, usual_seconds: seconds });
+  }
   if (mode === 'cheapest') {
     if (cost == null) return 'Price not known';
     if (cost === 0) return 'No cost';
@@ -48,6 +54,12 @@ const reasonFor = (mode: RouteMode, { usual_cost: cost, usual_seconds: seconds }
   if (mode === 'fastest') return seconds == null ? 'Not measured yet' : `About ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s per reply`;
   return null;
 };
+
+/** 100% in equal parts, as whole numbers: 34, 33, 33 */
+const equalShares = (models: string[]): Record<string, string> => Object.fromEntries(
+  models.map((model, index) => [model, String(Math.floor(100 / models.length) + (index < 100 % models.length ? 1 : 0))]),
+);
+const percent = (text: string | undefined) => (/^\d{1,3}$/.test(text ?? '') ? Number(text) : NaN);
 
 type Editing = { route: ModelRoute | null; name: string; models?: string[]; mode?: RouteMode };
 
@@ -124,7 +136,9 @@ export default function Routes() {
             <div className="min-w-0">
               <h2 className="font-semibold font-mono text-surface-900 dark:text-white break-all">{route.name}</h2>
               <p className="text-sm text-surface-500 break-words">
-                {route.active_model
+                {route.mode === 'split' && route.active_model
+                  ? 'New conversations are split by percent'
+                  : route.active_model
                   ? <>Now answered by <span className="text-surface-900 dark:text-surface-100">{route.active_model}</span></>
                   : 'None of its models is loaded, so requests fail'}
                 {MODE_SUMMARY[route.mode]}
@@ -148,6 +162,7 @@ export default function Routes() {
               <li key={model.name} className="flex items-center gap-3 text-sm">
                 <span className="w-5 text-right text-surface-500">{index + 1}.</span>
                 <span className="min-w-0 break-all text-surface-900 dark:text-surface-100">{model.name}</span>
+                {model.share != null && <span className="font-medium text-surface-900 dark:text-white">{model.share}%</span>}
                 <Badge variant={model.loaded ? 'success' : 'default'}>{model.loaded ? 'Loaded' : 'Not loaded'}</Badge>
                 {reasonFor(route.mode, model) && <span className="text-surface-500">{reasonFor(route.mode, model)}</span>}
               </li>
@@ -230,6 +245,22 @@ function RouteForm({ route, name: initialName, models: initialModels, mode: init
   const [chosen, setChosen] = useState<string[]>(route?.models.map((model) => model.name) ?? initialModels ?? []);
   const [mode, setMode] = useState<RouteMode>(route?.mode ?? initialMode ?? 'order');
   const [otherModel, setOtherModel] = useState('');
+  const sharesForm = useRef<HTMLDivElement>(null);
+  // Null: nobody has typed a number yet, so that all get the same
+  const [typed, setTyped] = useState<Record<string, string> | null>(route?.mode === 'split'
+    ? Object.fromEntries(route.models.map((model) => [model.name, String(model.share ?? 0)])) : null);
+  const shares = typed ?? equalShares(chosen);
+  const total = chosen.reduce((sum, model) => sum + percent(shares[model]), 0);
+  const sharesError = mode !== 'split' || chosen.length === 0 || total === 100 ? undefined
+    : Number.isNaN(total) || chosen.some((model) => percent(shares[model]) > 100) ? 'Each share must be a whole number from 0 to 100.'
+      : `The shares add up to ${total}%. They must be 100% together.`;
+  const setShare = (model: string, text: string) => {
+    const next = { ...shares, [model]: text };
+    const value = percent(text);
+    const other = chosen.find((name) => name !== model);
+    if (chosen.length === 2 && other && value <= 100) next[other] = String(100 - value);
+    setTyped(next);
+  };
 
   const { data: models } = useQuery({ queryKey: ['models'], queryFn: () => listModels() });
   const loaded = (models?.models ?? []).filter((model) => model.status === 'loaded').map((model) => model.id);
@@ -238,13 +269,16 @@ function RouteForm({ route, name: initialName, models: initialModels, mode: init
   const save = useMutation({
     mutationFn: () => {
       const settings: ModelRouteSettings = { name: name.trim(), models: chosen, mode };
+      if (mode === 'split') settings.shares = chosen.map((model) => percent(shares[model]));
       return saveRoute(settings, route?.name);
     },
     onSuccess: onSaved,
   });
 
   const add = (model: string) => {
-    if (model && !chosen.includes(model)) setChosen([...chosen, model]);
+    if (!model || chosen.includes(model)) return;
+    setChosen([...chosen, model]);
+    if (typed) setTyped({ ...typed, [model]: String(Math.max(0, 100 - total) || 0) });
   };
   const addOther = () => {
     add(otherModel.trim());
@@ -258,7 +292,7 @@ function RouteForm({ route, name: initialName, models: initialModels, mode: init
 
   const trimmed = name.trim();
   const nameError = trimmed.slice(0, -1).includes('*') ? 'A * can only be at the end' : undefined;
-  const invalid = !trimmed || nameError !== undefined || chosen.length === 0;
+  const invalid = !trimmed || nameError !== undefined || chosen.length === 0 || sharesError !== undefined;
 
   return (
     <Modal
@@ -343,23 +377,50 @@ function RouteForm({ route, name: initialName, models: initialModels, mode: init
         <fieldset className="space-y-2">
           <legend className="label">Who answers</legend>
           {MODES.map(({ value, title, text }) => (
-            <label
+            <div
               key={value}
-              className={clsx('flex items-start gap-3 p-3 rounded-lg border cursor-pointer',
-                mode === value ? 'border-brand-500' : 'border-surface-200 dark:border-surface-700')}
+              className={clsx('rounded-lg border', mode === value ? 'border-brand-500' : 'border-surface-200 dark:border-surface-700')}
             >
-              <input
-                type="radio"
-                name="mode"
-                className="mt-1"
-                checked={mode === value}
-                onChange={() => setMode(value)}
-              />
-              <span>
-                <span className="block text-sm font-medium text-surface-900 dark:text-white">{title}</span>
-                <span className="block text-sm text-surface-500">{text}</span>
-              </span>
-            </label>
+              <label className="flex items-start gap-3 p-3 cursor-pointer">
+                <input
+                  type="radio"
+                  name="mode"
+                  className="mt-1"
+                  checked={mode === value}
+                  onChange={() => {
+                    setMode(value);
+                    // The percentages open below, maybe outside of the visible part
+                    if (value === 'split') setTimeout(() => sharesForm.current?.scrollIntoView({ block: 'nearest' }));
+                  }}
+                />
+                <span>
+                  <span className="block text-sm font-medium text-surface-900 dark:text-white">{title}</span>
+                  <span className="block text-sm text-surface-500">{text}</span>
+                </span>
+              </label>
+              {value === 'split' && mode === value && (
+                <div ref={sharesForm} className="px-3 pb-3 space-y-2 scroll-mb-4">
+                  {chosen.map((model) => (
+                    <label key={model} className="flex items-center gap-2 text-sm text-surface-900 dark:text-surface-100">
+                      <span className="flex-1 min-w-0 break-all">{model}</span>
+                      <input
+                        type="number" min={0} max={100} step={1} inputMode="numeric"
+                        className="input w-20 py-1 text-right"
+                        aria-label={`Percent for ${model}`}
+                        aria-invalid={sharesError !== undefined}
+                        aria-describedby="shares-hint"
+                        value={shares[model] ?? ''}
+                        onChange={(e) => setShare(model, e.target.value)}
+                      />
+                      %
+                    </label>
+                  ))}
+                  <p id="shares-hint" role="status" className={clsx('text-sm', sharesError ? 'text-error-600 dark:text-error-400' : 'text-surface-500')}>
+                    {chosen.length === 0 ? 'Add models above first.' : sharesError ?? 'A model with 0% answers only if the others cannot.'}
+                  </p>
+                </div>
+              )}
+            </div>
           ))}
         </fieldset>
         {save.error && <Alert variant="error">{handleApiError(save.error)}</Alert>}
