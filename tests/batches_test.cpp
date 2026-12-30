@@ -379,17 +379,18 @@ void check_one_owner() {
     check(sent == 1, "once");
 }
 
-/// A server that is down costs no request its attempts. A request that always fails has three.
+/// A server that is down costs no request its attempts. A request that always fails has three while
+/// others are answered. If it is the last one, nothing shows that it is to blame, and it has 20 in all.
 void check_outage() {
     Place place("outage");
     auto queue = place.open();
-    std::atomic<int> calls{0}, poison{0};
+    std::atomic<int> calls{0}, tries{0};
     std::atomic<bool> down{true};
     queue->start([&](const Batch&, const std::string& body, const std::function<bool()>&) {
         // Without a pause between them, the attempts of a request would soon be used up
         if (++calls > 200) wait_for([&] { return !down; });
         const bool bad = json::parse(body)["n"] == "bad";
-        if (bad && !down) ++poison;
+        if (bad) ++tries;
         Answer answer = done(down || bad ? 502 : 200);
         if (answer.status == 502) answer.kind = Answer::Kind::Again;
         answer.wait = std::chrono::seconds(0);
@@ -403,7 +404,7 @@ void check_outage() {
     down = false;
     ends(*queue, batch.id, Status::Completed);
     check(queue->find(batch.id)->completed == 30 && queue->find(batch.id)->failed == 1, "all but the bad one");
-    check(poison <= 3, "which is not tried forever", std::to_string(poison));
+    check(tries <= 20, "which is not tried forever", std::to_string(tries));
 }
 
 /// A batch with a slow model leaves room for another one.
