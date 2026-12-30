@@ -429,6 +429,9 @@ snapllm.exe --daemon-status
 snapllm.exe --daemon-stop
 ```
 
+There is one such server for each user. If it does not start, run the same command with `--server`
+instead of `--daemon` to see the reason.
+
 To start it when you log in, see `packaging/windows/install-daemon.ps1`,
 `packaging/systemd/snapllm.service` or `packaging/macos/com.snapllm.daemon.plist`.
 
@@ -692,9 +695,10 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 - Install NVIDIA GPU drivers (525+)
 - Ensure CUDA DLLs are in the `bin` folder or PATH
 
-**Error: Port already in use**
-- Change port: `--port 8080`
-- Or kill the process using port 6930
+**Error: Port 6930 is already in use**
+- SnapLLM may be running already: open `http://localhost:6930`
+- Stop a server in the background with `snapllm --daemon-stop`
+- Or choose another port: `--port 8080`
 
 ### Model Won't Load
 

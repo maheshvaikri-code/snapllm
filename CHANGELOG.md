@@ -12,6 +12,11 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- `--daemon-stop` could end an unrelated program after a crash or a restart of the computer, because it trusted an old
+  process number. It now ends only a running SnapLLM server.
+- Two servers could listen on the same port without an error, and requests reached either of them. Other programs on the
+  computer could take requests this way too. The second server now stops at once and says why, before it loads models.
+- `--daemon` said that the server had started, also when it ended at once. It now reports that.
 - Add an end and addresses for API keys. A key can expire, and can be tied to addresses or networks. Renewing a key gives
   it a new secret, and the old one can work for some more time, so that apps change without a break. Alerts tell
   before a key ends, and when one is used from another address. Earlier versions of SnapLLM do not read the key file

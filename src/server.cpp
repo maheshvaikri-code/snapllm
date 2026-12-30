@@ -34,6 +34,7 @@
 #include "snapllm/embedding_request.h"
 #include "snapllm/ranking_request.h"
 #include "snapllm/responses_api.h"
+#include "snapllm/listening_port.h"
 #include "snapllm/utf8_stream.h"
 #include "snapllm/version.h"
 #include "snapllm/websocket.h"
@@ -1632,13 +1633,16 @@ bool SnapLLMServer::start() {
         }
     }
 
+    keep_port_alone(*svr_);
+    const bool bound = svr_->bind_to_port(config_.host, config_.port);
+
     // Auto-open browser for Web UI after server starts. After a restart from
     // Settings the user already has it open. A server for others has no browser.
-    if (!config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED") &&
+    if (bound && !config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED") &&
         security::is_loopback_host(config_.host)) {
         std::string url = scheme + config_.host + ":" + std::to_string(config_.port) + "/";
         std::thread([url]() {
-            // Brief delay to let the server socket bind
+            // Brief delay until the server answers
             std::this_thread::sleep_for(std::chrono::milliseconds(1500));
             if (open_url_without_shell(url)) {
                 std::cout << "[Server] Opened Web UI in browser: " << url << std::endl;
@@ -1650,7 +1654,7 @@ bool SnapLLMServer::start() {
     }
 
     running_ = true;
-    bool result = svr_->bind_to_port(config_.host, config_.port);
+    bool result = bound;
     if (result) {
         start_batches();
         result = svr_->listen_after_bind();
@@ -5177,8 +5181,7 @@ void SnapLLMServer::handle_restart(const httplib::Request&, httplib::Response& r
     }
     if (port != config_.port) {
         // Fail here rather than after the running server is gone.
-        httplib::Server probe;
-        if (!probe.bind_to_port(host, port)) {
+        if (!port_problem(host, port).empty()) {
             send_error(res, "Port " + std::to_string(port) + " is not available; the server was not restarted",
                        "conflict", 409);
             return;

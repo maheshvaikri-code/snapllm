@@ -8,6 +8,7 @@
 #include "snapllm/model_manager.h"
 #include "snapllm/server.h"
 #include "snapllm/daemon_manager.h"
+#include "snapllm/listening_port.h"
 #include "snapllm/server_security.h"
 #include "snapllm/backup.h"
 #include "snapllm/version.h"
@@ -1083,6 +1084,9 @@ int main(int argc, char** argv) {
             std::cerr << problem.what() << "\n";
             return 1;
         }
+        std::string status;
+        if (!daemon_status(status)) error = port_problem(server_host, server_port);
+        if (!error.empty()) { std::cerr << error << "\n"; return 1; }
         if (!daemon_start(argv[0], child_args, error)) { std::cerr << error << "\n"; return 1; }
         std::cout << "SnapLLM daemon started (pid file: " << daemon_pid_path() << ")\n";
         return 0;
@@ -1146,7 +1150,17 @@ int main(int argc, char** argv) {
     // =========================================================================
     if (server_mode) {
         std::unique_ptr<DaemonChildGuard> daemon_guard;
-        if (daemon_child) daemon_guard = std::make_unique<DaemonChildGuard>();
+        try {
+            if (daemon_child) daemon_guard = std::make_unique<DaemonChildGuard>();
+        } catch (const std::exception& problem) {
+            std::cerr << "[Server] " << problem.what() << "\n";
+            return 1;
+        }
+        // Now and not only when it listens, because loading models can take minutes
+        if (const auto problem = port_problem(server_host, server_port); !problem.empty()) {
+            std::cerr << "[Server] " << problem << "\n";
+            return 1;
+        }
         // Auto-detect Web UI directory if not explicitly set
         if (ui_dir.empty()) {
             // Check relative to executable: ../ui/ (release package layout: bin/snapllm + ui/)

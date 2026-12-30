@@ -3963,6 +3963,84 @@ class Issuer:
         return (self.folder / (name + ".pem")).read_text() + (self.folder / (name + "-ca.pem")).read_text(), (self.folder / (name + ".key")).read_text()
 
 
+def check_start_and_stop(binary, home):
+    """One server for each port, and --daemon-stop ends nothing else. Ends only processes that it started itself."""
+    folder = home / "start"
+    state = folder / ("SnapLLM" if os.name == "nt" else "snapllm")
+    state.mkdir(parents=True)
+    pid_file = state / "snapllm.pid"
+    guarded = {"SNAPLLM_NETWORK_GUARD": "reverse-proxy"}
+    env = {**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "XDG_RUNTIME_DIR": str(folder), "LOCALAPPDATA": str(folder),
+           "SNAPLLM_RESTARTED": "1", "SNAPLLM_API_KEY": ADMIN, "SNAPLLM_CONFIG_PATH": str(folder / "config.json"),
+           "SNAPLLM_WORKSPACE_ROOT": str(folder / "workspace"), **guarded}
+
+    def run(*options):
+        done = subprocess.run([binary, *options], env=env, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout.decode("utf-8", "replace")
+
+    def free_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return str(probe.getsockname()[1])
+
+    def status():
+        return run("--daemon-status")[1].rsplit("SnapLLM daemon: ", 1)[1].strip()
+
+    def until(wanted):
+        deadline = time.time() + 30
+        while not status().startswith(wanted) and time.time() < deadline:
+            time.sleep(0.2)
+        return status().startswith(wanted)
+
+    # Left behind by a crash; the number belongs to somebody else now
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
+    try:
+        for content in (f"{other.pid}\nlocked\n", str(other.pid), "", "nonsense"):
+            pid_file.write_text(content)
+            check(status() == "stopped", "an old file is no server", (content, status()))
+            check(run("--daemon-stop")[0] == 1 and other.poll() is None, "another program is not ended", content)
+    finally:
+        other.kill()
+        other.wait()
+
+    # A crash of the daemon
+    process = subprocess.Popen([binary, "--daemon-child", "--port", free_port()], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        check(until("running") and status() == f"running (pid {process.pid})", "the daemon is found", status())
+        for options in (("--daemon", "--port", free_port()), ("--daemon-child", "--port", free_port())):
+            code, said = run(*options)
+            check(code == 1 and "already running" in said, "only one daemon", (code, said[-300:]))
+        check(status() == f"running (pid {process.pid})", "and the first one goes on")
+    finally:
+        process.kill()
+        process.wait()
+    check(status() == "stopped" and pid_file.exists(), "after a crash")
+
+    code, said = run("--daemon", "--port", free_port())
+    try:
+        check(code == 0 and status().startswith("running"), "it starts again after a crash", (code, said[-300:]))
+    finally:
+        run("--daemon-stop")
+    check(until("stopped"), "a daemon stops")
+
+    for first, second in (("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "0.0.0.0")):
+        server = Server(binary, folder, folder / "workspace", ADMIN, host=first, settings=guarded)
+        try:
+            for kind in ("--server", "--daemon"):
+                code, said = run(kind, "--host", second, "--port", str(server.port), "--load-model", "missing", "missing.gguf")
+                check(code == 1 and str(server.port) in said and "with --port" in said and "Could not load" not in said,
+                      "one server for each port", (first, second, kind, code, said[-300:]))
+            check(server.call("GET", "/health")[0] == 200 and server.process.poll() is None, "the first one goes on")
+        finally:
+            server.stop()
+
+    with socket.socket() as other:          # Another program that never answers
+        other.bind(("127.0.0.1", 0))
+        other.listen(5)
+        code, said = run("--server", "--port", str(other.getsockname()[1]))
+        check(code == 1 and "with --port" in said, "the port of another program", (code, said[-300:]))
+
+
 def check_https(binary, home):
     """SnapLLM answers https:// itself, and takes over renewed certificates."""
     folder = home / "https"
@@ -5484,6 +5562,7 @@ def main():
         check_alerts(binary, home)
         check_traces(binary, home)
         check_audit_forwarding(binary, home)
+        check_start_and_stop(binary, home)
         check_https(binary, home)
         check_guardrails(binary, home)
         check_speech(binary, home)
