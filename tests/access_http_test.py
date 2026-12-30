@@ -4097,16 +4097,21 @@ def check_https(binary, home):
             check((answer[:1] == b"\x16" and answer[5:6] == b"\x02") if accepted else (answer[:1] == b"\x15" and answer[5:7] == b"\x02\x46"),
                   "versions of TLS", (name, answer[:7]))
 
-        # A long-lived connection goes on while the files change
+        # A connection in use goes on while the files change. The server closes one that is idle for 5 seconds.
         open_line = http.client.HTTPSConnection("localhost", server.port, context=trust, timeout=30)
-        open_line.request("GET", "/health")
-        open_line.getresponse().read()
+
+        def use_open_line():
+            open_line.request("GET", "/health")
+            reply = open_line.getresponse()
+            reply.read()
+            return reply.status
+
+        use_open_line()
         same = open_line.sock
         write(second)
-        check(until(lambda: presented() == binary_form(second)), "a renewed certificate, with its own chain")
         try:
-            open_line.request("GET", "/health")
-            check(open_line.getresponse().status == 200 and same is not None and open_line.sock is same, "an open connection goes on")
+            check(until(lambda: use_open_line() == 200 and presented() == binary_form(second)), "a renewed certificate, with its own chain")
+            check(use_open_line() == 200 and same is not None and open_line.sock is same, "an open connection goes on")
         except (OSError, http.client.HTTPException) as problem:
             check(False, "an open connection goes on", repr(problem))
         check(until(lambda: state()["ends_at"] > now["ends_at"] + 86400), "its end", state())
