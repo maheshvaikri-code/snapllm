@@ -103,8 +103,10 @@ SnapLLM is local-first and listens on loopback by default.
 - Header and request reads use a short deadline to limit slow-client resource
   exhaustion. Remote deployments still require a protective reverse proxy
   with connection, request-rate, and per-client limits.
-- Put TLS and network access controls in front of any remote deployment. The
-  built-in HTTP listener does not terminate TLS.
+- Use HTTPS and network access controls for any remote deployment, with a certificate
+  for SnapLLM or a reverse proxy.
+- The downloads contain OpenSSL. Its security updates reach them with a new release of
+  SnapLLM, so keep SnapLLM up to date.
 - Run the container as its included unprivileged user, keep model mounts
   read-only, and do not publish the Compose port beyond loopback unless remote
   access is intentional.

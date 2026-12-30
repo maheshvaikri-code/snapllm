@@ -12,6 +12,7 @@
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
+#include "trusted_certificates.h"
 
 #include "nlohmann/json.hpp"
 
@@ -304,6 +305,7 @@ RemoteServers::Reply RemoteServers::send(
         reply.problem = "The connection could not be set up";
         return reply;
     }
+    trust_like_this_computer(client);
     client.set_direct_hostname_addr_map({{url->host, *address}});
     client.set_follow_location(false);  // It could lead to an address that is not allowed
     client.set_connection_timeout(kConnectSeconds);
@@ -459,7 +461,7 @@ bool RemoteServers::save(RemoteServer server, const std::optional<std::string>& 
     if (!url) return false;
     if (url->https && !https_supported()) {
         error = "This build of SnapLLM cannot use https:// addresses. It has to be built with "
-                "-DSNAPLLM_HTTPS=ON; the Docker images are.";
+                "-DSNAPLLM_HTTPS=ON, like the downloads and the Docker images.";
         return false;
     }
     server.url = url->text();

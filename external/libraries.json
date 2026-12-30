@@ -5,6 +5,8 @@
    "text": "stable-diffusion.cpp/LICENSE", "note": "Changed for SnapLLM. The exact upstream version is not recorded."},
   {"name": "cpp-httplib", "path": "cpp-httplib", "version": "0.72.0", "source": "github/yhirose/cpp-httplib", "tag": "v0.72.0", "license": "MIT",
    "text": "cpp-httplib/LICENSE", "check": ["cpp-httplib/httplib.h", "CPPHTTPLIB_VERSION \"0.72.0\""]},
+  {"name": "OpenSSL", "path": "openssl", "version": "3.5.10", "source": "github/openssl/openssl", "tag": "openssl-3.5.10", "license": "Apache-2.0",
+   "text": "openssl/LICENSE.txt", "check": ["openssl/build.cmake", "set(VERSION 3.5.10)"], "note": "Not in this folder: build.cmake loads it for the downloads. The Docker images use the one of their Linux distribution."},
   {"name": "Monocypher", "path": "monocypher", "version": "4.0.3", "source": "github/LoupVaillant/Monocypher", "license": "BSD-2-Clause OR CC0-1.0",
    "text": "monocypher/LICENCE.md", "check": ["monocypher/monocypher.h", "Monocypher version 4.0.3"]},
   {"name": "nlohmann/json", "path": "nlohmann", "version": "3.12.0", "source": "github/nlohmann/json", "tag": "v3.12.0", "license": "MIT",

@@ -42,6 +42,7 @@ import {
   ContextStatsResponse,
   ContextTierChangeResponse,
 } from '../lib/api';
+import { findServer } from '../lib/daemon';
 
 // ============================================================================
 // Query Keys (for cache management)
@@ -78,7 +79,11 @@ export const getServerConnectionState = (input: {
 export const useHealth = (options?: UseQueryOptions<HealthResponse, Error>) => {
   return useQuery<HealthResponse, Error>({
     queryKey: queryKeys.health,
-    queryFn: getHealth,
+    // In the desktop app, the server may have come back with https://, or without
+    queryFn: () => getHealth().catch(async (error) => {
+      if (await findServer()) return getHealth();
+      throw error;
+    }),
     // Keep probing a stopped daemon.  A local process can be restarted after
     // the first request fails; disabling polling on error left browser users
     // permanently disconnected until they refreshed the whole UI.

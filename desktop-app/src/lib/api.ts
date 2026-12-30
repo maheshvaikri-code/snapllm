@@ -29,20 +29,20 @@ export const resolveApiBaseUrl = (
 
 // Browser builds use the serving origin. Tauri/custom-protocol builds fall
 // back to the local CLI server unless VITE_API_URL explicitly overrides it.
-const API_BASE_URL = resolveApiBaseUrl(
+let apiBaseUrl = resolveApiBaseUrl(
   import.meta.env.VITE_API_URL,
   typeof window === 'undefined' ? undefined : window.location,
 );
-const API_TRANSPORT_BASE_URL =
-  import.meta.env.DEV && !import.meta.env.VITE_API_URL ? '' : API_BASE_URL;
+let apiTransportBaseUrl =
+  import.meta.env.DEV && !import.meta.env.VITE_API_URL ? '' : apiBaseUrl;
 // In Vite development the browser talks to the UI origin, but the proxy
 // forwards to the daemon. Show the actual daemon address in diagnostics so an
 // offline banner never points users at the frontend port.
-const API_DISPLAY_URL =
+let apiDisplayUrl =
   import.meta.env.DEV && !import.meta.env.VITE_API_URL
     ? 'http://127.0.0.1:6930'
-    : API_BASE_URL;
-const API_V1 = `${API_TRANSPORT_BASE_URL}/api/v1`;
+    : apiBaseUrl;
+const apiV1 = (): string => `${apiTransportBaseUrl}/api/v1`;
 let runtimeApiKey = '';
 const MIN_API_KEY_LENGTH = 32;
 const MAX_API_KEY_LENGTH = 4096;
@@ -160,12 +160,22 @@ export function isProjectorFile(filePath: string): boolean {
 
 // Axios instance with default config
 export const api = axios.create({
-  baseURL: API_V1,
+  baseURL: apiV1(),
   headers: {
     'Content-Type': 'application/json',
   },
   timeout: 300000, // 5 minutes
 });
+
+/** For the desktop app, whose server may use http:// or https:// */
+export const setServerAddress = (address: string): void => {
+  // One that was chosen for this build stays, and Vite forwards requests itself
+  if (import.meta.env.VITE_API_URL || import.meta.env.MODE === 'development') return;
+  apiBaseUrl = address;
+  apiTransportBaseUrl = address;
+  apiDisplayUrl = address;
+  api.defaults.baseURL = apiV1();
+};
 
 api.interceptors.request.use((config) => {
   if (runtimeApiKey) {
@@ -177,7 +187,7 @@ api.interceptors.request.use((config) => {
 let bootstrapPromise: Promise<boolean> | null = null;
 export const bootstrapRuntimeApiKey = async (): Promise<boolean> => {
   if (!bootstrapPromise) {
-    bootstrapPromise = fetch(`${API_TRANSPORT_BASE_URL}/api/v1/auth/bootstrap`, {
+    bootstrapPromise = fetch(`${apiTransportBaseUrl}/api/v1/auth/bootstrap`, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
     })
@@ -439,7 +449,7 @@ export interface CacheStatsResponse {
 
 export const getHealth = async (): Promise<HealthResponse> => {
   const { data } = await api.get('/health', {
-    baseURL: API_TRANSPORT_BASE_URL, // Health is at root
+    baseURL: apiTransportBaseUrl, // Health is at root
     timeout: 5000,
   });
   return data;
@@ -532,7 +542,7 @@ export const generateImage = async (request: ImageGenerateRequest): Promise<Imag
  * as a renderer-local blob URL. Callers own the returned URL and must revoke it.
  */
 export const fetchProtectedAsset = async (sourceUrl: string): Promise<string> => {
-  const trustedBase = new URL(API_BASE_URL);
+  const trustedBase = new URL(apiBaseUrl);
   const parsedUrl = new URL(sourceUrl, trustedBase);
   if (
     parsedUrl.origin !== trustedBase.origin
@@ -545,7 +555,7 @@ export const fetchProtectedAsset = async (sourceUrl: string): Promise<string> =>
     requestUrl = parsedUrl.pathname;
   }
   const response = await axios.get<Blob>(requestUrl, {
-    baseURL: API_TRANSPORT_BASE_URL,
+    baseURL: apiTransportBaseUrl,
     headers: getRuntimeHeaders(),
     responseType: 'blob',
     timeout: 300000,
@@ -608,7 +618,7 @@ export interface Transcription {
 
 /** Sends a request that axios cannot send well: with a stream or a file as its reply */
 const postRaw = async (path: string, body: BodyInit, headers: Record<string, string>, signal?: AbortSignal): Promise<Response> => {
-  const send = () => fetch(`${API_TRANSPORT_BASE_URL}${path}`, { method: 'POST', body, signal, headers: { ...headers, ...getRuntimeHeaders() } });
+  const send = () => fetch(`${apiTransportBaseUrl}${path}`, { method: 'POST', body, signal, headers: { ...headers, ...getRuntimeHeaders() } });
   let response = await send();
   if (response.status === 401 && await bootstrapRuntimeApiKey()) response = await send();
   if (!response.ok) {
@@ -691,7 +701,7 @@ export class StreamingClient {
     this.abortController = new AbortController();
 
     // Use fetch with SSE for streaming via /v1/chat/completions
-    const streamUrl = `${API_TRANSPORT_BASE_URL}/v1/chat/completions`;
+    const streamUrl = `${apiTransportBaseUrl}/v1/chat/completions`;
 
     console.log('[StreamingClient] Starting SSE stream to', streamUrl);
 
@@ -981,7 +991,7 @@ export const sendChatMessage = async (params: {
     '/v1/chat/completions',
     { stream: false, ...params },
     {
-      baseURL: API_TRANSPORT_BASE_URL,
+      baseURL: apiTransportBaseUrl,
       timeout: 300000, // 5 minutes
       headers: fresh ? { 'Cache-Control': 'no-cache' } : {},
     }
@@ -1418,8 +1428,8 @@ export interface ConfigUpdateResponse {
   config_path?: string;
 }
 
-export const getApiBaseUrl = (): string => API_DISPLAY_URL;
-export const getApiTransportBaseUrl = (): string => API_TRANSPORT_BASE_URL;
+export const getApiBaseUrl = (): string => apiDisplayUrl;
+export const getApiTransportBaseUrl = (): string => apiTransportBaseUrl;
 export const getApiVersion = (): string => 'v1';
 
 export default api;
@@ -1460,9 +1470,9 @@ export const getSignOnName = async (): Promise<string | null> =>
 
 /** Signing in needs a page that SnapLLM itself serves: the session belongs to its address */
 export const canSignIn = (): boolean =>
-  typeof window !== 'undefined' && (API_TRANSPORT_BASE_URL === '' || API_TRANSPORT_BASE_URL === window.location.origin);
+  typeof window !== 'undefined' && (apiTransportBaseUrl === '' || apiTransportBaseUrl === window.location.origin);
 
-export const signIn = (): void => window.location.assign(`${API_V1}/auth/login`);
+export const signIn = (): void => window.location.assign(`${apiV1()}/auth/login`);
 
 export const signOut = async (): Promise<void> => {
   await api.post('/auth/logout', {});
@@ -2185,7 +2195,7 @@ export interface BatchJob {
   owner?: { id: string; name: string; is_me: boolean };
 }
 
-const atRoot = { baseURL: API_TRANSPORT_BASE_URL };
+const atRoot = () => ({ baseURL: apiTransportBaseUrl });
 
 export const startBatch = async (requests: Blob, name: string, endpoint: string, window: string): Promise<BatchJob> => {
   const form = new FormData();
@@ -2194,22 +2204,22 @@ export const startBatch = async (requests: Blob, name: string, endpoint: string,
   const file: { id: string } = await (await postRaw('/v1/files', form, {})).json();
   return (await api.post('/v1/batches', {
     input_file_id: file.id, endpoint, completion_window: window, metadata: { name: name.slice(0, 100) },
-  }, atRoot)).data;
+  }, atRoot())).data;
 };
 
 export const listBatches = async (all: boolean): Promise<BatchJob[]> =>
-  (await api.get('/v1/batches', { ...atRoot, params: { limit: 100, ...(all ? { all: true } : {}) } })).data.data;
+  (await api.get('/v1/batches', { ...atRoot(), params: { limit: 100, ...(all ? { all: true } : {}) } })).data.data;
 
 export const cancelBatch = async (id: string): Promise<BatchJob> =>
-  (await api.post(`/v1/batches/${encodeURIComponent(id)}/cancel`, {}, atRoot)).data;
+  (await api.post(`/v1/batches/${encodeURIComponent(id)}/cancel`, {}, atRoot())).data;
 
 /** Also deletes its files */
 export const deleteBatch = async (id: string): Promise<void> => {
-  await api.delete(`/v1/batches/${encodeURIComponent(id)}`, atRoot);
+  await api.delete(`/v1/batches/${encodeURIComponent(id)}`, atRoot());
 };
 
 export const getFileText = async (id: string): Promise<string> =>
-  (await api.get<Blob>(`/v1/files/${encodeURIComponent(id)}/content`, { ...atRoot, responseType: 'blob' })).data.text();
+  (await api.get<Blob>(`/v1/files/${encodeURIComponent(id)}/content`, { ...atRoot(), responseType: 'blob' })).data.text();
 
 /** Tools that may be used with the current key */
 export const listTools = async (): Promise<Tool[]> => (await api.get('/tools')).data.tools;

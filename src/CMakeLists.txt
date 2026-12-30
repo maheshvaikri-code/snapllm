@@ -37,6 +37,7 @@ set(SNAPLLM_SOURCES
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
     server_certificate.cpp      # Answers https:// itself
+    trusted_certificates.cpp    # Finds the certificates that this computer trusts
     server_audit.cpp            # Endpoints for that
     chat_engine.cpp             # Several chats with one model at the same time
     document_search.cpp         # Passages of documents that fit a question
@@ -168,8 +169,10 @@ if(SNAPLLM_HAS_MULTIMODAL)
 endif()
 
 # https:// to and from other programs. Off by default: a program that needs OpenSSL does
-# not start on computers without it, unless it is linked statically.
+# not start on computers without it, unless it is linked statically. The downloads do that,
+# with external/openssl/build.cmake.
 if(SNAPLLM_HTTPS)
+    file(TO_CMAKE_PATH "${OPENSSL_ROOT_DIR}" OPENSSL_ROOT_DIR)  # It can have backslashes on Windows
     find_package(OpenSSL 3.0 REQUIRED)
     target_link_libraries(snapllm PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     target_compile_definitions(snapllm PRIVATE SNAPLLM_HAS_HTTPS=1)
@@ -332,6 +335,12 @@ if(BUILD_TESTING)
         metrics.cpp
     )
     target_include_directories(snapllm_metrics_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    add_executable(snapllm_trusted_certificates_test
+        ${CMAKE_SOURCE_DIR}/tests/trusted_certificates_test.cpp
+    )
+    target_link_libraries(snapllm_trusted_certificates_test PRIVATE snapllm)
+    add_test(NAME trusted_certificates COMMAND snapllm_trusted_certificates_test)
+
     add_executable(snapllm_remote_address_test
         ${CMAKE_SOURCE_DIR}/tests/remote_address_test.cpp
         remote_address.cpp

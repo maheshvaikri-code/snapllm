@@ -4,6 +4,7 @@
 
 #include "snapllm/alert_rules.h"
 #include "snapllm/remote_address.h"
+#include "trusted_certificates.h"
 
 #include <algorithm>
 #include <atomic>
@@ -71,7 +72,7 @@ std::optional<std::string> resolve_soon(const ServerUrl& url, bool internet, con
 
 struct OutgoingPosts::Sender {
     httplib::Client client;
-    explicit Sender(const std::string& origin) : client(origin) {}
+    explicit Sender(const std::string& origin) : client(origin) { trust_like_this_computer(client); }
 };
 
 void OutgoingPosts::cancel() {

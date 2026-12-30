@@ -36,7 +36,7 @@ import {
   waitForServerRestart,
   isTauriAvailable,
 } from '../lib/api';
-import { daemonCommand } from '../lib/daemon';
+import { daemonCommand, waitForServer } from '../lib/daemon';
 import BackupCard from '../components/BackupCard';
 import SavedAnswers from '../components/SavedAnswers';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
@@ -364,7 +364,9 @@ export default function SettingsPage() {
   const restartFields = isConnected ? config?.restart_required_fields ?? [] : [];
   const keySource = config?.auth?.source;
   const canRotateKey = isConnected && keySource === 'generated';
-  const canRestart = isTauriAvailable() || config?.restart_supported === true;
+  // This app would start a server with a certificate again without it, so that server does it itself
+  const appRestarts = isTauriAvailable() && !config?.https;
+  const canRestart = appRestarts || config?.restart_supported === true;
   const hintFor = (field: string, hint: string) => (
     managedFields.includes(field) ? 'Set by the command that starts the server' : hint
   );
@@ -392,6 +394,7 @@ export default function SettingsPage() {
     setDaemonError(null);
     try {
       await daemonCommand(action);
+      if (action === 'start') await waitForServer();
       await refreshDaemonState();
     } catch (error) {
       setDaemonError(String(error));
@@ -412,10 +415,10 @@ export default function SettingsPage() {
     setDaemonError(null);
     setRestartMessage('Restarting the server…');
     try {
-      if (isTauriAvailable()) {
+      if (appRestarts) {
         await daemonCommand('stop');
         await daemonCommand('start');
-        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        await waitForServer();
         await refreshDaemonState();
       } else {
         const { instance_id: previousInstance, port } = await requestServerRestart();
@@ -677,7 +680,11 @@ export default function SettingsPage() {
         <Card className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-surface-900 dark:text-white">SnapLLM on this computer</h2>
-            <p className="text-sm text-surface-500">Start or stop the server that this app uses.</p>
+            <p className="text-sm text-surface-500">
+              {config?.https
+                ? 'This server uses a certificate. Start would begin one without it, so after Stop, start it the way you did before.'
+                : 'Start or stop the server that this app uses.'}
+            </p>
             <p className="mt-1 text-xs font-mono text-surface-500" role="status">{daemonState}</p>
             {daemonError && <p className="mt-1 text-sm text-error-600 dark:text-error-400">{daemonError}</p>}
           </div>

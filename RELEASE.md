@@ -64,6 +64,11 @@ scripts/model_smoke_test.sh build_cpu/bin/snapllm
 - `cmake --build build_cpu`
 - `python -c "import sys; sys.path.insert(0, 'build_cpu/python'); import snapllm_bindings"`
 
+## OpenSSL
+- The release stops if `external/openssl/build.cmake` does not have the newest OpenSSL 3.5. To update it, change the
+  version and the checksum there and the version in `external/libraries.json`, then run `node scripts/third_party.mjs --write`
+- After a security update of OpenSSL, consider a release of SnapLLM: the downloads contain it
+
 ## Packaging
 - Use `package_release.bat` (Windows) or `package_release.sh` (Linux)
 - Verify output package contents match expected targets

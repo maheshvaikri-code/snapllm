@@ -42,6 +42,17 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # It is part of the downloads, so its security updates are too
+      - name: Check that OpenSSL is up to date
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ours="$(sed -nE 's/^set\(VERSION ([0-9.]+)\)$/\1/p' external/openssl/build.cmake)"
+          newest="$(gh api --paginate 'repos/openssl/openssl/releases?per_page=100' --jq '.[] | select(.prerelease | not) | .tag_name' \
+            | sed -n "s/^openssl-\(${ours%.*}\.[0-9]*\)$/\1/p" | sort -V | tail -1)"
+          echo "OpenSSL ${ours}, newest ${newest}"
+          test -n "${ours}" && test "${ours}" = "${newest}"
       - name: Verify source and tag versions
         shell: bash
         run: |
@@ -125,6 +136,8 @@ jobs:
         id: version
         shell: bash
         run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu -G "Visual Studio 17 2022" -A x64
@@ -133,10 +146,15 @@ jobs:
           -DSNAPLLM_OPENMP=ON
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu --config Release -j 2
+      - name: Check https
+        run: python scripts/check_https_build.py build_cpu/bin/snapllm.exe
       - name: Regression tests
         run: ctest --test-dir build_cpu -C Release --output-on-failure
       - name: HTTP security integration
@@ -192,7 +210,6 @@ jobs:
           echo Starting SnapLLM Server with Web UI...
           echo.
           cd /d "%~dp0"
-          echo Web UI will be available at: http://localhost:6930/
           echo.
           bin\snapllm.exe --server --port 6930 --ui-dir ui %*
           pause
@@ -210,7 +227,6 @@ jobs:
             throw "Model path must identify an existing .gguf file."
           }
           Write-Host "Starting server with model: $modelName"
-          Write-Host "Web UI will be available at: http://localhost:6930/"
           & "$PSScriptRoot\bin\snapllm.exe" --server --port 6930 --ui-dir ui --load-model $modelName $modelPath
           '@ | Set-Content "$dir\run_server_with_model.ps1"
 
@@ -247,6 +263,8 @@ jobs:
       - name: Extract version
         id: version
         run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu
@@ -255,16 +273,17 @@ jobs:
           -DSNAPLLM_OPENMP=ON
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu -j 2
       - name: Verify CPU requirements
-        run: |
-          if objdump -d build_cpu/bin/snapllm | grep -q '%zmm'; then
-            echo "The binary uses AVX-512, which many CPUs do not have" >&2
-            exit 1
-          fi
+        run: bash scripts/check_cpu_requirements.sh build_cpu
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
       - name: Regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke test
@@ -309,7 +328,6 @@ jobs:
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
           echo "Starting SnapLLM Server with Web UI..."
-          echo "Web UI will be available at: http://localhost:6930/"
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
           SCRIPT
           chmod +x "${DIR}/run_server.sh"
@@ -326,7 +344,6 @@ jobs:
           read -p "Enter a name for this model: " MODEL_NAME
           echo ""
           echo "Starting server with model: ${MODEL_NAME}"
-          echo "Web UI will be available at: http://localhost:6930/"
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" --load-model "${MODEL_NAME}" "${MODEL_PATH}"
           SCRIPT
           chmod +x "${DIR}/run_server_with_model.sh"
@@ -363,6 +380,10 @@ jobs:
       - name: Extract version
         id: version
         run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Build OpenSSL
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu
@@ -371,6 +392,9 @@ jobs:
           -DSNAPLLM_OPENMP=OFF
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
           -DGGML_NATIVE=OFF
@@ -380,6 +404,8 @@ jobs:
         run: |
           otool -l build_cpu/bin/snapllm | grep -A 4 LC_BUILD_VERSION
           otool -l build_cpu/bin/snapllm | grep -qE '^ +minos 14\.0$'
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
       - name: Regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke test
@@ -424,7 +450,6 @@ jobs:
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${DYLD_LIBRARY_PATH}"
           echo "Starting SnapLLM Server with Web UI..."
-          echo "Web UI will be available at: http://localhost:6930/"
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
           SCRIPT
           chmod +x "${DIR}/run_server.sh"
@@ -441,7 +466,6 @@ jobs:
           read -p "Enter a name for this model: " MODEL_NAME
           echo ""
           echo "Starting server with model: ${MODEL_NAME}"
-          echo "Web UI will be available at: http://localhost:6930/"
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" --load-model "${MODEL_NAME}" "${MODEL_PATH}"
           SCRIPT
           chmod +x "${DIR}/run_server_with_model.sh"
