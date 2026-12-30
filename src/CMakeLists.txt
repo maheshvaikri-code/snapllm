@@ -75,6 +75,8 @@ set(SNAPLLM_SOURCES
     server_guardrails.cpp       # Guardrails in requests, and their settings
     server_documents.cpp        # Endpoints for collections of documents
     server_sign_on.cpp          # Single sign-on endpoints
+    server_scim.cpp             # Accounts that the login provider sends
+    scim.cpp                    # What these accounts mean
     ${CMAKE_BINARY_DIR}/generated/openapi.cpp
 )
 
@@ -368,6 +370,11 @@ if(BUILD_TESTING)
         server_limits.cpp
     )
     target_link_libraries(snapllm_chat_pictures_test PRIVATE snapllm_server_security)
+    add_executable(snapllm_scim_test
+        ${CMAKE_SOURCE_DIR}/tests/scim_test.cpp
+        scim.cpp
+    )
+    target_include_directories(snapllm_scim_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     add_executable(snapllm_mcp_test
         ${CMAKE_SOURCE_DIR}/tests/mcp_test.cpp
         mcp.cpp
@@ -422,7 +429,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(snapllm_answer_format_test PRIVATE llama snapllm_server_security)
     target_include_directories(snapllm_answer_format_test PRIVATE ${CMAKE_SOURCE_DIR}/external/llama.cpp/src)
-    foreach(test answer_format audio_request audit_log batches chat_pictures client_address document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser responses_api tool_messages)
+    foreach(test answer_format audio_request audit_log batches chat_pictures client_address document_search draft embedding_request image_request inference_gate load_balancing mcp metrics model_routes ranking_request remote_address reply_parser scim responses_api tool_messages)
         target_include_directories(snapllm_${test}_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
         target_compile_options(snapllm_${test}_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/W4>
@@ -447,6 +454,7 @@ if(BUILD_TESTING)
         servers_file.cpp
         mcp.cpp
         tool_servers_file.cpp
+        scim.cpp
         sign_on_rules.cpp
     )
     target_include_directories(snapllm_backup_test PRIVATE
@@ -472,6 +480,7 @@ if(BUILD_TESTING)
         access_control.cpp
         remote_address.cpp
         server_limits.cpp
+        scim.cpp
         sign_on_rules.cpp
     )
     target_include_directories(snapllm_sign_on_test PRIVATE

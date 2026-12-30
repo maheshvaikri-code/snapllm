@@ -456,6 +456,15 @@ private:
     void handle_sign_out(const httplib::Request& req, httplib::Response& res);
     void handle_sign_on_get(const httplib::Request& req, httplib::Response& res);
     void handle_sign_on_save(const httplib::Request& req, httplib::Response& res);
+    // Accounts from the login provider (server_scim.cpp)
+    static constexpr const char* kScimPath = "/scim/v2";
+    static constexpr const char* kScimActor = "scim";   ///< In the audit log
+    static bool is_scim(const httplib::Request& req);
+    void handle_scim(const httplib::Request& req, httplib::Response& res);
+    void handle_scim_start(const httplib::Request& req, httplib::Response& res);
+    void handle_scim_stop(const httplib::Request& req, httplib::Response& res);
+    bool count_wrong_key(const std::string& address, const httplib::Request& req, httplib::Response& res);
+    std::atomic<int64_t> scim_used_{0};                 ///< Unix time of the last request with the right token
     std::map<std::string, size_t> keys_per_team() const;
     void handle_teams_list(const httplib::Request& req, httplib::Response& res);
     void handle_team_create(const httplib::Request& req, httplib::Response& res);

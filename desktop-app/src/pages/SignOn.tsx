@@ -14,6 +14,7 @@ import { draftOf, isValid, limitsOf } from '../lib/limits';
 import { ROLES, roleTitle } from '../lib/roles';
 import { compactNumber } from '../lib/usage';
 import LimitFields from '../components/LimitFields';
+import ScimCard from '../components/ScimCard';
 import TeamSelect from '../components/TeamSelect';
 import { Alert, Badge, Button, Card, IconButton, Input, Select, Spinner, Textarea, Toggle } from '../components/ui';
 
@@ -64,7 +65,8 @@ export default function SignOn() {
         </Alert>
       )}
       {data && <SignOnForm saved={data} />}
-      {data?.configured && <People />}
+      {data?.configured && data.scim && <ScimCard scim={data.scim} />}
+      {data?.configured && <People scim={data.scim?.enabled === true} />}
     </div>
   );
 }
@@ -274,7 +276,7 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
   );
 }
 
-function People() {
+function People({ scim }: { scim: boolean }) {
   const queryClient = useQueryClient();
   const { data: people, error } = useQuery({ queryKey: ['people'], queryFn: listPeople, refetchInterval: 15000 });
   const block = useMutation({
@@ -310,6 +312,12 @@ function People() {
                   <td className="py-3">
                     <div className="flex items-center gap-3">
                       {person.blocked && <Badge variant="error">Blocked</Badge>}
+                      {person.deactivated && <Badge variant="error">Deactivated by the provider</Badge>}
+                      {scim && person.reported === false && (
+                        <span title="SnapLLM would not hear when this person leaves. Check what the provider sends.">
+                          <Badge variant="warning">No account reported</Badge>
+                        </span>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"

@@ -417,7 +417,7 @@ need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 
 - The role is checked at each sign-in. Someone who leaves a group or the company keeps
   access until the session ends, after 8 hours by default. **Block** on the same page ends it
-  at once.
+  at once, and [SCIM](#when-somebody-leaves-scim) does so without you.
 - Saving the settings or restarting the server signs everyone out.
 - Signing out of SnapLLM does not sign you out at the provider.
 - API keys keep working. If the provider is not reachable, use the admin key.
@@ -435,6 +435,52 @@ need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 
 The client secret is never returned. Leave out `client_secret` to keep the saved one. If you
 change the provider or the client ID, enter it again.
+
+### When Somebody Leaves (SCIM)
+
+SnapLLM asks the login provider only when somebody signs in. With SCIM 2.0, the provider also reports when an account is
+deactivated or deleted, and the person loses access at once.
+
+**You need** a SnapLLM that the provider can reach with `https://`. Cloud providers send from the internet, so allow only the
+path `/scim/v2/` from there if the rest should stay in your network.
+
+1. Open **Single Sign-On** and choose **Turn on** under **When somebody leaves**. Copy the token; it is shown only once.
+2. At the provider, open the provisioning of the application, and enter the address, which ends in `/scim/v2`, and the token.
+3. Send users, but no groups. SnapLLM takes groups from the sign-in.
+
+| Provider | Good to know |
+|----------|--------------|
+| Okta | Use the user name as the unique field, and switch on creating, updating and deactivating users. Suspending somebody in Okta sends nothing, so deactivate them |
+| Microsoft Entra | Map `objectId` to `externalId`, which never changes. Without that, SnapLLM finds the person by the user name or email address. Switch off groups under the mappings. Entra sends changes at intervals, not immediately |
+
+| What the provider reports | In SnapLLM |
+|---------------------------|------------|
+| Account deactivated | Sessions end, personal keys and batches stop, and signing in is refused |
+| Account active again | The person can sign in again. Then personal keys and batches continue |
+| Account deleted | Sessions end, personal keys and batches stop until a sign-in works again. The provider refuses it |
+| Account created or changed | Nothing. Who may sign in, and as what, is only decided by the settings above |
+
+- **SCIM only takes access away.** The token cannot give anybody access or a role, and works for nothing else. Whoever has it can
+  see the reported accounts, and can end the access of people. Make a new token if it may have leaked; the old one ends at once.
+- **Named keys are not affected,** since they belong to no person. Delete those of somebody who leaves yourself.
+- **How a person is found:** by the permanent id (`externalId` is the same as `sub` or `oid` of the sign-in), otherwise by the
+  user name, or by an email address that the provider has confirmed. Once found, the account stays connected, also if it is
+  renamed. Use the permanent id if people can change their user name themselves.
+- **Check the list of people.** It says *No account reported* for those whose account SnapLLM has not found. Nothing happens in
+  SnapLLM when they leave.
+- **Another provider address** in the settings turns SCIM off and forgets the accounts. Make a new token then.
+- SnapLLM keeps the name, user name, email addresses and id of each reported account in `sign_on.json`, up to 10,000 and
+  8 MB in all. Limit the
+  provider to the people who use SnapLLM. **Turn off** deletes them.
+- The [audit log](#audit-log) has `scim.access_ended` and `scim.access_restored`. Blocking by hand is separate, and stays.
+
+The endpoints are `/Users`, `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` below `/scim/v2`, as RFC 7644 describes.
+Filters compare with `eq`, joined with `and`. Sorting, bulk requests and groups are not supported.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/v1/sign-on/scim` | Make a token. The one before ends (admin) |
+| DELETE | `/api/v1/sign-on/scim` | Stop, and forget the accounts (admin) |
 
 ### Personal API Keys
 
@@ -458,14 +504,14 @@ A personal key is another way to be its owner:
 | The provider lets the person sign in, but the rules do not | Stop until a sign-in works again. Open sessions of the person end too |
 | An admin changes who may sign in, the roles or the team | Stop until each owner has signed in again |
 | An admin changes the address of the provider | Stop for good, because everybody is a new person then. Delete them on the **API Keys** page |
-| The person is blocked, or gets the role `viewer` | Stop until that is changed back |
+| The person is blocked, gets the role `viewer`, or the provider reports a deactivated account | Stop until that is changed back |
 | Single sign-on or personal keys are switched off | Stop until they are switched on again |
 | An admin turns off one key, or it is deleted or has expired | Only this key stops |
 
 [Batches](#batches) that were made with a personal key follow it: they wait while it has stopped, and end when it is deleted.
 
-SnapLLM asks the provider only when somebody signs in. **Somebody who leaves the company keeps their keys for up to
-`personal_key_days`.** Block them on the **Single Sign-On** page to end it at once.
+SnapLLM asks the provider only when somebody signs in. **Without [SCIM](#when-somebody-leaves-scim), somebody who leaves the
+company keeps their keys for up to `personal_key_days`.** Block them on the **Single Sign-On** page to end it at once.
 
 Admins see the personal keys of all people on the **API Keys** page. They can turn them on or off and delete them, but not
 renew them, since they could then act in the name of somebody else. Nothing is kept of a deleted personal key except its

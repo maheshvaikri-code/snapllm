@@ -29,6 +29,6 @@ the last sign-in.
 ## Limits
 
 - Somebody who has lost their account at the provider keeps their keys for up to the chosen number of days, unless they are
-  blocked in SnapLLM. Accounts are not removed through SCIM.
+  blocked in SnapLLM or the provider reports it with SCIM (ADR 020).
 - There is no separate limit for one personal key, and usage is not shown for each of them.
 - 10 keys for each person and 10,000 in all.

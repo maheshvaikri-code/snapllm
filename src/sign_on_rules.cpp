@@ -85,6 +85,8 @@ std::string secret_context(const Settings& settings) {
 
 /// Of files without teams. Earlier programs would ignore the limits of a team.
 constexpr int kWithoutTeams = 1;
+/// Without accounts. Earlier programs would let in people whose account is deactivated.
+constexpr int kWithTeams = 2;
 
 json to_json(const Content& content) {
     const Settings& from = content.settings;
@@ -103,8 +105,12 @@ json to_json(const Content& content) {
                           {"blocked", person.blocked}});
         if (!person.team.empty()) people.back()["team"] = person.team;
         if (person.confirmed) people.back()["confirmed"] = true;
+        if (!person.provider_ids.empty()) people.back()["provider_ids"] = person.provider_ids;
+        if (!person.provider_names.empty()) people.back()["provider_names"] = person.provider_names;
+        if (!person.account.empty()) people.back()["account"] = person.account;
+        if (person.deactivated) people.back()["deactivated"] = true;
     }
-    json file = {{"version", teams ? kVersion : kWithoutTeams},
+    json file = {{"version", !content.scim_token.empty() ? kVersion : teams ? kWithTeams : kWithoutTeams},
             {"settings", {{"enabled", from.enabled}, {"name", from.name}, {"issuer", from.issuer},
                           {"client_id", from.client_id}, {"public_url", from.public_url},
                           {"scopes", from.scopes}, {"groups_claim", from.groups_claim},
@@ -120,6 +126,11 @@ json to_json(const Content& content) {
                           {"session_hours", from.session_hours}}},
             {"people", std::move(people)}};
     if (!from.limits.team.empty()) file["settings"]["team"] = from.limits.team;
+    if (!content.scim_token.empty()) {
+        file["scim_token"] = content.scim_token;
+        file["accounts"] = json::array();
+        for (const auto& account : content.accounts) file["accounts"].push_back(scim::stored(account));
+    }
     if (from.personal_key_days != 0) file["settings"]["personal_key_days"] = from.personal_key_days;
     return file;
 }
@@ -258,6 +269,10 @@ std::optional<Identity> read_identity(const std::string& id_token, const std::st
     }
     identity.name = shown(text_of(claims, "name"));
     if (identity.name.empty()) identity.name = shown(text_of(claims, "preferred_username"));
+    identity.user_name = lower(text_of(claims, "preferred_username"));
+    if (!is_line(identity.user_name, 320)) identity.user_name.clear();
+    identity.object_id = text_of(claims, "oid");
+    if (!is_line(identity.object_id, 320)) identity.object_id.clear();
     identity.email = lower(text_of(claims, "email"));
     if (!is_line(identity.email, 320)) identity.email.clear();
     const json verified = claims.value("email_verified", json());
@@ -370,11 +385,15 @@ bool same_rules(const Settings& a, const Settings& b) {
            });
 }
 
+void forget_sign_ins(Content& content) {
+    for (auto& person : content.people) person.confirmed = false;
+}
+
 Content read(const std::string& text, encryption::SecretBox& secrets) {
     const json file = json::parse(text, nullptr, false);
     try {
         const int version = file.is_object() ? file.at("version").get<int>() : 0;
-        if (version != kWithoutTeams && version != kVersion) throw std::runtime_error("");
+        if (version != kWithoutTeams && version != kWithTeams && version != kVersion) throw std::runtime_error("");
         Content content;
         const json& from = file.at("settings");
         Settings& settings = content.settings;
@@ -405,9 +424,17 @@ Content read(const std::string& text, encryption::SecretBox& secrets) {
             content.people.push_back({item.at("id").get<std::string>(), item.at("name").get<std::string>(),
                                       item.at("email").get<std::string>(), role_from(item),
                                       item.at("last_sign_in").get<int64_t>(), item.at("blocked").get<bool>(),
-                                      item.value("team", ""), item.value("confirmed", false)});
+                                      item.value("team", ""), item.value("confirmed", false),
+                                      item.value("provider_ids", std::vector<std::string>()),
+                                      item.value("provider_names", std::vector<std::string>()),
+                                      item.value("account", ""), item.value("deactivated", false)});
         }
-        if (content.people.size() > kMaxPeople) throw std::runtime_error("");
+        if (version == kVersion) {
+            content.scim_token = file.at("scim_token").get<std::string>();
+            for (const auto& item : file.at("accounts")) content.accounts.push_back(scim::from_stored(item));
+            if (content.scim_token.empty()) throw std::runtime_error("");
+        }
+        if (content.people.size() > kMaxPeople || content.accounts.size() > kMaxPeople) throw std::runtime_error("");
         return content;
     } catch (const std::exception&) {
         throw std::runtime_error("The file is not valid");  // The reason could quote the secret

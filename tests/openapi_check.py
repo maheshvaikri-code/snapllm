@@ -125,7 +125,7 @@ class Checker:
     def saw(self, method, target, sent, status, kind, reply):
         """`sent` and `reply` are parsed JSON, or text if they are something else."""
         path = target.split("?")[0]
-        if (method, path) in LEFT_OUT:
+        if (method, path) in LEFT_OUT or path.startswith("/scim/v2/"):
             return
         found = self.spec.find(method, path)
         if not found:
@@ -192,6 +192,7 @@ def source_problems():
             r'svr_->(Get|Delete)\((?:R"\((.*?)\)"|"([^"]*)"),', server):
         routes.add((method.upper(), plain or re.sub(r"\(\[\^/\]\+(\\\.png)?\)|\(\.\+\)", "{}", pattern)))
     routes.discard(("GET", "/(.*)"))  # Pages of the web UI
+    routes -= {(method, "/scim/v2/(.*)") for method in ("GET", "DELETE")}  # Described by RFC 7644
     start = server.index("bool SnapLLMServer::dispatch_post")
     # The part for models is a function of its own
     end = server.index("\n}\n", server.index("bool SnapLLMServer::dispatch_model_request", start))

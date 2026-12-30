@@ -60,7 +60,11 @@ SnapLLM is local-first and listens on loopback by default.
   the provider counts from the next sign-in; block the person to end access at once.
 - Personal API keys are off until an admin allows them. They only use models, also those of admins, and cannot make other
   keys. They stop some days after the last sign-in of their owner, 30 to 365 in the web UI. **Until then they keep working
-  for somebody who has lost their account at the provider,** so block the person in SnapLLM too, or choose a short time.
+  for somebody who has lost their account at the provider,** so turn on SCIM, block the person in SnapLLM too, or choose a
+  short time.
+- With SCIM, the login provider reports accounts that are deactivated or deleted, and these people lose access at once. The token
+  for it can only take access away. SnapLLM stores only its hash, and API keys do not work there. `sign_on.json` then has the
+  names and email addresses of the reported accounts.
 - `/api/v1/metrics` needs a key too. It contains names of models and servers, but no
   prompts and no names of API keys.
 - Changes to the server and wrong API keys are recorded in `audit.log` next to the

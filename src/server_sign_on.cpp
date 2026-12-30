@@ -57,6 +57,8 @@ json person_json(const sign_on::Person& person, const UsageStore& usage, const A
             {"role", role_name(person.role)},
             {"last_sign_in", person.last_sign_in},
             {"blocked", person.blocked},
+            {"deactivated", person.deactivated},
+            {"reported", !person.account.empty()},
             {"team", person.team.empty() ? json(nullptr) : json(keys.team_name_of(person.team))},
             {"tokens_this_month", month.tokens()},
             {"cost_this_month", month.cost}};
@@ -139,6 +141,7 @@ std::optional<Caller> SnapLLMServer::signed_in(const httplib::Request& req) cons
 }
 
 std::string SnapLLMServer::caller_name(const std::string& id) const {
+    if (id == kScimActor) return "Login provider (SCIM)";
     const auto person = sign_on_->person(id);
     return person ? person->label() : api_keys_->name_of(id);
 }
@@ -224,6 +227,10 @@ void SnapLLMServer::handle_sign_on_get(const httplib::Request&, httplib::Respons
     send_json(res, dump({{"status", "success"},
                          {"settings", result},
                          {"configured", !settings.issuer.empty()},
+                         {"scim", {{"enabled", sign_on_->scim_enabled()},
+                                   {"url", settings.public_url + kScimPath},
+                                   {"accounts", sign_on_->accounts().size()},
+                                   {"last_request", scim_used_ > 0 ? json(scim_used_.load()) : json(nullptr)}}},
                          {"https_supported", RemoteServers::https_supported()},
                          // Without an admin key, everyone on this computer is an admin
                          {"key_required", !current_api_key().empty()}}));

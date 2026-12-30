@@ -1766,6 +1766,19 @@ static bool is_context_question(const httplib::Request& req) {
            path.substr(path.size() - kEnd.size()) == kEnd;
 }
 
+/// Whether there were too many from this address. Then the reply says when to try again.
+bool SnapLLMServer::count_wrong_key(const std::string& address, const httplib::Request& req, httplib::Response& res) {
+    const auto wrong = wrong_keys_.add(address);
+    const bool too_many = wrong.retry_after > 0;
+    if (wrong.report) {
+        audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
+                         address, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
+        if (too_many) alerts_->wrong_keys(address);
+    }
+    if (too_many) res.set_header("Retry-After", std::to_string(wrong.retry_after));
+    return too_many;
+}
+
 bool SnapLLMServer::authorize_request(
     const httplib::Request& req,
     httplib::Response& res,
@@ -1804,15 +1817,7 @@ bool SnapLLMServer::authorize_request(
     if (caller.role == Caller::Role::Rejected) {
         const std::string address = client_of(req).text;
         if (req.has_header("Authorization") || req.has_header("X-API-Key")) {
-            const auto wrong = wrong_keys_.add(address);
-            const bool too_many = wrong.retry_after > 0;
-            if (wrong.report) {
-                audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
-                                 address, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
-                if (too_many) alerts_->wrong_keys(address);
-            }
-            if (too_many) {
-                res.set_header("Retry-After", std::to_string(wrong.retry_after));
+            if (count_wrong_key(address, req, res)) {
                 send_error(res, "Too many wrong API keys", "rate_limit_error", 429);
                 return false;
             }
@@ -1849,6 +1854,10 @@ bool SnapLLMServer::authorize_request(
 // ============================================================================
 
 bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response& res) {
+    if (is_scim(req)) {
+        handle_scim(req, res);
+        return true;
+    }
     if (!authorize_request(req, res, true)) {
         return true;
     }
@@ -1868,6 +1877,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     }
     if (path == "/api/v1/auth/logout") {
         handle_sign_out(req, res);
+        return true;
+    }
+    if (path == "/api/v1/sign-on/scim") {
+        handle_scim_start(req, res);
         return true;
     }
     if (path == "/api/v1/sign-on") {
@@ -2159,6 +2172,8 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/auth/key", "admin_key.replace"},
     {"POST", "/api/v1/auth/logout", "sign_out"},
     {"POST", "/api/v1/sign-on", "sign_on.save"},
+    {"POST", "/api/v1/sign-on/scim", "scim.start"},
+    {"DELETE", "/api/v1/sign-on/scim", "scim.stop"},
     {"POST", "/api/v1/people/", "person.update"},
     {"POST", "/api/v1/server/restart", "server.restart"},
     {"POST", "/api/v1/me/keys", "personal_key.create"},
@@ -2659,6 +2674,15 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/sign-on", [this](const httplib::Request& req, httplib::Response& res) {
         if (authorize_request(req, res, true)) handle_sign_on_get(req, res);
     });
+    svr_->Delete("/api/v1/sign-on/scim", [this](const httplib::Request& req, httplib::Response& res) {
+        if (authorize_request(req, res, true)) handle_scim_stop(req, res);
+    });
+    // POST has a handler of its own for all paths
+    const auto scim = [this](const httplib::Request& req, httplib::Response& res) { handle_scim(req, res); };
+    svr_->Get(R"(/scim/v2/(.*))", scim);
+    svr_->Put(R"(/scim/v2/(.*))", scim);
+    svr_->Patch(R"(/scim/v2/(.*))", scim);
+    svr_->Delete(R"(/scim/v2/(.*))", scim);
     svr_->Get("/api/v1/people", [this](const httplib::Request& req, httplib::Response& res) {
         if (authorize_request(req, res, true)) handle_people_list(req, res);
     });

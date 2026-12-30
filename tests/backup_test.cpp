@@ -220,6 +220,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
         sign_on.settings.public_url = "https://snapllm.example.com";
         sign_on.settings.allowed = {"example.com"};
         sign_on.people = {{"person_1", "Eve", "eve@example.com", Role::User, 5, true}};
+        sign_on.people.front().confirmed = true;
         write(from / "sign_on.json", *sign_on::write(sign_on, secrets, error));
         alerts::Webhook webhook;
         webhook.id = "webhook_1";
@@ -296,6 +297,8 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(document && document_keys.open(*document, "x") == "a contract", "documents of the backup can be read");
     check(newer_document && document_keys.open(*newer_document, "x") == "a letter", "and those that were here");
     check(read(from / "encryption_key") != read(to / "encryption_key"), "each computer has its own key");
+    const auto person = sign_on::read(read(to / "sign_on.json"), target_secrets).people.at(0);
+    check(person.blocked && !person.confirmed, "people have to sign in again");
     check(servers_file::read(read(to / "servers.json"), target_secrets).servers.at(0).api_key == "server-secret",
           "keys of servers work");
     const auto sign_on = sign_on::read(read(to / "sign_on.json"), target_secrets);

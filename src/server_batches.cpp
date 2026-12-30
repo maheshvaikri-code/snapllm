@@ -163,6 +163,8 @@ std::optional<Caller> SnapLLMServer::owner_of(const Batch& batch, std::string& p
     } else if (person) {
         const auto settings = sign_on_->settings();
         if (person->blocked) paused = "This person is blocked";
+        else if (person->deactivated) paused = "The account of this person is deactivated at the login provider";
+        else if (!person->confirmed) paused = "This person has to sign in again";
         else if (!settings.enabled) paused = "Single sign-on is switched off";
         caller.role = person->role;
         if (caller.role != Role::Admin) caller.limits = settings.limits;
