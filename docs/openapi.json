@@ -7805,8 +7805,9 @@
           "https": {
             "type": ["object", "null"],
             "description": "The certificate of this server, or null if it answers http://",
-            "required": ["ends_at", "names", "problem"],
+            "required": ["starts_at", "ends_at", "names", "problem"],
             "properties": {
+              "starts_at": {"type": "integer", "description": "Unix time"},
               "ends_at": {"type": "integer", "description": "Unix time"},
               "names": {"type": "array", "items": {"type": "string"}, "description": "Host names and addresses it is for"},
               "problem": {"type": ["string", "null"], "description": "Why changed files are not used"}

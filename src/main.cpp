@@ -649,8 +649,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> trusted_proxies;
     std::string tls_cert;
     std::string tls_key;
-    if (const char* file = std::getenv("SNAPLLM_TLS_CERT")) tls_cert = file;
-    if (const char* file = std::getenv("SNAPLLM_TLS_KEY")) tls_key = file;
+    // A mistake here must not lead to a server without encryption
+    for (const auto& [name, file] : {std::pair<const char*, std::string*>{"SNAPLLM_TLS_CERT", &tls_cert}, {"SNAPLLM_TLS_KEY", &tls_key}}) {
+        const char* value = std::getenv(name);
+        if (value && !*value) {
+            std::cerr << name << " is empty. Name a file, or remove the variable for a server without HTTPS\n";
+            return 1;
+        }
+        if (value) *file = value;
+    }
     std::string deployment_workspace_root;
     std::string deployment_models_path;
     if (const char* env_workspace = std::getenv("SNAPLLM_WORKSPACE_ROOT");
@@ -976,10 +983,9 @@ int main(int argc, char** argv) {
         else if (arg == "--cors-origin" && i + 1 < argc) {
             allowed_origins.push_back(argv[++i]);
         }
-        else if (arg == "--tls-cert" || arg == "--tls-key") {
-            // Must not be ignored: the server would then answer without encryption
-            if (i + 1 >= argc) {
-                std::cerr << arg << " needs a file name\n";
+        else if (arg.rfind("--tls", 0) == 0) {
+            if ((arg != "--tls-cert" && arg != "--tls-key") || i + 1 >= argc || !*argv[i + 1]) {
+                std::cerr << "Write --tls-cert FILE and --tls-key FILE. This does not fit: " << arg << "\n";
                 return 1;
             }
             (arg == "--tls-cert" ? tls_cert : tls_key) = argv[++i];
@@ -1070,6 +1076,13 @@ int main(int argc, char** argv) {
             if (arg != "--daemon") child_args.push_back(arg);
         }
         std::string error;
+        try {  // Nobody sees what the daemon writes
+            if (tls_cert.empty() != tls_key.empty()) throw std::invalid_argument("HTTPS needs both --tls-cert and --tls-key");
+            if (!tls_cert.empty()) snapllm::ServerCertificate(tls_cert, tls_key);
+        } catch (const std::exception& problem) {
+            std::cerr << problem.what() << "\n";
+            return 1;
+        }
         if (!daemon_start(argv[0], child_args, error)) { std::cerr << error << "\n"; return 1; }
         std::cout << "SnapLLM daemon started (pid file: " << daemon_pid_path() << ")\n";
         return 0;

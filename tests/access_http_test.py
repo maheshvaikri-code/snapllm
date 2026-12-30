@@ -3930,27 +3930,36 @@ class Issuer:
         self.folder = folder
         (folder / "settings").write_text(
             "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\n"
-            "[leaf]\nsubjectAltName=DNS:localhost,DNS:snapllm.test,IP:127.0.0.1\n")
+            "[leaf]\nsubjectAltName=DNS:localhost,DNS:SnapLLM.test,DNS:*.many.test,IP:127.0.0.1,IP:::1\n")
         self.run("req", "-x509", *self.new_key("root"), "-subj", "/CN=Test root", "-days", "30", "-extensions", "ca", "-out", "root.pem")
 
     def run(self, *command):
-        if command[0] in ("req", "x509"):
-            command = (command[0], *(("-config", "settings") if command[0] == "req" else ()), *command[1:])
+        if command[0] == "req":
+            command = ("req", "-config", "settings", *command[1:])
         subprocess.run(["openssl", *command], cwd=self.folder, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     @staticmethod
     def new_key(name):
-        return "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key"
+        return "-newkey", "rsa:1024" if name == "weak" else "rsa:2048", "-nodes", "-keyout", name + ".key"
 
-    def sign(self, name, parent, kind, days):
+    def sign(self, name, parent, kind, begins, ends):
+        """With `openssl ca`, because the simpler `x509` cannot make expired ones everywhere."""
         self.run("req", "-new", *self.new_key(name), "-subj", "/CN=" + name, "-out", name + ".csr")
-        self.run("x509", "-req", "-in", name + ".csr", "-CA", parent + ".pem", "-CAkey", parent + ".key", "-set_serial", str(time.time_ns()),
-                 "-days", str(days), "-sha256", "-extfile", "settings", "-extensions", kind, "-out", name + ".pem")
+        own = self.folder / ("list-" + name)
+        own.mkdir()
+        (own / "index").touch()
+        (own / "serial").write_text(f"{time.time_ns():020x}\n")
+        (own / "settings").write_text((self.folder / "settings").read_text() + (
+            f"[issuer]\ndatabase=list-{name}/index\nserial=list-{name}/serial\nnew_certs_dir=list-{name}\ndefault_md=sha256\npolicy=any\n"
+            "[any]\ncommonName=supplied\n"))
+        dates = [time.strftime("%Y%m%d%H%M%SZ", time.gmtime(time.time() + days * 86400)) for days in (begins, ends)]
+        self.run("ca", "-batch", "-config", f"list-{name}/settings", "-name", "issuer", "-cert", parent + ".pem", "-keyfile", parent + ".key",
+                 "-in", name + ".csr", "-startdate", dates[0], "-enddate", dates[1], "-extensions", kind, "-notext", "-out", name + ".pem")
 
-    def make(self, name, days):
-        """A certificate from an authority of its own below the root, which clients do not know."""
-        self.sign(name + "-ca", "root", "ca", 30)
-        self.sign(name, name + "-ca", "leaf", days)
+    def make(self, name, begins, ends):
+        """A certificate from an authority of its own below the root, which clients do not know. Its time is in days from now."""
+        self.sign(name + "-ca", "root", "ca", -1, 29)
+        self.sign(name, name + "-ca", "leaf", begins, ends)
         return (self.folder / (name + ".pem")).read_text() + (self.folder / (name + "-ca.pem")).read_text(), (self.folder / (name + ".key")).read_text()
 
 
@@ -3979,7 +3988,10 @@ def check_https(binary, home):
 
     check("both a certificate" in refusal(both[:2]), "a certificate without a key")
     check("both a certificate" in refusal([], {"SNAPLLM_TLS_KEY": str(key)}), "a key without a certificate")
-    check("needs a file name" in refusal(["--tls-cert"]), "an option without a file")
+    for options, more in ((["--tls-cert"], {}), (["--tls-cert", "", "--tls-key", ""], {}), (["--tls-cert=" + str(certificate), "--tls-key=" + str(key)], {}),
+                          *(() if os.name == "nt" else (([], {"SNAPLLM_TLS_CERT": "", "SNAPLLM_TLS_KEY": ""}),))):
+        said = refusal(options, more)
+        check("does not fit" in said or "is empty" in said, "not ignored", (options, more, said))
     check("--tls-cert" in refusal(["--host", "0.0.0.0"]), "others can only connect with a certificate or a guard")
     missing = refusal(both)
     if "This build of SnapLLM cannot use https://" in missing:
@@ -3989,7 +4001,8 @@ def check_https(binary, home):
 
     issuer = Issuer(folder / "issuer")
     with ThreadPoolExecutor() as pool:
-        first, second, short = pool.map(lambda job: issuer.make(*job), (("first", 20), ("second", 25), ("short", 1)))
+        first, second, short, weak, over = pool.map(lambda job: issuer.make(*job), (
+            ("first", -1, 20), ("second", -1, 25), ("short", -40, 1), ("weak", -1, 20), ("over", -40, -1)))
 
     def write(pair):
         certificate.write_text(pair[0])
@@ -4007,6 +4020,9 @@ def check_https(binary, home):
     issuer.run("rsa", "-aes128", "-passout", "pass:secret", "-in", "first.key", "-out", "locked.key")
     write((first[0], (issuer.folder / "locked.key").read_text()))
     check("passphrase" in refusal(both), "a key with a passphrase does not ask")
+    check("passphrase" in refusal([*both, "--daemon"]), "a daemon tells before it starts")
+    write(weak)
+    check("cannot be used" in refusal(both), "a weak key")
 
     write(first)
     trust = ssl.create_default_context(cafile=str(issuer.folder / "root.pem"))
@@ -4032,15 +4048,19 @@ def check_https(binary, home):
 
     try:
         now = state()
-        check(now["names"] == ["localhost", "snapllm.test", "127.0.0.1"] and now["problem"] is None and
+        check(now["names"] == ["localhost", "SnapLLM.test", "*.many.test", "127.0.0.1", "::1"] and now["problem"] is None and
               abs(now["ends_at"] - time.time() - 20 * 86400) < 300, "what the settings say", now)
         check(presented() == binary_form(first), "the certificate")
         check(server.call("GET", "/v1/models")[0] == 401, "keys are needed as before")
         metrics = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
         check(f"snapllm_certificate_ends_timestamp_seconds {now['ends_at']}" in metrics, "metrics")
-        for origin, allowed in ((f"https://snapllm.test:{server.port}", True), (f"http://snapllm.test:{server.port}", False)):
-            status = server.call("GET", "/v1/models", key=ADMIN, more={"Origin": origin})[0]
-            check((status == 200) == allowed, "web pages under the names of the certificate", (origin, status))
+        for host, origin, allowed in (
+                ("snapllm.test:7000", "https://snapllm.test:7000", True), ("snapllm.test", "https://snapllm.test", True),
+                ("one.many.test", "https://one.many.test", True), ("[::1]:7000", "https://[::1]:7000", True),
+                ("snapllm.test", "http://snapllm.test", False), ("one.many.test", "https://two.many.test", False),
+                ("a.b.many.test", "https://a.b.many.test", False), ("many.test", "https://many.test", False), ("evil.test", "https://evil.test", False)):
+            status = server.call("GET", "/v1/models", key=ADMIN, more={"Host": host, "Origin": origin})[0]
+            check(status == (200 if allowed else 403), "web pages under the names of the certificate", (host, origin, status))
         try:
             with socket.create_connection(("127.0.0.1", server.port), 10) as plain:
                 plain.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -4052,6 +4072,8 @@ def check_https(binary, home):
         old.check_hostname, old.verify_mode = False, ssl.CERT_NONE
         old.minimum_version = ssl.TLSVersion.TLSv1
         old.maximum_version = ssl.TLSVersion.TLSv1_1
+        if ssl.OPENSSL_VERSION.startswith("OpenSSL"):
+            old.set_ciphers("ALL:@SECLEVEL=0")  # Otherwise the client itself refuses
         try:
             with socket.create_connection(("127.0.0.1", server.port), 10) as plain, old.wrap_socket(plain) as line:
                 check(False, "old versions of TLS", line.version())
@@ -4062,12 +4084,24 @@ def check_https(binary, home):
         open_line = http.client.HTTPSConnection("localhost", server.port, context=trust, timeout=30)
         open_line.request("GET", "/health")
         open_line.getresponse().read()
+        same = open_line.sock
         write(second)
         check(until(lambda: presented() == binary_form(second)), "a renewed certificate, with its own chain")
+        try:
+            open_line.request("GET", "/health")
+            check(open_line.getresponse().status == 200 and same is not None and open_line.sock is same, "an open connection goes on")
+        except (OSError, http.client.HTTPException) as problem:
+            check(False, "an open connection goes on", repr(problem))
         check(until(lambda: state()["ends_at"] > now["ends_at"] + 86400), "its end", state())
         key.write_text(first[1])
         check(until(lambda: "does not belong" in (state()["problem"] or "")), "a bad renewal is reported", state())
         check(presented() == binary_form(second), "and the earlier one stays")
+        if server.call("GET", "/api/v1/config", key=ADMIN)[1]["restart_supported"]:
+            status, reply, _ = server.call("POST", "/api/v1/server/restart", key=ADMIN)
+            check(status == 409 and "does not belong" in reply["error"]["message"], "no restart that would fail", (status, reply))
+        for pair, reason in ((weak, "cannot be used"), (over, "has expired")):
+            write(pair)
+            check(until(lambda: reason in (state()["problem"] or "")) and presented() == binary_form(second), "a worse one", (reason, state()))
         write(short)
         check(until(lambda: presented() == binary_form(short) and state()["problem"] is None), "a good one again", state())
 
@@ -4075,6 +4109,13 @@ def check_https(binary, home):
             recent = server.call("GET", "/api/v1/alerts", key=ADMIN)[1]
             return "certificate.expiring" in json.dumps(recent)
         check(until(alerted), "an alert before the end")
+    finally:
+        server.stop()
+    server = Server(binary, folder, folder / "workspace", None, host="0.0.0.0", options=both, tls=trust, settings={
+        **settings, "SNAPLLM_API_KEY_FILE": str(folder / "api_key"), "SNAPLLM_NETWORK_GUARD": "loopback-port-publish", "SNAPLLM_SHARE_LOCAL_KEY": "1"})
+    try:
+        status, reply, _ = server.call("GET", "/api/v1/auth/bootstrap", more={"Host": "localhost"})
+        check(status == 403 and "api_key" not in reply, "the generated key is not given away", status)
     finally:
         server.stop()
     log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")

@@ -38,7 +38,7 @@ groups:
         expr: snapllm_team_month_tokens / snapllm_team_month_token_limit > 0.8
         annotations:
           summary: The team {{ $labels.team }} used more than 80% of this month's tokens
-      - alert: SnapLLMCertificateExpires
+      - alert: SnapLLMCertificateExpires  # Use less than 7 days for certificates that only last for days
         expr: snapllm_certificate_ends_timestamp_seconds - time() < 7 * 86400
         annotations:
           summary: The certificate of SnapLLM on {{ $labels.instance }} expires within a week

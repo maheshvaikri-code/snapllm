@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 #ifdef SNAPLLM_HAS_HTTPS
@@ -34,6 +35,8 @@ ServerCertificate::~ServerCertificate() = default;
 std::unique_ptr<httplib::Server> ServerCertificate::make_server() { return nullptr; }
 void ServerCertificate::watch() {}
 ServerCertificate::State ServerCertificate::state() const { return {}; }
+bool ServerCertificate::covers(std::string) const { return false; }
+void ServerCertificate::check_files() const {}
 
 #else
 
@@ -88,6 +91,19 @@ std::vector<std::string> names_of(X509* certificate) {
     return names;
 }
 
+std::string lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    return text;
+}
+
+/// Seconds since 1970, or nothing if it is not a date.
+std::optional<int64_t> unix_time(const ASN1_TIME* time) {
+    int days = 0;
+    int seconds = 0;
+    if (ASN1_TIME_diff(&days, &seconds, nullptr, time) != 1) return std::nullopt;
+    return static_cast<int64_t>(std::time(nullptr)) + int64_t{days} * 86400 + seconds;
+}
+
 }  // namespace
 
 struct ServerCertificate::Loaded {
@@ -95,15 +111,26 @@ struct ServerCertificate::Loaded {
     Certificate certificate;
     Chain chain;
     PrivateKey key;
+    int64_t starts_at = 0;
     int64_t ends_at = 0;
     std::vector<std::string> names;
+
+    bool use_for(SSL* connection) const {
+        return SSL_use_certificate(connection, certificate.get()) == 1 && SSL_use_PrivateKey(connection, key.get()) == 1 &&
+               SSL_set1_chain(connection, chain.get()) == 1;
+    }
+    bool valid_now() const {
+        const auto now = static_cast<int64_t>(std::time(nullptr));
+        return starts_at <= now && now < ends_at;
+    }
 };
 
 ServerCertificate::ServerCertificate(std::filesystem::path certificate, std::filesystem::path key)
     : certificate_path_(std::move(certificate)), key_path_(std::move(key)) {
     loaded_ = read(true);
-    if (loaded_->ends_at <= std::time(nullptr)) {
-        LogLine(std::cerr) << "[HTTPS] The certificate has expired. Browsers and programs will refuse it" << std::endl;
+    if (!loaded_->valid_now()) {
+        LogLine(std::cerr) << "[HTTPS] The certificate " << (loaded_->ends_at <= std::time(nullptr) ? "has expired" : "is not valid yet")
+                           << ". Browsers and programs will refuse it" << std::endl;
     }
 #ifndef _WIN32
     std::error_code error;
@@ -123,7 +150,7 @@ ServerCertificate::~ServerCertificate() {
     if (thread_.joinable()) thread_.join();
 }
 
-std::shared_ptr<const ServerCertificate::Loaded> ServerCertificate::read(bool always) {
+std::shared_ptr<const ServerCertificate::Loaded> ServerCertificate::read(bool always) const {
     const std::string certificates = read_file(certificate_path_, "certificate");
     std::string key = read_file(key_path_, "private key");
     struct Wipe {
@@ -160,12 +187,21 @@ std::shared_ptr<const ServerCertificate::Loaded> ServerCertificate::read(bool al
     }
     if (!fits) throw std::invalid_argument("The private key " + key_path_.string() + " does not belong to the certificate");
 
-    int days = 0;
-    int seconds = 0;
-    if (ASN1_TIME_diff(&days, &seconds, nullptr, X509_get0_notAfter(loaded->certificate.get())) != 1) {
-        throw std::invalid_argument("The certificate " + certificate_path_.string() + " has no valid end");
+    // OpenSSL also refuses weak keys and signatures, but only when they are used
+    const std::unique_ptr<SSL_CTX, Free<SSL_CTX_free>> context(SSL_CTX_new(TLS_server_method()));
+    const std::unique_ptr<SSL, Free<SSL_free>> trial(context ? SSL_new(context.get()) : nullptr);
+    if (!trial || !loaded->use_for(trial.get())) {
+        const char* reason = ERR_reason_error_string(ERR_peek_last_error());
+        const std::string text = reason ? reason : "unknown reason";
+        ERR_clear_error();
+        throw std::invalid_argument("The certificate " + certificate_path_.string() + " cannot be used: " + text);
     }
-    loaded->ends_at = static_cast<int64_t>(std::time(nullptr)) + int64_t{days} * 86400 + seconds;
+
+    const auto starts = unix_time(X509_get0_notBefore(loaded->certificate.get()));
+    const auto ends = unix_time(X509_get0_notAfter(loaded->certificate.get()));
+    if (!starts || !ends) throw std::invalid_argument("The certificate " + certificate_path_.string() + " has no valid beginning or end");
+    loaded->starts_at = *starts;
+    loaded->ends_at = *ends;
     loaded->names = names_of(loaded->certificate.get());
     return loaded;
 }
@@ -180,8 +216,7 @@ std::unique_ptr<httplib::Server> ServerCertificate::make_server() {
             std::lock_guard<std::mutex> lock(self.mutex_);
             now = self.loaded_;
         }
-        return SSL_use_certificate(connection, now->certificate.get()) == 1 && SSL_use_PrivateKey(connection, now->key.get()) == 1 &&
-               SSL_set1_chain(connection, now->chain.get()) == 1;
+        return now->use_for(connection);
     };
     auto server = std::make_unique<httplib::SSLServer>([&](httplib::tls::ctx_t context) {
         auto* openssl = static_cast<SSL_CTX*>(context);
@@ -208,6 +243,9 @@ void ServerCertificate::look_again() {
     try {
         if (auto loaded = read(false)) {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (loaded_->valid_now() && !loaded->valid_now()) {
+                throw std::invalid_argument("The certificate " + certificate_path_.string() + " has expired or is not valid yet");
+            }
             loaded_ = std::move(loaded);
             LogLine() << "[HTTPS] New connections use the new certificate" << std::endl;
         }
@@ -226,8 +264,23 @@ void ServerCertificate::look_again() {
 
 ServerCertificate::State ServerCertificate::state() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return {loaded_->ends_at, loaded_->names, problem_};
+    return {loaded_->starts_at, loaded_->ends_at, loaded_->names, problem_};
 }
+
+bool ServerCertificate::covers(std::string host) const {
+    if (const size_t colon = host.rfind(':'); colon != std::string::npos && host.find(']', colon) == std::string::npos) host.resize(colon);
+    if (host.size() > 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
+    host = lower(std::move(host));
+    const size_t dot = host.find('.');
+    const auto names = state().names;
+    return !host.empty() && std::any_of(names.begin(), names.end(), [&](const std::string& entry) {
+        const std::string name = lower(entry);
+        // *.example.com stands for one part
+        return name == host || (name.rfind("*.", 0) == 0 && dot != std::string::npos && dot > 0 && name.substr(1) == host.substr(dot));
+    });
+}
+
+void ServerCertificate::check_files() const { read(true); }
 
 #endif
 

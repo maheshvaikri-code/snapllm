@@ -132,8 +132,9 @@ void check_servers() {
 
 void check_certificate() {
     Watch watch;
-    const auto look = [&](int64_t days, int64_t ends) {
+    const auto look = [&](int64_t days, int64_t ends, int64_t lasts = 90) {
         Situation now;
+        now.certificate_lasts = lasts * kDay;
         now.certificate_ends = kMoment.wall + ends * kDay;
         return types(watch.look(now, 80, after(days * kDay)));
     };
@@ -143,6 +144,9 @@ void check_certificate() {
     assert(look(20, 20) == Types{"certificate.expired"} && look(21, 20).empty());
     assert(look(21, 90).empty() && watch.lasting().empty());  // Renewed
     assert(look(80, 90) == Types{"certificate.expiring"});
+    // Those of six days are renewed in time without an alert each time
+    assert(look(90, 96, 6).empty() && look(94, 96, 6).empty() && look(94, 100, 6).empty());
+    assert(look(99, 100, 6) == Types{"certificate.expiring"} && look(100, 100, 6) == Types{"certificate.expired"});
 }
 
 void check_audit_forwarding() {

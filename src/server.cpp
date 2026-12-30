@@ -763,13 +763,6 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     std::vector<std::string> effective_origins{
         origin_for(certificate_ != nullptr, config_.host, config_.port)
     };
-    if (certificate_) {  // Under these names the web UI is opened. Browsers leave out the usual port
-        for (const auto& name : certificate_->state().names) {
-            if (name.find('*') != std::string::npos) continue;
-            effective_origins.push_back(origin_for(true, name, config_.port));
-            if (config_.port == 443) effective_origins.push_back("https://" + name);
-        }
-    }
     if (security::is_loopback_host(config_.host)) {
         effective_origins.push_back("tauri://localhost");
         effective_origins.push_back("https://tauri.localhost");
@@ -1707,7 +1700,7 @@ thread_local std::string current_key_id;
 nlohmann::json SnapLLMServer::https_json() const {
     if (!certificate_) return nullptr;
     const auto state = certificate_->state();
-    return {{"ends_at", state.ends_at}, {"names", state.names}, {"problem", state.problem.empty() ? nlohmann::json(nullptr) : nlohmann::json(state.problem)}};
+    return {{"starts_at", state.starts_at}, {"ends_at", state.ends_at}, {"names", state.names}, {"problem", state.problem.empty() ? nlohmann::json(nullptr) : nlohmann::json(state.problem)}};
 }
 
 std::string SnapLLMServer::caller_id() { return current_key_id; }
@@ -1911,7 +1904,9 @@ bool SnapLLMServer::authorize_request(
     const std::string origin = req.get_header_value("Origin");
     if (!origin.empty()) {
         if (!security::is_browser_origin_allowed(origin, config_.allowed_origins) &&
-            !(sign_on_->enabled() && origin == sign_on_->settings().public_url)) {
+            !(sign_on_->enabled() && origin == sign_on_->settings().public_url) &&
+            // The web UI under a name of the certificate. Other names could be made to lead here (DNS rebinding)
+            !(certificate_ && origin == "https://" + host && certificate_->covers(host))) {
             send_error(res, "Browser origin is not allowed", "forbidden", 403);
             return false;
         }
@@ -2782,6 +2777,7 @@ void SnapLLMServer::setup_routes() {
         }
         if (!guard || std::string_view(guard) != "loopback-port-publish" ||
             !share || std::string_view(share) != "1" || config_.api_key_from_environment ||
+            certificate_ ||  // Made for a network, and the port may be published there
             proxied || sign_on_->enabled() || api_key.empty() || !security::is_loopback_host(host)) {
             send_error(res, "This server does not hand out its API key. Enter it in the web UI.", "forbidden", 403);
             return;
@@ -5185,6 +5181,14 @@ void SnapLLMServer::handle_restart(const httplib::Request&, httplib::Response& r
         if (!probe.bind_to_port(host, port)) {
             send_error(res, "Port " + std::to_string(port) + " is not available; the server was not restarted",
                        "conflict", 409);
+            return;
+        }
+    }
+    if (certificate_) {
+        try {
+            certificate_->check_files();
+        } catch (const std::exception& problem) {
+            send_error(res, std::string(problem.what()) + "; the server was not restarted", "conflict", 409);
             return;
         }
     }

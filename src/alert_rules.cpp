@@ -173,8 +173,11 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
         const int64_t left = *now.certificate_ends - time;
         const std::string mark = "|" + std::to_string(*now.certificate_ends);
         std::vector<std::string> stages;  // Each includes those before it
-        if (left <= 14 * kDay) stages.push_back("certificate14" + mark);
-        if (left <= 2 * kDay) stages.push_back("certificate2" + mark);
+        // Some only last for days, and are renewed when a third is left
+        const int64_t soon = (std::min)(14 * kDay, now.certificate_lasts / 4);
+        const int64_t very_soon = (std::min)(2 * kDay, now.certificate_lasts / 20);
+        if (left <= soon) stages.push_back("certificate14" + mark);
+        if (left <= very_soon) stages.push_back("certificate2" + mark);
         if (left <= 0) stages.push_back("certificate0" + mark);
         if (!stages.empty() && lasting_.count(stages.back()) == 0) {
             const int64_t days = (left + kDay - 1) / kDay;

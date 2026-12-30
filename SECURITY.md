@@ -38,7 +38,7 @@ SnapLLM is local-first and listens on loopback by default.
 - With `SNAPLLM_SHARE_LOCAL_KEY=1`, which only the Compose file sets, the web UI gets a
   generated admin key without asking for it. Anyone who can connect can get it too, so remove
   the setting before others can reach the server. A key from `SNAPLLM_API_KEY` is never
-  given away. **Versions 1.17.41 to 1.18.0 gave the admin key to anyone who could reach a
+  given away, nor any key by a server with a certificate. **Versions 1.17.41 to 1.18.0 gave the admin key to anyone who could reach a
   server with `SNAPLLM_NETWORK_GUARD=loopback-port-publish`, the default of the Docker
   images.** Update to 1.18.1 or later, and replace the key if others could connect. If you
   cannot update yet, set `SNAPLLM_NETWORK_GUARD=reverse-proxy`. See the

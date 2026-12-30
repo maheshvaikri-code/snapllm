@@ -1354,7 +1354,7 @@ export interface ConfigResponse extends ConfigValues {
   launch_managed_fields?: string[];
   auth?: { required: boolean; source: 'none' | 'environment' | 'generated' };
   /** The certificate of the server, or null if it answers http:// */
-  https?: { ends_at: number; names: string[]; problem: string | null } | null;
+  https?: { starts_at: number; ends_at: number; names: string[]; problem: string | null } | null;
 }
 
 export interface ServerRestartResponse {

@@ -327,14 +327,16 @@ Mount the folder, not the single files: Docker does not notice when a mounted fi
 `http://localhost:6930`, so use the web UI of the server itself, at `https://localhost:6930`.
 
 - **Renewing:** replace the files. SnapLLM looks every 5 seconds, and new connections use the new certificate. Running replies are not
-  interrupted. If the new files do not fit together, the earlier certificate stays, and Settings shows why.
-- **Expiry:** [alerts](#alerts) come 14 and 2 days before, and when it has expired. Prometheus gets `snapllm_certificate_ends_timestamp_seconds`,
+  interrupted. If the new files do not fit together, cannot be used or have expired, the earlier certificate stays, and Settings shows why.
+- **Expiry:** [alerts](#alerts) come 14 and 2 days before, and when it has expired. For certificates that last less than 56 days, the first comes when a quarter of the time is left. Prometheus gets `snapllm_certificate_ends_timestamp_seconds`,
   and `GET /api/v1/config` has `https` with `ends_at`, `names` and `problem`.
 - **Only `https://`:** the port does not answer `http://` any more, also not on the same computer. Change the address in your apps. The desktop
   app connects to `http://127.0.0.1:6930`, so it cannot use a server with a certificate.
 - **TLS 1.2 or 1.3** is needed.
-- **Web pages:** the web UI works under all names in the certificate. If Docker publishes another port than SnapLLM listens on, allow the address
-  with `--cors-origin https://ai.example.com`.
+- **Web UI:** it works under all names in the certificate, also after a renewal. As long as SnapLLM listens on `127.0.0.1`, it only answers to
+  names of this computer, such as `localhost`.
+- **Admin key:** with a certificate, SnapLLM never gives a generated key to the web UI by itself, also not with `SNAPLLM_SHARE_LOCAL_KEY=1` as in the
+  Compose file. Set `SNAPLLM_API_KEY` and enter it once.
 - **On the internet**, a firewall or a reverse proxy is still a good idea. SnapLLM slows down wrong keys and limits each key, but does not limit
   how many connections one address opens.
 
@@ -728,7 +730,7 @@ curl -X POST http://localhost:6930/api/v1/alerts/webhooks \
 | `servers` | `server.offline`, `server.online` | A connected server has not answered for a minute, or answers again |
 | `errors` | `requests.failing` | 10 requests to models failed within 10 minutes. Refused requests and full queues do not count. At most once per hour |
 | `security` | `access.many_wrong_keys` | An address sent more than 20 wrong API keys in a minute. At most once in 10 minutes |
-| `servers` | `certificate.expiring`, `certificate.expired` | The [certificate](#https) of SnapLLM expires within 14 or 2 days, or has expired |
+| `servers` | `certificate.expiring`, `certificate.expired` | The [certificate](#https) of SnapLLM expires within 14 or 2 days, or has expired. Later if it only lasts for weeks |
 | `security` | `audit.not_forwarded`, `audit.forwarded` | [Copies of the audit log](#copies-in-another-place) could not be sent for 5 minutes, or are sent again |
 | `security` | `access.key_from_wrong_address` | An API key was used from an address where it is not allowed. At most once an hour for each key |
 

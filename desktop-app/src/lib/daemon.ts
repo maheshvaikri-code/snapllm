@@ -17,7 +17,8 @@ export const startCommand = (
 ): string => {
   const api = new URL(apiAddress, pageOrigin);
   const port = api.port || (api.protocol === 'https:' ? '443' : '80');
-  const command = `snapllm --daemon --port ${port}`;
+  const https = api.protocol === 'https:' ? ' --tls-cert FILE --tls-key FILE' : '';
+  const command = `snapllm --daemon --port ${port}${https}`;
   return /^https?:/.test(pageOrigin) && pageOrigin !== api.origin
     ? `${command} --cors-origin ${pageOrigin}`
     : command;
