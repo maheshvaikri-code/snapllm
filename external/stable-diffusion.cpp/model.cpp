@@ -1452,6 +1452,13 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
                         continue;
                     }
 
+                    // SnapLLM: allocating it failed. Writing there would end the server.
+                    if (dst_tensor->buffer == nullptr && dst_tensor->data == nullptr) {
+                        LOG_ERROR("not enough memory for tensor '%s'", tensor_storage.name.c_str());
+                        failed = true;
+                        break;
+                    }
+
                     size_t nbytes_to_read = tensor_storage.nbytes_to_read();
 
                     auto read_data = [&](char* buf, size_t n) {

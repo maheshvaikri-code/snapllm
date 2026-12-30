@@ -95,7 +95,7 @@ int main() {
     check(layers_that_fit(5000, 0, 36) == 0, "no free memory means no GPU layers");
     check(snapllm::gguf_layer_count("missing.gguf") == 32,
           "an unreadable file uses the fallback layer count");
-    const auto gpu = snapllm::detect_apple_gpu_memory();
+    const auto gpu = snapllm::detect_gpu_memory();
     check(gpu.free_mb <= gpu.total_mb, "free GPU memory never exceeds the total");
 
     using snapllm::ChatMessageData;

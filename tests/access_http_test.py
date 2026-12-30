@@ -994,7 +994,8 @@ def check_embeddings(server, folder):
     order = [result["relevance_score"] for result in reply["results"]]
     check(order == sorted(order, reverse=True) and len(set(order)) > 50 and all(0 < score < 1 for score in order), "best first", order)
     alone = [rank([text])[1]["results"][0]["relevance_score"] for text in texts[:12]]
-    check(all(abs(score - scores[i]) < 1e-3 for i, score in enumerate(alone)), "the same scores alone and together", (alone, [scores[i] for i in range(12)]))
+    # GPUs calculate with 16 bits, where the order of additions changes the last digits
+    check(all(abs(score - scores[i]) < 2e-3 for i, score in enumerate(alone)), "the same scores alone and together", (alone, [scores[i] for i in range(12)]))
     status, reply = rank(["a"], "tiny-rank")
     check(status == 422 and "no layer for ranking" in reply["error"]["message"], "a damaged ranking model", reply)
     status, reply = rank([{"text": "one"}, "two"], path="/v2/rerank", top_n=1, return_documents=True)
@@ -5611,6 +5612,10 @@ def main():
                 rows, working_key = check_accounting(server, local)
         finally:
             server.stop()
+        gpu = os.environ.get("SNAPLLM_TEST_GPU")    # Or all of this could pass on the CPU without a word
+        if model and gpu:
+            log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
+            check(f"using device {gpu} " in log and re.search(r"offloaded (\d+)/\1 layers to GPU", log), "the model runs on " + gpu)
         hybrid_home = home / "hybrid"
         (hybrid_home / "workspace" / "models").mkdir(parents=True)
         server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)

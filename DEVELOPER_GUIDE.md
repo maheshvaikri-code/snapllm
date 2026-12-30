@@ -45,6 +45,7 @@ Complete API reference and integration guide for developers.
 - [Streaming](#streaming)
 - [Error Handling](#error-handling)
 - [SDK Integration](#sdk-integration)
+- [Build with Vulkan](#build-with-vulkan)
 - [Best Practices](#best-practices)
 
 ---
@@ -2946,6 +2947,24 @@ curl -X POST http://localhost:6930/v1/messages \
 ```
 
 ---
+
+## Build with Vulkan
+
+For GPUs of AMD and Intel. It cannot be combined with CUDA in one program.
+
+```bash
+# Linux: headers of the Vulkan SDK 1.4.357 or later, the loader, Python 3, and CMake 3.22.1
+sudo apt-get install libvulkan-dev python3
+cmake -S . -B build_vulkan -DSNAPLLM_CUDA=OFF -DSNAPLLM_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build_vulkan -j
+```
+
+- If the headers of the Linux distribution are older, name others with `-DVulkan_INCLUDE_DIR=/path/to/Vulkan-Headers/include`.
+  `scripts/get_vulkan.sh` shows what the downloads are built with.
+- **Windows:** install the [Vulkan SDK](https://vulkan.lunarg.com) first.
+- **macOS:** only for tests, with the Vulkan SDK. This switches Metal off, which is faster.
+- The build loads the source code of the shader compiler from GitHub and checks its checksums.
+- To see which GPU is used, look for `ggml_vulkan` and `[GPU]` in the output of the server.
 
 ## Best Practices
 

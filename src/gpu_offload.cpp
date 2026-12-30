@@ -3,21 +3,51 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <vector>
+
 namespace snapllm {
 
-GpuMemory detect_apple_gpu_memory() {
+GpuMemory detect_gpu_memory() {
     GpuMemory memory;
-#if defined(__APPLE__) && defined(__arm64__)
-    ggml_backend_dev_t device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-    if (device) {
-        constexpr std::size_t bytes_per_mb = 1024U * 1024U;
+#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN)
+    constexpr std::size_t bytes_per_mb = 1024U * 1024U;
+    const auto add = [&](ggml_backend_dev_t device) {
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
-        memory.total_mb = total_bytes / bytes_per_mb;
+        memory.total_mb += total_bytes / bytes_per_mb;
         // ggml subtracts without a check, so the result wraps when over-allocated
-        memory.free_mb = free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
+        memory.free_mb += free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
+        memory.name += (memory.name.empty() ? "" : " + ") + std::string(ggml_backend_dev_description(device));
+    };
+    const auto id_of = [](ggml_backend_dev_t device) {
+        ggml_backend_dev_props props{};
+        ggml_backend_dev_get_props(device, &props);
+        return props.device_id;
+    };
+    // The same choice as llama_model_load in llama.cpp
+    std::vector<ggml_backend_dev_t> dedicated;
+    std::vector<ggml_backend_dev_t> integrated;
+    for (std::size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        const auto device = ggml_backend_dev_get(i);
+        const auto type = ggml_backend_dev_type(device);
+        if (type == GGML_BACKEND_DEVICE_TYPE_GPU) {
+            const char* id = id_of(device);  // Two drivers can show the same card
+            const bool known = id && std::any_of(dedicated.begin(), dedicated.end(), [&](ggml_backend_dev_t other) {
+                const char* other_id = id_of(other);
+                return other_id && std::strcmp(id, other_id) == 0;
+            });
+            if (!known) dedicated.push_back(device);
+        } else if (type == GGML_BACKEND_DEVICE_TYPE_IGPU &&
+                   (integrated.empty() ||
+                    ggml_backend_dev_backend_reg(device) == ggml_backend_dev_backend_reg(integrated.back()))) {
+            integrated.push_back(device);
+        }
     }
+    for (const auto device : dedicated.empty() ? integrated : dedicated) add(device);
 #endif
     return memory;
 }
@@ -40,6 +70,19 @@ int gguf_layer_count(const std::string& path) {
     }
     gguf_free(gguf);
     return layers;
+}
+
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path) {
+    const GpuMemory gpu = detect_gpu_memory();
+    if (gpu.total_mb == 0) return kAllGpuLayers;
+    const auto size_mb = [](const std::string& file) -> std::size_t {
+        std::error_code error;
+        const auto bytes = std::filesystem::file_size(std::filesystem::u8path(file), error);
+        return error ? 0 : static_cast<std::size_t>(bytes / (1024U * 1024U));
+    };
+    const std::size_t companion_mb = size_mb(companion_path);
+    const std::size_t free_mb = gpu.free_mb > companion_mb ? gpu.free_mb - companion_mb : 0;
+    return layers_that_fit(size_mb(path), free_mb, gguf_layer_count(path));
 }
 
 }  // namespace snapllm

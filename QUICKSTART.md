@@ -41,7 +41,7 @@ Get up and running with SnapLLM in under 5 minutes.
 | Memory | 8 GB | 16 GB |
 | Free disk space | 3 GB | 6 GB |
 
-A GPU is not required, but much faster: NVIDIA with CUDA, or Apple Silicon.
+A GPU is not required, but much faster: NVIDIA with CUDA, AMD and Intel with Vulkan, or Apple Silicon.
 
 ### Software Requirements
 
@@ -69,11 +69,12 @@ There are many more on [Hugging Face](https://huggingface.co/models?sort=trendin
 Download the latest release from the [Releases](https://github.com/maheshvaikri-code/snapllm/releases) page.
 
 Choose:
-- `snapllm-X.X.X-windows-x64-gpu.zip` for Windows with GPU
-- `snapllm-X.X.X-linux-x64-gpu.tar.gz` for Linux with GPU
+- `snapllm-X.X.X-windows-x64-gpu.zip` for Windows with an NVIDIA GPU
+- `snapllm-X.X.X-linux-x64-gpu.tar.gz` for Linux with an NVIDIA GPU
 - `snapllm-X.X.X-macos-arm64.tar.gz` for Macs with Apple Silicon (uses the GPU)
-- `snapllm-X.X.X-windows-x64-cpu.zip` or `snapllm-X.X.X-linux-x64-cpu.tar.gz`
-  without an NVIDIA GPU
+- `snapllm-X.X.X-windows-x64-vulkan.zip` or `snapllm-X.X.X-linux-x64-vulkan.tar.gz` with a GPU
+  of AMD or Intel (after 1.18.1)
+- `snapllm-X.X.X-windows-x64-cpu.zip` or `snapllm-X.X.X-linux-x64-cpu.tar.gz` without a GPU
 
 GPU files for Windows and Linux are not attached to every release.
 
@@ -704,6 +705,10 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 ## Troubleshooting
 
 ### Server Won't Start
+
+**The Vulkan download does not start (`vulkan-1.dll` or `libvulkan.so.1` is missing)**
+- Install the current driver of your graphics card. On Ubuntu: `sudo apt install libvulkan1 mesa-vulkan-drivers`
+- Or use the `cpu` download
 
 **Error: CUDA not found**
 - Install NVIDIA GPU drivers (525+)

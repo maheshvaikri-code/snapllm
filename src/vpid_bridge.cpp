@@ -341,8 +341,8 @@ bool VPIDBridge::load_and_dequantize_model(
     const size_t VRAM_MB = gpu_config.vram_budget_mb > 0 ? gpu_config.vram_budget_mb : 7000;  // Default RTX 4060 Laptop
     int n_gpu_layers;
     // An explicit VRAM budget still wins over the detected memory
-    const GpuMemory apple_gpu =
-        gpu_config.vram_budget_mb == 0 ? detect_apple_gpu_memory() : GpuMemory{};
+    const GpuMemory gpu =
+        gpu_config.vram_budget_mb == 0 ? detect_gpu_memory() : GpuMemory{};
     
     if (gpu_config.n_gpu_layers >= 0) {
         // Manual override - user specified exact layers
@@ -351,11 +351,11 @@ bool VPIDBridge::load_and_dequantize_model(
         if (n_gpu_layers == 0) {
             LogLine() << "  [GPU] CPU-only mode requested" << std::endl;
         }
-    } else if (apple_gpu.total_mb > 0) {
+    } else if (gpu.total_mb > 0) {
         n_gpu_layers = layers_that_fit(
-            model_size_mb, apple_gpu.free_mb, gguf_layer_count(gguf_path));
-        LogLine() << "  [GPU] Apple GPU: model " << model_size_mb << " MB, "
-                  << apple_gpu.free_mb << " of " << apple_gpu.total_mb << " MB free, "
+            model_size_mb, gpu.free_mb, gguf_layer_count(gguf_path));
+        LogLine() << "  [GPU] " << gpu.name << ": model " << model_size_mb << " MB, "
+                  << gpu.free_mb << " of " << gpu.total_mb << " MB free, "
                   << (n_gpu_layers == kAllGpuLayers
                           ? std::string("all") : std::to_string(n_gpu_layers))
                   << " layers on GPU" << std::endl;

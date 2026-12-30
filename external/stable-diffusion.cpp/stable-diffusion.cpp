@@ -164,9 +164,10 @@ public:
 #endif
 #ifdef SD_USE_VULKAN
         LOG_DEBUG("Using Vulkan backend");
-        for (int device = 0; device < ggml_backend_vk_get_device_count(); ++device) {
-            backend = ggml_backend_vk_init(device);
-        }
+        // SnapLLM: the same GPU as for text. It took the last one, which can be the slow one of a laptop.
+        ggml_backend_dev_t device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+        if (device) backend = ggml_backend_dev_init(device, nullptr);
         if (!backend) {
             LOG_WARN("Failed to initialize Vulkan backend");
         }
@@ -305,13 +306,27 @@ public:
             return false;
         }
 
-#ifdef SD_USE_METAL
-        // SnapLLM: ggml aborts the process on an operation without a Metal kernel,
-        // so only model families tested on Metal use it. Others run on the CPU.
+#if defined(SD_USE_METAL) || defined(SD_USE_VULKAN)
+        // SnapLLM: ggml aborts the process on an operation that the GPU does not have,
+        // so only model families that were tested use it. Others run on the CPU.
         if (!sd_version_is_sd1(version) && !sd_version_is_sdxl(version) && !ggml_backend_is_cpu(backend)) {
-            LOG_INFO("%s: not tested on Metal, using CPU backend", model_version_to_str[version]);
+            LOG_INFO("%s: not tested on this kind of GPU, using CPU backend", model_version_to_str[version]);
             ggml_backend_free(backend);
             backend = ggml_backend_cpu_init();
+        }
+#endif
+#ifdef SD_USE_VULKAN
+        // SnapLLM: Vulkan has no fallback when the memory is full. 2 GB is what a 512x512 picture needs to calculate.
+        if (!ggml_backend_is_cpu(backend)) {
+            size_t free_bytes = 0, total_bytes = 0;
+            ggml_backend_dev_memory(ggml_backend_get_device(backend), &free_bytes, &total_bytes);
+            if (free_bytes > total_bytes) free_bytes = 0;
+            const size_t needed = model_loader.get_params_mem_size(backend) + (size_t{2} << 30);
+            if (needed > free_bytes) {
+                LOG_WARN("the GPU has %zu MB free, but this model needs %zu MB, using CPU backend", free_bytes >> 20, needed >> 20);
+                ggml_backend_free(backend);
+                backend = ggml_backend_cpu_init();
+            }
         }
 #endif
 

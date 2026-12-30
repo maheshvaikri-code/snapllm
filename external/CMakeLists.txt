@@ -44,11 +44,15 @@ if(SNAPLLM_ENABLE_DIFFUSION)
         set(SD_FLASH_ATTN ${SNAPLLM_CUDA} CACHE BOOL "Enable flash attention" FORCE)
         set(GGML_CUDA ${SNAPLLM_CUDA} CACHE BOOL "Enable CUDA for GGML in SD" FORCE)
 
+        set(SD_VULKAN ${SNAPLLM_VULKAN} CACHE BOOL "Enable Vulkan backend for SD" FORCE)
+
         # Image generation uses the GPU on Apple Silicon. It shares llama.cpp's
         # ggml, so that must have Metal too.
         if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" AND GGML_METAL)
             option(SNAPLLM_DIFFUSION_METAL "Use Metal for image generation" ON)
             set(SD_METAL ${SNAPLLM_DIFFUSION_METAL} CACHE BOOL "Enable Metal backend for SD" FORCE)
+        elseif(SNAPLLM_VULKAN)
+            set(SD_METAL OFF CACHE BOOL "Enable Metal backend for SD" FORCE)
         endif()
 
         # Add stable-diffusion.cpp

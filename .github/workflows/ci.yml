@@ -163,6 +163,66 @@ jobs:
       - name: HTTP tests with a small model
         run: bash scripts/ci_http_tests.sh build_cpu/bin/snapllm
 
+  vulkan-linux:
+    # Runs everything through Vulkan, on a graphics driver that calculates with the CPU.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install Vulkan
+        run: |
+          bash scripts/get_vulkan.sh "$PWD/build_vulkan_headers"
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
+      - name: Configure
+        run: >-
+          cmake -S . -B build_vulkan
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_VULKAN=ON
+          -DVulkan_INCLUDE_DIR="$PWD/build_vulkan_headers/include"
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_vulkan -j 4
+      - name: Starts without a GPU
+        run: bash scripts/ci_smoke_test.sh build_vulkan/bin/snapllm
+      - name: C++ regression tests
+        run: ctest --test-dir build_vulkan --output-on-failure -j 2
+      - name: HTTP tests with a small model
+        env:
+          GGML_VK_VISIBLE_DEVICES: "0"  # Drivers without a GPU are only used if they are named
+          SNAPLLM_TEST_GPU: Vulkan0
+          # As in the tests of llama.cpp with this driver. With them, the same request got different answers here
+          GGML_VK_DISABLE_F16: "1"
+          GGML_VK_DISABLE_COOPMAT: "1"
+        run: bash scripts/ci_http_tests.sh build_vulkan/bin/snapllm
+
+  vulkan-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install Vulkan
+        shell: bash
+        run: |
+          bash scripts/get_vulkan.sh /c/VulkanSDK/snapllm
+          echo 'VULKAN_SDK=C:\VulkanSDK\snapllm' >> "$GITHUB_ENV"
+      - name: Configure
+        run: >-
+          cmake -S . -B build_vulkan -G "Visual Studio 17 2022" -A x64
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_VULKAN=ON
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_vulkan --config Release -j 4
+      - name: Starts without a GPU
+        run: powershell -File scripts/ci_smoke_test.ps1 -SnapllmPath build_vulkan\bin\snapllm.exe
+
   memory-checks:
     # Stops at the first invalid memory access or undefined behaviour.
     runs-on: ubuntu-latest
