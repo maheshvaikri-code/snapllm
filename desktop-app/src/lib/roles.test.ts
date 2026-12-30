@@ -10,6 +10,8 @@ describe('roles', () => {
     expect(canOpen('user', '/audit')).toBe(false);
     expect(canOpen('operator', '/models')).toBe(true);
     expect(canOpen('operator', '/keys')).toBe(false);
+    expect(canOpen('user', '/my-keys')).toBe(true);
+    expect(canOpen('viewer', '/my-keys')).toBe(false);
     for (const role of ['user', 'viewer', 'operator', 'admin'] as const) {
       expect(canOpen(role, '/usage')).toBe(true);
       expect(canOpen(role, '/settings')).toBe(true);  // To connect with another key

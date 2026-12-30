@@ -2400,8 +2400,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "id"],
-                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}}
+                  "required": ["status", "id", "name"],
+                  "properties": {"status": {"const": "success"}, "id": {"type": "string"}, "name": {"type": "string"}}
                 }
               }
             }
@@ -3124,12 +3124,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "id", "name", "signed_in", "team", "role", "expires_at"],
+                  "required": ["status", "id", "name", "signed_in", "personal_keys", "team", "role", "expires_at"],
                   "properties": {
                     "status": {"const": "success"},
                     "id": {"type": "string"},
                     "name": {"type": "string"},
                     "signed_in": {"type": "boolean"},
+                    "personal_keys": {"type": "boolean", "description": "Whether this person can make personal API keys"},
                     "team": {"type": ["string", "null"], "description": "Name of the team"},
                     "role": {"type": "string", "enum": ["user", "viewer", "operator", "admin"]},
                     "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the API key ends"}
@@ -3141,6 +3142,170 @@
           "400": {"$ref": "#/components/responses/400"},
           "401": {"$ref": "#/components/responses/401"},
           "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/me/keys": {
+      "get": {
+        "tags": ["Access"],
+        "operationId": "listOwnKeys",
+        "summary": "Your personal API keys",
+        "description": "For people who have signed in with their company account. A personal key works as long as the person signs in at least every `days` days.",
+        "x-roles": ["user", "operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "keys", "days", "sign_in_before", "your_address"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "keys": {"type": "array", "items": {"$ref": "#/components/schemas/PersonalKey"}},
+                    "days": {"type": "integer", "description": "0: personal keys are switched off"},
+                    "sign_in_before": {"type": ["integer", "null"], "description": "Unix time at which all of them stop, unless you sign in before"},
+                    "your_address": {"type": ["string", "null"], "description": "Where this request comes from; null if a proxy that is not trusted hides it"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Access"],
+        "operationId": "createOwnKey",
+        "summary": "Create a personal API key",
+        "description": "It uses models with the limits, team and budget of the person, and everything it uses counts for them. Up to 10 for each person.",
+        "x-roles": ["user", "operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 100},
+                  "expires_at": {"type": ["integer", "null"], "description": "Unix time in the future at which the key ends; null means never", "minimum": 1, "maximum": 253402300799},
+                  "allowed_networks": {"type": "array", "items": {"type": "string", "maxLength": 100}, "maxItems": 100, "description": "Addresses and networks from which the key works. Empty means everywhere"}
+                }
+              },
+              "example": {"name": "Editor on my laptop"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key", "key"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "api_key": {"type": "string", "description": "The secret. It is shown only this once."},
+                    "key": {"$ref": "#/components/schemas/PersonalKey"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/me/keys/{id}": {
+      "delete": {
+        "tags": ["Access"],
+        "operationId": "deleteOwnKey",
+        "summary": "Delete a personal API key",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "id", "name"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "id": {"type": "string"},
+                    "name": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/me/keys/{id}/renew": {
+      "post": {
+        "tags": ["Access"],
+        "operationId": "renewOwnKey",
+        "summary": "Give a personal API key a new secret",
+        "x-roles": ["user", "operator", "admin"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keep_old_seconds": {"type": ["integer", "null"], "description": "How long the present secret still works. 0, also if it is left out, ends it now", "minimum": 0, "maximum": 2592000},
+                  "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the key ends; null means never. Without this field the end stays as it is", "minimum": 1, "maximum": 253402300799}
+                }
+              },
+              "example": {"keep_old_seconds": 86400}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "api_key", "key"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "api_key": {"type": "string", "description": "The new secret. It is shown only this once."},
+                    "key": {"$ref": "#/components/schemas/PersonalKey"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
           "429": {"$ref": "#/components/responses/429"},
           "default": {"$ref": "#/components/responses/500"}
         }
@@ -6492,6 +6657,28 @@
           }
         }
       },
+      "PersonalKey": {
+        "type": "object",
+        "required": ["id", "name", "hint", "created_at", "enabled", "last_used_at", "expires_at", "expired", "allowed_networks", "renewed_at", "old_key"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "hint": {"type": "string", "description": "The last characters of the key"},
+          "created_at": {"type": "integer", "description": "Unix time"},
+          "enabled": {"type": "boolean", "description": "False if an admin has turned it off"},
+          "last_used_at": {"type": ["integer", "null"], "description": "Unix time, exact to about a minute"},
+          "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the key ends"},
+          "expired": {"type": "boolean"},
+          "allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "From where the key works. Empty means everywhere"},
+          "renewed_at": {"type": ["integer", "null"], "description": "Unix time"},
+          "old_key": {
+            "type": ["object", "null"],
+            "description": "The secret from before the last renewal, while it still works",
+            "required": ["hint", "works_until"],
+            "properties": {"hint": {"type": "string"}, "works_until": {"type": "integer", "description": "Unix time"}}
+          }
+        }
+      },
       "ApiKey": {
         "type": "object",
         "required": [
@@ -6512,6 +6699,7 @@
           "tool_servers",
           "allow_cloud",
           "cost_per_month",
+          "owner",
           "expires_at",
           "expired",
           "allowed_networks",
@@ -6524,6 +6712,8 @@
           "hint": {"type": "string", "description": "The last characters of the key"},
           "created_at": {"type": "integer", "description": "Unix time"},
           "enabled": {"type": "boolean"},
+          "owner": {"type": ["string", "null"], "description": "Id of the person if it is a personal key. Then its limits are those of the person"},
+          "owner_name": {"type": "string"},
           "expires_at": {"type": ["integer", "null"], "description": "Unix time at which the key ends"},
           "expired": {"type": "boolean"},
           "allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "From where the key works. Empty means everywhere"},
@@ -7444,6 +7634,7 @@
             }
           },
           "session_hours": {"type": "integer", "minimum": 1, "maximum": 720},
+              "personal_key_days": {"type": "integer", "minimum": 0, "maximum": 365, "description": "Personal API keys work so many days after the last sign-in. 0: there are none"},
           "client_secret": {"type": "string", "description": "Never returned"},
           "role": {
             "type": "string",
@@ -7506,6 +7697,7 @@
               "allowed",
               "rules",
               "session_hours",
+              "personal_key_days",
               "has_client_secret",
               "role",
               "team",
@@ -7544,6 +7736,7 @@
                 }
               },
               "session_hours": {"type": "integer", "minimum": 1, "maximum": 720},
+              "personal_key_days": {"type": "integer", "minimum": 0, "maximum": 365, "description": "Personal API keys work so many days after the last sign-in. 0: there are none"},
               "has_client_secret": {"type": "boolean"},
               "role": {
                 "type": "string",

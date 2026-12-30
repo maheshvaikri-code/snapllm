@@ -254,6 +254,7 @@ private:
     std::vector<Network> trusted_proxies_;
     std::mutex refused_keys_mutex_;
     std::map<std::string, std::chrono::steady_clock::time_point> refused_keys_;  ///< Last report, per key and reason
+    WrongKeyCounter own_key_changes_;   ///< Per person
     WrongKeyCounter busy_tools_;        ///< Calls that were refused because there were too many
     std::unique_ptr<guardrails::Guardrails> guardrails_;
     std::unique_ptr<ToolServers> tools_;
@@ -432,6 +433,13 @@ private:
     void handle_keys_list(const httplib::Request& req, httplib::Response& res);
     void handle_key_create(const httplib::Request& req, httplib::Response& res);
     void handle_key_update(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_own_keys(const httplib::Request& req, httplib::Response& res);
+    void handle_own_key_create(const httplib::Request& req, httplib::Response& res);
+    void handle_own_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    void handle_own_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
+    /// The person who has signed in, not with a key. Answers the request if there is none.
+    std::optional<sign_on::Person> key_owner(const httplib::Request& req, httplib::Response& res, bool changes);
+    void renew_key(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);

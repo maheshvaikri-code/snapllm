@@ -28,6 +28,14 @@ const PROVIDERS = [
 const roleOptions = (withAdmin: boolean) =>
   ROLES.filter(({ value }) => withAdmin || value !== 'admin').map(({ value, title }) => ({ value, label: title }));
 
+/** With the present number, which can be another one that was set through the API */
+const personalKeyOptions = (present: number) => [
+  { value: '0', label: 'Not allowed' },
+  ...[...new Set([30, 90, 180, 365, present])].filter((days) => days > 0).sort((a, b) => a - b).map((days) => ({
+    value: String(days), label: `Allowed, until ${days} ${days === 1 ? 'day' : 'days'} after the last sign-in`,
+  })),
+];
+
 const lines = (text: string): string[] => [...new Set(text.split(/[\s,]+/).filter(Boolean))];
 
 export default function SignOn() {
@@ -227,6 +235,15 @@ function SignOnForm({ saved: { settings, configured } }: { saved: SignOnReply })
           onChange={(e) => setHours(e.target.value)}
           error={hoursError}
           hint="Somebody who leaves a group or the company keeps access for up to this long. Block them below to end it at once."
+        />
+        <Select
+          label="Personal API keys"
+          options={personalKeyOptions(settings.personal_key_days ?? 0)}
+          value={String(form.personal_key_days ?? 0)}
+          onChange={(e) => change({ personal_key_days: Number(e.target.value) })}
+          hint={form.personal_key_days
+            ? 'People make keys for their own apps, which share their limits. Somebody who leaves the company keeps them for up to this long. Block them below to end it at once.'
+            : 'If allowed, people make keys for their own apps, such as an editor. The keys share their limits.'}
         />
         <details>
           <summary className="cursor-pointer text-sm text-surface-600 dark:text-surface-300">Scopes and groups field</summary>

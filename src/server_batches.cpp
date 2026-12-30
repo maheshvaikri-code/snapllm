@@ -150,7 +150,17 @@ std::optional<Caller> SnapLLMServer::owner_of(const Batch& batch, std::string& p
         caller.role = Role::Admin;
         return caller;
     }
-    if (const auto person = sign_on_->person(batch.owner)) {
+    const auto person = sign_on_->person(batch.owner);
+    if (person && !batch.personal_key.empty()) {
+        // It stops with the key, like the other requests of the key
+        const auto key = api_keys_->get(batch.personal_key);
+        if (!key || key->owner != batch.owner) return std::nullopt;
+        if (!key->enabled) paused = "The API key is switched off";
+        else if (key->expired(api_keys_->now())) paused = "The API key has expired";
+        else if (auto owner = sign_on_->find_owner(batch.owner, api_keys_->now(), paused)) caller = std::move(*owner);
+        caller.personal_key = batch.personal_key;
+        if (!paused.empty()) return caller;
+    } else if (person) {
         const auto settings = sign_on_->settings();
         if (person->blocked) paused = "This person is blocked";
         else if (!settings.enabled) paused = "Single sign-on is switched off";
@@ -339,6 +349,7 @@ void SnapLLMServer::handle_batch_create(const httplib::Request& req, httplib::Re
     batch.endpoint = text_of("endpoint");
     batch.window = text_of("completion_window");
     batch.local_only = req.has_header(RemoteServers::kLocalOnlyHeader);
+    batch.personal_key = caller.personal_key;
     if (batch.input_file.empty()) return send_error(res, "'input_file_id' must be the id of an uploaded file");
     if (std::find(std::begin(kEndpoints), std::end(kEndpoints), batch.endpoint) == std::end(kEndpoints)) {
         std::string known;

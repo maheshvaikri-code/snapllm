@@ -568,7 +568,7 @@ void check_key_access(const fs::path& root) {
     const std::string good = read(path);
     for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
              {"\"10.0.0.0/8\"", "\"everywhere\""}, {"\"10.0.0.0/8\"", ""}, {"\"expires_at\": ", "\"expires_at\": -"},
-             {"\"version\": 4", "\"version\": 5"}}) {
+             {"\"version\": 4", "\"version\": 6"}}) {
         std::string text = good;
         const size_t place = text.find(from);
         expect(place != std::string::npos, "the file has " + from);
@@ -578,12 +578,45 @@ void check_key_access(const fs::path& root) {
     }
 }
 
+void check_personal_keys(const fs::path& root) {
+    const auto path = root / "config" / "personal.json";
+    std::string error;
+    ApiKeyStore store(path);
+    const auto [key, secret] = store.create("Laptop", {}, error, {}, "person_1");
+    expect(store.find(secret)->owner == "person_1" && read(path).find("\"version\": 5") != std::string::npos, "a key of a person");
+    expect(!store.create("Laptop", {}, error, {}, "person_2").second.empty() && !store.create("Laptop", {}, error).second.empty() &&
+               store.create("laptop", {}, error, {}, "person_1").second.empty(), "names are unique for each owner");
+    for (int i = 1; i < 10; ++i) expect(!store.create("K" + std::to_string(i), {}, error, {}, "person_1").second.empty(), "ten keys");
+    expect(store.create("K10", {}, error, {}, "person_1").second.empty() && !store.create("K10", {}, error, {}, "person_2").second.empty(),
+           "not more than ten for one person");
+    const auto renewed = store.renew(key.id, 0, std::nullopt, error);
+    expect(renewed.first.owner == "person_1" && ApiKeyStore(path).find(renewed.second)->owner == "person_1", "it stays theirs");
+    expect(store.remove(key.id, error) && store.name_of(key.id) == key.id && read(path).find(key.id) == std::string::npos, "nothing is kept");
+    std::string text = read(path);
+    const size_t place = text.find("\"person_1\"");
+    text.replace(place, 10, "\"\"");
+    std::ofstream(root / "no_owner.json", std::ios::trunc) << text;
+    expect(ApiKeyStore(root / "no_owner.json").damaged(), "a key without its owner would have no limits");
+
+    UsageStore usage(root / "marks.json");
+    usage.mark_used("key_a");
+    expect(usage.last_used("key_a") > 0, "marked");
+    usage.forget("key_a");
+    expect(usage.last_used("key_a") == 0, "forgotten");
+
+    for (const char* method : {"GET", "POST"}) {
+        expect(role_allows(Role::User, method, "/api/v1/me/keys") && !role_allows(Role::Viewer, method, "/api/v1/me/keys"), "who has them");
+    }
+    expect(role_allows(Role::User, "DELETE", "/api/v1/me/keys/x") && !role_allows(Role::User, "DELETE", "/api/v1/keys/x"), "only own ones");
+}
+
 int main() {
     const auto root = fs::temp_directory_path() / ("snapllm-access-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     check_keys(root);
     check_key_access(root);
+    check_personal_keys(root);
     check_usage(root);
     check_roles(root);
     check_teams(root);

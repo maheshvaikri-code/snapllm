@@ -34,6 +34,7 @@ const PAGES: Record<string, Role[]> = {
   '/audit': ['viewer', 'operator'],
   '/contexts': [],
   '/keys': [],
+  '/my-keys': ['user', 'operator'],
   '/teams': [],
   '/alerts': [],
   '/guardrails': [],

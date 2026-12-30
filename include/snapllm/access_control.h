@@ -76,6 +76,7 @@ struct ApiKey {
     bool enabled = true;
     bool deleted = false;              ///< Kept so that past usage has a name
     ApiKeyLimits limits;
+    std::string owner{};               ///< The person who made it. It then has the limits of this person
     ApiKeyAccess access{};
     int64_t end_chosen_at = 0;         ///< When `expires_at` was last changed
     int64_t renewed_at = 0;            ///< 0 if it never was
@@ -118,6 +119,7 @@ struct Caller {
     ApiKeyLimits limits;
     std::optional<Team> team;          ///< What `limits.team` names. If it is missing, no model may be used
     std::string refused{};             ///< Why a key that was given out does not work now. `key_id` names it
+    std::string personal_key{};        ///< Id of the key, if a person uses one instead of signing in
     bool wrong_address = false;        ///< It is refused because of where the request comes from
 
     /// Whether the key and its team both allow a model, by its name or as part of `route`.
@@ -137,6 +139,8 @@ public:
     static constexpr std::string_view kPrefix = "snapllm_";
     static constexpr size_t kMaxKeys = 1000;
     static constexpr size_t kMaxNetworks = 100;
+    static constexpr size_t kMaxOfOnePerson = 10;
+    static constexpr size_t kMaxPersonal = 10000;             ///< Of all people
     static constexpr int64_t kMaxOldSeconds = 30 * 86400;     ///< For the old secret after a renewal
     static constexpr int64_t kLatestExpiry = 253402300799;    ///< The end of the year 9999
     using Clock = std::function<std::time_t()>;
@@ -146,7 +150,8 @@ public:
     /// Creates a key and returns it with the secret, which cannot be read again.
     /// On failure the secret is empty and `error` explains why.
     std::pair<ApiKey, std::string> create(const std::string& name, const ApiKeyLimits& limits,
-                                          std::string& error, const ApiKeyAccess& access = {});
+                                          std::string& error, const ApiKeyAccess& access = {},
+                                          const std::string& owner = {});
     /// Replaces the name, state and limits of a key, and also when and where it works if that is
     /// given. The time of the old secret can only get shorter.
     bool update(const std::string& id, const std::string& name, bool enabled,
@@ -179,7 +184,8 @@ public:
 
 private:
     bool save(std::vector<ApiKey> keys, std::vector<Team> teams, std::string& error);
-    std::string check_name(const std::string& name, const std::string& own_id) const;
+    /// Names are unique for each owner, so that nobody learns the names of others.
+    std::string check_name(const std::string& name, const std::string& own_id, const std::string& owner) const;
     std::string check_team_name(const std::string& name, const std::string& own_id) const;
     bool has_team(const std::string& id) const;
     /// Brings the networks into their usual form. The end must be later than now, unless it is `before`.
@@ -264,6 +270,9 @@ public:
     UsageAmount team_this_month(const std::string& team) const;
     UsageAmount today(const std::string& key_id) const;
     UsageAmount this_month(const std::string& key_id) const;
+    /// For personal keys, whose usage counts for the person. Remembers the time, about once a minute.
+    void mark_used(const std::string& key_id);
+    void forget(const std::string& key_id);
     int64_t last_used(const std::string& key_id) const;  ///< 0 if never
 
     /// Server date, moved by a number of days.

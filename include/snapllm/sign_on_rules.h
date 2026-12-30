@@ -20,6 +20,7 @@ namespace snapllm::sign_on {
 
 constexpr size_t kMaxPeople = 10000;
 constexpr int kMaxSessionHours = 24 * 30;
+constexpr int kMaxPersonalKeyDays = 365;
 
 /// Gives a role to a group of the login provider, or to one email address.
 struct RoleRule {
@@ -44,6 +45,7 @@ struct Settings {
     std::vector<RoleRule> rules;        ///< Whoever matches one may sign in as well
     ApiKeyLimits limits;                ///< For each person. The role is for those without a rule
     int session_hours = 8;
+    int personal_key_days = 0;          ///< Personal keys work so long after the last sign-in. 0: there are none
 
     bool has_secret() const { return !client_secret.empty() || !unreadable_secret.empty(); }
     bool https() const { return public_url.rfind("https://", 0) == 0; }
@@ -63,6 +65,7 @@ struct Person {
     int64_t last_sign_in = 0;           ///< Unix time
     bool blocked = false;
     std::string team{};                 ///< At the last sign-in, or empty
+    bool confirmed = false;             ///< Signed in under today's rules. Personal keys need it
 
     const std::string& label() const { return !email.empty() ? email : !name.empty() ? name : id; }
 };
@@ -88,6 +91,9 @@ std::optional<Identity> read_identity(const std::string& id_token, const std::st
 std::optional<Role> role_for(const Settings& settings, const Identity& identity);
 /// The team of a person: that of the first rule that matches and names one, else that of everybody.
 std::string team_for(const Settings& settings, const Identity& identity);
+
+/// Whether different people could sign in, or get another role or team.
+bool same_rules(const Settings& a, const Settings& b);
 
 std::string person_id(const std::string& issuer, const std::string& subject);
 

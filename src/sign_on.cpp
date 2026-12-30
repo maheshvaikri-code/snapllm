@@ -186,6 +186,10 @@ bool SignOn::save(Settings settings, const std::optional<std::string>& secret, s
     error = check(settings);
     if (!error.empty()) return false;
     Content content{std::move(settings), content_.people};
+    // Nobody knows whether the new rules still let them in, so personal keys wait for the next sign-in
+    if (!same_rules(content.settings, content_.settings)) {
+        for (auto& person : content.people) person.confirmed = false;
+    }
     if (!store(content, error)) return false;
     content_ = std::move(content);
     ++revision_;
@@ -407,11 +411,26 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     if (!role) {
         result.outcome = Outcome::NotAllowed;
         result.error = "They match none of the domains, addresses and groups that may sign in";
+        // Somebody who was let in before has lost their access, so it ends now and not with the session or the last day
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (revision != revision_) return result;
+        const auto known = std::find_if(content_.people.begin(), content_.people.end(),
+                                        [&](const Person& other) { return other.id == person.id; });
+        if (known == content_.people.end()) return result;
+        end_sessions(person.id);
+        if (known->confirmed) {
+            known->confirmed = false;  // Also if it cannot be saved
+            std::string problem;
+            if (!store(content_, problem)) {
+                LogLine(std::cerr) << "[Sign-on] After a restart, the personal keys of somebody without access may work again: " << problem << std::endl;
+            }
+        }
         return result;
     }
     person.role = *role;
     person.team = team_for(current, *identity);
     person.last_sign_in = unix_time();
+    person.confirmed = true;
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (revision != revision_) {
@@ -476,6 +495,28 @@ std::optional<Caller> SignOn::find(const std::string& session) const {
     if (caller.role != Role::Admin) caller.limits = content_.settings.limits;  // Admins have none
     caller.limits.role = caller.role;
     caller.limits.team = found->second.team;  // Saving other settings ends all sessions
+    return caller;
+}
+
+std::optional<Caller> SignOn::find_owner(const std::string& id, int64_t now, std::string& problem) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Settings& settings = content_.settings;
+    const auto person = std::find_if(content_.people.begin(), content_.people.end(), [&](const Person& one) { return one.id == id; });
+    if (person == content_.people.end()) problem = "The owner of this personal key is not known here";
+    else if (!settings.enabled) problem = "Single sign-on is switched off, and personal keys with it";
+    else if (settings.personal_key_days == 0) problem = "Personal keys are switched off";
+    else if (person->blocked) problem = "The owner of this personal key is blocked";
+    else if (person->role == Role::Viewer) problem = "Your role (viewer) does not use models";
+    else if (!person->confirmed || now >= person->last_sign_in + int64_t{86400} * settings.personal_key_days) {
+        problem = "Sign in to the web UI of SnapLLM again, then this personal key works again. If it is not on the page My API Keys, make a new one";
+    }
+    if (!problem.empty()) return std::nullopt;
+    Caller caller;
+    caller.role = Role::User;
+    caller.key_id = id;
+    caller.limits = settings.limits;
+    caller.limits.role = Role::User;
+    caller.limits.team = person->team;
     return caller;
 }
 

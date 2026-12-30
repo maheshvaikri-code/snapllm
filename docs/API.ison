@@ -74,6 +74,10 @@ table.endpoints.access
 path method description
 /api/v1/keys GET "List named API keys (admin key)"
 /api/v1/me GET "Name and role of the API key that is used"
+/api/v1/me/keys GET "Your personal API keys (after signing in)"
+/api/v1/me/keys POST "Create a personal API key: name; optional expires_at and allowed_networks (after signing in)"
+/api/v1/me/keys/{id}/renew POST "New secret for a personal API key; the old one works for keep_old_seconds more (after signing in)"
+/api/v1/me/keys/{id} DELETE "Delete a personal API key (after signing in)"
 /api/v1/keys POST "Create a named API key; the reply shows it once; role: user, viewer, operator, admin; optional expires_at and allowed_networks (admin key)"
 /api/v1/keys/{id} POST "Change a named API key (admin key)"
 /api/v1/keys/{id}/renew POST "New secret for a named API key; the old one works for keep_old_seconds more (admin key)"

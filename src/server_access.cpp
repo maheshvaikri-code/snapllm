@@ -14,6 +14,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace snapllm {
 namespace {
@@ -66,7 +67,7 @@ static bool read_key_access(const json& body, ApiKeyAccess& access, std::string&
     static constexpr std::string_view kKnown[] = {
         "name", "enabled", "role", "team", "allowed_models", "requests_per_minute", "tokens_per_day", "tokens_per_month",
         "allow_cloud", "cost_per_month", "tool_servers", "expires_at", "allowed_networks", "stop_old_key",
-        "id", "hint", "created_at", "last_used_at", "today", "this_month", "expired", "renewed_at", "old_key"};
+        "id", "hint", "created_at", "last_used_at", "today", "this_month", "expired", "renewed_at", "old_key", "owner", "owner_name"};
     for (const auto& item : body.items()) {
         if (std::find(std::begin(kKnown), std::end(kKnown), item.key()) != std::end(kKnown)) continue;
         error = "Unknown field '" + item.key().substr(0, 100) + "'";
@@ -223,12 +224,24 @@ json key_json(const ApiKey& key, const UsageStore& usage, int64_t now) {
                    {"today", amount_json(usage.today(key.id))},
                    {"this_month", amount_json(usage.this_month(key.id))}};
     result.update(limits_json(key.limits));
+    result["owner"] = key.owner.empty() ? json(nullptr) : json(key.owner);
     result["expires_at"] = key.access.expires_at != 0 ? json(key.access.expires_at) : json(nullptr);
     result["expired"] = key.expired(now);
     result["allowed_networks"] = key.access.networks;
     result["renewed_at"] = key.renewed_at != 0 ? json(key.renewed_at) : json(nullptr);
     // Until then both secrets work
     result["old_key"] = key.old_works(now) ? json{{"hint", key.old_hint}, {"works_until", key.access.old_until}} : json(nullptr);
+    return result;
+}
+
+/// For its owner. Usage and limits are those of the person, and an admin can have turned it off.
+json own_key_json(const ApiKey& key, const UsageStore& usage, int64_t now) {
+    const json all = key_json(key, usage, now);
+    json result;
+    for (const char* field : {"id", "name", "hint", "created_at", "enabled", "last_used_at", "expires_at", "expired",
+                              "allowed_networks", "renewed_at", "old_key"}) {
+        result[field] = all[field];
+    }
     return result;
 }
 
@@ -337,7 +350,14 @@ json server_json(const RemoteServers::Entry& entry, const std::map<std::string, 
 void SnapLLMServer::handle_keys_list(const httplib::Request& req, httplib::Response& res) {
     const ClientAddress client = client_of(req);
     json keys = json::array();
-    for (const auto& key : api_keys_->list()) keys.push_back(key_json(key, *usage_, api_keys_->now()));
+    std::unordered_map<std::string, std::string> names;
+    for (const auto& person : sign_on_->people()) names.emplace(person.id, person.label());
+    for (const auto& key : api_keys_->list()) {
+        keys.push_back(key_json(key, *usage_, api_keys_->now()));
+        if (key.owner.empty()) continue;
+        const auto name = names.find(key.owner);
+        keys.back()["owner_name"] = name == names.end() ? key.owner : name->second;
+    }
     send_json(res, dump({
         {"status", "success"},
         {"keys", keys},
@@ -379,6 +399,10 @@ void SnapLLMServer::handle_key_update(const httplib::Request& req, httplib::Resp
         return;
     }
     const json body = json::parse(req.body, nullptr, false);
+    if (!key->owner.empty() && !(body.is_object() && body.size() == 1 && body.contains("enabled"))) {
+        send_error(res, "A personal key can only be turned on or off. Its limits are those of its owner");
+        return;
+    }
     std::string error;
     if (!read_key_settings(body, key->name, key->enabled, key->limits, error) ||
         !read_key_access(body, key->access, error) ||
@@ -393,7 +417,15 @@ void SnapLLMServer::handle_key_update(const httplib::Request& req, httplib::Resp
 
 void SnapLLMServer::handle_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id) {
     std::lock_guard<std::mutex> lock(access_changes_);
-    if (!api_keys_->get(id)) return send_error(res, "API key not found", "not_found", 404);
+    const auto key = api_keys_->get(id);
+    if (!key) return send_error(res, "API key not found", "not_found", 404);
+    // Otherwise an admin could act in the name of somebody else
+    if (!key->owner.empty()) return send_error(res, "Only its owner can renew a personal key", "permission_error", 403);
+    renew_key(req, res, id);
+}
+
+/// Expects that `access_changes_` is locked and the key exists.
+void SnapLLMServer::renew_key(const httplib::Request& req, httplib::Response& res, const std::string& id) {
     const json body = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
     if (!body.is_object()) return send_error(res, "Request body must be a JSON object");
     for (const auto& [field, value] : body.items()) {
@@ -411,12 +443,91 @@ void SnapLLMServer::handle_key_renew(const httplib::Request& req, httplib::Respo
         body.contains("expires_at") ? std::optional<int64_t>(access.expires_at) : std::nullopt, error);
     if (secret.empty()) return send_error(res, error);
     res.set_header("Cache-Control", "no-store");
-    send_json(res, dump({{"status", "success"}, {"api_key", secret}, {"key", key_json(key, *usage_, api_keys_->now())}}));
+    send_json(res, dump({{"status", "success"}, {"api_key", secret}, {"key", key.owner.empty() ? key_json(key, *usage_, api_keys_->now()) : own_key_json(key, *usage_, api_keys_->now())}}));
+}
+
+std::optional<sign_on::Person> SnapLLMServer::key_owner(const httplib::Request& req, httplib::Response& res, bool changes) {
+    const Caller caller = identify(req);
+    auto person = sign_on_->person(caller.key_id);
+    // With a personal key, a stolen one could make others that last longer
+    if (!person || !caller.personal_key.empty()) {
+        send_error(res, "Personal keys are for people who have signed in to the web UI", "permission_error", 403);
+        return std::nullopt;
+    }
+    if (changes) {
+        if (const auto count = own_key_changes_.add(person->id); count.retry_after > 0) {
+            res.set_header("Retry-After", std::to_string(count.retry_after));
+            send_error(res, "Too many changes of your keys", "rate_limit_error", 429);
+            return std::nullopt;
+        }
+    }
+    return person;
+}
+
+void SnapLLMServer::handle_own_keys(const httplib::Request& req, httplib::Response& res) {
+    const auto person = key_owner(req, res, false);
+    if (!person) return;
+    json keys = json::array();
+    for (const auto& key : api_keys_->list()) {
+        if (key.owner == person->id) keys.push_back(own_key_json(key, *usage_, api_keys_->now()));
+    }
+    const ClientAddress client = client_of(req);
+    const int days = sign_on_->settings().personal_key_days;
+    send_json(res, dump({{"status", "success"}, {"keys", keys},
+                         {"days", days},
+                         // Without signing in again, all of them stop then
+                         {"sign_in_before", days == 0 ? json(nullptr) : json(person->last_sign_in + int64_t{86400} * days)},
+                         {"your_address", client.known ? json(client.text) : json(nullptr)}}));
+}
+
+void SnapLLMServer::handle_own_key_create(const httplib::Request& req, httplib::Response& res) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    const auto person = key_owner(req, res, true);
+    if (!person) return;
+    if (sign_on_->settings().personal_key_days == 0) return send_error(res, "Personal keys are switched off", "permission_error", 403);
+    const json body = json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("name") || !body["name"].is_string()) return send_error(res, "'name' must be a string");
+    for (const auto& item : body.items()) {
+        // Its rights are those of the person
+        if (item.key() != "name" && item.key() != "expires_at" && item.key() != "allowed_networks") {
+            return send_error(res, "A personal key has no '" + item.key().substr(0, 100) + "'");
+        }
+    }
+    std::string error;
+    ApiKeyAccess access;
+    if (!read_key_access(body, access, error)) return send_error(res, error);
+    const auto [key, secret] = api_keys_->create(body["name"].get<std::string>(), {}, error, access, person->id);
+    if (secret.empty()) return send_error(res, error);
+    res.set_header("Cache-Control", "no-store");
+    send_json(res, dump({{"status", "success"}, {"api_key", secret}, {"key", own_key_json(key, *usage_, api_keys_->now())}}), 201);
+}
+
+void SnapLLMServer::handle_own_key_renew(const httplib::Request& req, httplib::Response& res, const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    const auto person = key_owner(req, res, true);
+    if (!person) return;
+    const auto key = api_keys_->get(id);
+    if (!key || key->owner != person->id) return send_error(res, "API key not found", "not_found", 404);
+    renew_key(req, res, id);
+}
+
+void SnapLLMServer::handle_own_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    const auto person = key_owner(req, res, true);
+    if (!person) return;
+    const auto key = api_keys_->get(id);
+    if (!key || key->owner != person->id) return send_error(res, "API key not found", "not_found", 404);
+    std::string error;
+    if (!api_keys_->remove(id, error)) return send_error(res, error, "server_error", 500);
+    usage_->forget(id);
+    send_json(res, dump({{"status", "success"}, {"id", id}, {"name", key->name}}));
 }
 
 void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response& res,
                                       const std::string& id) {
-    if (!api_keys_->get(id)) {
+    std::lock_guard<std::mutex> lock(access_changes_);
+    const auto key = api_keys_->get(id);
+    if (!key) {
         send_error(res, "API key not found", "not_found", 404);
         return;
     }
@@ -425,7 +536,8 @@ void SnapLLMServer::handle_key_delete(const httplib::Request&, httplib::Response
         send_error(res, error, "server_error", 500);
         return;
     }
-    send_json(res, dump({{"status", "success"}, {"id", id}}));
+    if (!key->owner.empty()) usage_->forget(id);
+    send_json(res, dump({{"status", "success"}, {"id", id}, {"name", key->name}}));
 }
 
 std::map<std::string, size_t> SnapLLMServer::keys_per_team() const {
@@ -480,12 +592,14 @@ void SnapLLMServer::handle_team_delete(const httplib::Request&, httplib::Respons
 
 void SnapLLMServer::handle_me(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
-    const auto key = api_keys_->get(caller.key_id);
+    const auto key = api_keys_->get(caller.personal_key.empty() ? caller.key_id : caller.personal_key);
+    const bool signed_in = caller.personal_key.empty() && sign_on_->person(caller.key_id).has_value();
     send_json(res, dump({{"status", "success"},
                          {"id", caller.key_id},
                          {"expires_at", key && key->access.expires_at != 0 ? json(key->access.expires_at) : json(nullptr)},
                          {"name", caller_name(caller.key_id)},
-                         {"signed_in", sign_on_->person(caller.key_id).has_value()},
+                         {"signed_in", signed_in},
+                         {"personal_keys", signed_in && caller.role != Role::Viewer && sign_on_->settings().personal_key_days > 0},
                          {"team", caller.limits.team.empty() ? json(nullptr) : json(api_keys_->team_name_of(caller.limits.team))},
                          {"role", role_name(caller.role)}}));
 }

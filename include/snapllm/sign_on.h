@@ -61,6 +61,9 @@ public:
     /// Who a session belongs to, with the limits of today's settings.
     std::optional<Caller> find(const std::string& session) const;
     void sign_out(const std::string& session);
+    /// Who a personal key belongs to. It only uses models, with the limits of everybody, also for
+    /// admins. Otherwise returns nothing, and why.
+    std::optional<Caller> find_owner(const std::string& person, int64_t now, std::string& problem) const;
 
 private:
     using Clock = std::chrono::steady_clock;

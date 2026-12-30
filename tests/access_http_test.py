@@ -1418,7 +1418,8 @@ def check_backup(server, home):
         return call("POST", "/api/v1/backup/" + path, {"backup": text, "passphrase": passphrase, **more}, ADMIN)[:2]
 
     status, reply = send("check")
-    check(status == 200 and {"name": "keys", "count": 1} in reply["parts"], "backup content", reply)
+    kept = len(call("GET", "/api/v1/keys", key=ADMIN)[1]["keys"])  # Also personal ones
+    check(status == 200 and {"name": "keys", "count": kept} in reply["parts"], "backup content", (kept, reply))
     check(send("check", passphrase="not the passphrase")[0] == 400, "wrong passphrase")
     for bad in ([], ["nothing"], "keys", [5]):
         check(send("restore", parts=bad)[0] == 400, "bad parts", bad)
@@ -4195,6 +4196,132 @@ def check_sign_on(server):
                       ("person.update", ana + " ana@example.com (blocked)", "boss@example.com", 200),
                       ("sign_in", "ana@example.com", "", 403)):
             check(entry in got, "audit log", (entry, got))
+
+        # Personal keys
+        own, everyone = "/api/v1/me/keys", "/api/v1/keys"
+        check(browser("GET", "/api/v1/me", session)[2]["personal_keys"] is False and
+              browser("POST", own, session, home, {"name": "Editor"})[0] == 403, "personal keys are off at first")
+        for days in (-1, 366, "30", 1.5):
+            check(server.call("POST", "/api/v1/sign-on", {"personal_key_days": days}, ADMIN)[0] == 400, "wrong days", days)
+        server.call("POST", "/api/v1/sign-on", {"personal_key_days": 30, "requests_per_minute": 2}, ADMIN)
+        session, other = sign_in()[1], sign_in(sub="9", email="kim@example.com")[1]
+        provider.userinfo = {"sub": "3", "groups": ["admins"]}
+        admin = sign_in(sub="3", email="boss@example.com")[1]
+        provider.userinfo = None
+        check(browser("GET", "/api/v1/me", session)[2]["personal_keys"] is True, "now they can be made")
+        for body in ({}, {"name": ""}, {"name": 5}, [], {"name": "x", "role": "admin"}, {"name": "x", "tokens_per_day": 0},
+                     {"name": "x", "team": None}, {"name": "x", "expires_at": 5}, {"name": "x", "allowed_networks": ["y"]}):
+            check(browser("POST", own, session, home, body)[0] == 400, "wrong personal key", body)
+        check(browser("POST", own, session, None, {"name": "x"})[0] == 401, "not from another site")
+        for key in (ADMIN, made["api_key"]):
+            check(browser("GET", own, key=key)[0] == 403 and browser("POST", own, key=key, body={"name": "x"})[0] == 403, "only for people")
+        status, headers, reply = browser("POST", own, session, home, {"name": "Editor", "allowed_networks": ["127.0.0.0/8"]})
+        secret, key_id = reply["api_key"], reply["key"]["id"]
+        check(status == 201 and headers["Cache-Control"] == "no-store" and "role" not in reply["key"] and
+              reply["key"]["allowed_networks"] == ["127.0.0.0/8"], "a personal key", reply)
+        me = browser("GET", "/api/v1/me", key=secret)[2]
+        check((me["id"], me["name"], me["role"], me["signed_in"], me["personal_keys"]) == (ana, "ana@example.com", "user", False, False),
+              "it stands for the person", me)
+        for method, path in (("GET", own), ("POST", own), ("POST", f"{own}/{key_id}/renew"), ("DELETE", f"{own}/{key_id}")):
+            check(browser(method, path, key=secret, body={"name": "More"} if path == own and method == "POST" else None)[0] == 403,
+                  "a key cannot make or change keys", (method, path))
+        listed = browser("GET", own, session)[2]
+        check([k["name"] for k in listed["keys"]] == ["Editor"] and listed["keys"][0]["last_used_at"] and listed["days"] == 30 and
+              29.9 < (listed["sign_in_before"] - time.time()) / 86400 <= 30, "own keys", listed)
+        check(browser("GET", own, other)[2]["keys"] == [], "others do not see them")
+        for method, path in (("POST", f"{own}/{key_id}/renew"), ("DELETE", f"{own}/{key_id}")):
+            check(browser(method, path, other, home, {} if method == "POST" else None)[0] == 404, "or change them", path)
+        check(browser("POST", own, other, home, {"name": "Editor"})[0] == 201, "names belong to a person")
+        check(browser("POST", own, session, home, {"name": "editor"})[0] == 400, "and are unique there")
+
+        # Limits and usage are those of the person, however many keys there are
+        lee = sign_in(sub="7", email="lee@example.com")[1]
+        first, second = (browser("POST", own, lee, home, {"name": name})[2] for name in ("Laptop", "Script"))
+        while time.time() % 60 > 45:  # The three requests should be in one minute
+            time.sleep(0.5)
+        statuses = [browser("POST", "/v1/chat/completions", key=key, body=chat)[0] for key in (first["api_key"], second["api_key"])]
+        statuses.append(browser("POST", "/v1/chat/completions", lee, home, chat)[0])
+        check(not {401, 403, 429} & set(statuses[:2]) and statuses[2] == 429, "one limit for all", statuses)
+        for number in range(8):
+            check(browser("POST", own, lee, home, {"name": f"Key {number}"})[0] == 201, "ten keys", number)
+        status, _, reply = browser("POST", own, lee, home, {"name": "Key 9"})
+        check(status == 400 and "10 keys" in reply["error"]["message"], "but not more", reply)
+        for _ in range(12):
+            status, headers, _ = browser("POST", own, lee, home, {"name": ""})
+        check(status == 429 and int(headers["Retry-After"]) > 0, "nor too many changes", status)
+
+        # An admin sees them and can stop them, but not use them
+        boss = browser("POST", own, admin, home, {"name": "Boss"})[2]
+        check(browser("GET", "/api/v1/me", key=boss["api_key"])[2]["role"] == "user" and
+              browser("GET", everyone, key=boss["api_key"])[0] == 403, "the key of an admin only uses models")
+        shown = {k["id"]: k for k in browser("GET", everyone, admin)[2]["keys"]}[key_id]
+        check(shown["owner"] == ana and shown["owner_name"] == "ana@example.com", "an admin sees whose it is", shown)
+        check(browser("POST", f"{everyone}/{key_id}/renew", admin, home, {})[0] == 403, "an admin gets no secret of others")
+        for change in ({"role": "admin"}, {"enabled": True, "allowed_models": []}, {"name": "x"}, {}):
+            check(browser("POST", f"{everyone}/{key_id}", admin, home, change)[0] == 400, "or changes its rights", change)
+        works = lambda key=None: browser("GET", "/v1/models", key=key or secret)
+        browser("POST", f"{everyone}/{key_id}", admin, home, {"enabled": False})
+        check(works()[0] == 401, "turned off")
+        browser("POST", f"{everyone}/{key_id}", admin, home, {"enabled": True})
+        renewed = browser("POST", f"{own}/{key_id}/renew", session, home, {"keep_old_seconds": 0})[2]
+        check(works()[0] == 401 and works(renewed["api_key"])[0] == 200 and "owner" not in renewed["key"], "renewed", renewed)
+        secret = renewed["api_key"]
+        browser("POST", "/api/v1/people/" + ana, admin, home, {"blocked": True})
+        status, _, reply = works()
+        check(status == 401 and "blocked" in reply["error"]["message"], "blocking stops the keys", reply)
+        browser("POST", "/api/v1/people/" + ana, admin, home, {"blocked": False})
+        check(works()[0] == 200, "until it ends")
+        check(browser("DELETE", f"{everyone}/{second['key']['id']}", admin, home)[0] == 200 and works(second["api_key"])[0] == 401, "an admin deletes one")
+
+        # Settings: only other rules need a new sign-in
+        server.call("POST", "/api/v1/sign-on", {"session_hours": 5, "requests_per_minute": 0}, ADMIN)
+        check(works()[0] == 200, "other settings change nothing")
+        server.call("POST", "/api/v1/sign-on", {"allowed": ["example.com", "example.net"]}, ADMIN)
+        status, _, reply = works()
+        check(status == 401 and "Sign in" in reply["error"]["message"], "new rules pause the keys", reply)
+        session = sign_in()[1]
+        check(works()[0] == 200, "until the person has signed in")
+        for off, on in (({"personal_key_days": 0}, {"personal_key_days": 30}), ({"enabled": False}, {"enabled": True})):
+            server.call("POST", "/api/v1/sign-on", off, ADMIN)
+            check(works()[0] == 401, "switched off", off)
+            server.call("POST", "/api/v1/sign-on", on, ADMIN)
+            check(works()[0] == 200, "switched on", on)
+        session = sign_in()[1]
+        check(sign_in(email="ana@elsewhere.org") == ("/?sign_in=not_allowed", None), "no longer allowed")
+        check(works()[0] == 401 and browser("GET", "/api/v1/me", session)[0] == 401, "a refused sign-in stops keys and sessions")
+        session = sign_in()[1]
+        check(works()[0] == 200, "and a good one starts the keys again")
+
+        # Batches stop with the key they were made with
+        batches = []
+        for name in ("Paused", "Deleted"):
+            made_now = browser("POST", own, session, home, {"name": name})[2]
+            request = json.dumps({"custom_id": "a", "method": "POST", "url": "/v1/chat/completions",
+                                  "body": {"model": "not-there", "messages": [{"role": "user", "content": "Hi"}]}})
+            file = server.form("/v1/files", [("purpose", "batch")], request.encode(), made_now["api_key"], "in.jsonl")[1]
+            batch = browser("POST", "/v1/batches", key=made_now["api_key"], body={
+                "input_file_id": file["id"], "endpoint": "/v1/chat/completions", "completion_window": "24h"})[2]
+            batches.append((made_now["key"]["id"], batch["id"]))
+        check(server.call("POST", f"{everyone}/{batches[0][0]}", {"enabled": False}, ADMIN)[0] == 200, "turn off")
+        browser("DELETE", f"{own}/{batches[1][0]}", session, home)
+        end = time.time() + 20
+        while True:
+            paused, deleted = (browser("GET", "/v1/batches/" + batch, session)[2] for _, batch in batches)
+            if "switched off" in str(paused) and deleted["status"] == "cancelled" or time.time() > end:
+                break
+            time.sleep(0.2)
+        check("switched off" in str(paused) and deleted["status"] == "cancelled", "batches follow the key",
+              [(batch["status"], batch.get("waiting_for")) for batch in (paused, deleted)])
+        browser("POST", f"/v1/batches/{batches[0][1]}/cancel", session, home)
+        browser("DELETE", f"{own}/{batches[0][0]}", session, home)
+        check(browser("DELETE", f"{own}/{key_id}", session, home)[0] == 200 and works()[0] == 401, "deleted by the owner")
+        log = [(e["action"], e["target"], e["actor_name"]) for e in server.call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
+        for entry in (("personal_key.create", "Editor, from 127.0.0.0/8", "ana@example.com"), ("personal_key.renew", key_id + " Editor", "ana@example.com"),
+                      ("personal_key.delete", key_id + " Editor", "ana@example.com"), ("key.delete", second["key"]["id"] + " Script", "boss@example.com")):
+            check(entry in log, "audit log of personal keys", (entry, log))
+        provider.userinfo = {"sub": "3", "groups": ["admins"]}
+        admin = sign_in(sub="3", email="boss@example.com")[1]
+        provider.userinfo = None
 
         # Signing out, and changed settings
         check(browser("POST", "/api/v1/auth/logout", session, home, {})[0] == 200, "sign out")

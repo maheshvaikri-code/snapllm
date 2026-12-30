@@ -1698,7 +1698,8 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
             refused.refused = reason;
         };
         if (found.state == FoundKey::State::Expired) {
-            refuse("This API key has expired. Ask an admin for a new one");
+            refuse(key.owner.empty() ? "This API key has expired. Ask an admin for a new one"
+                                     : "This personal key has expired. Renew it in the web UI of SnapLLM");
         } else if (found.state == FoundKey::State::Replaced) {
             refuse("This API key was renewed, and the old one has ended. Use the new one");
         } else if (const auto client = client_of(req); !key.access.networks.empty() && !client.is_in(key.access.networks)) {
@@ -1706,6 +1707,13 @@ Caller SnapLLMServer::identify(const httplib::Request& req) const {
                                 : "This API key works only from some addresses, and a proxy hides yours. An admin can name "
                                   "the proxy in SNAPLLM_TRUSTED_PROXIES");
             refused.wrong_address = true;
+        } else if (!key.owner.empty()) {
+            std::string problem;
+            if (auto owner = sign_on_->find_owner(key.owner, api_keys_->now(), problem)) {
+                owner->personal_key = key.id;
+                return with_team(std::move(*owner));
+            }
+            refuse(problem);
         } else {
             // Whoever may change limits has none
             Caller caller{key.limits.role, key.id, key.limits.role == Role::Admin ? ApiKeyLimits{} : key.limits, {}};
@@ -1814,6 +1822,7 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     current_key_id = caller.key_id;
+    if (!caller.personal_key.empty()) usage_->mark_used(caller.personal_key);
     if (is_model_endpoint(req.method, req.path) || is_context_question(req)) begin_trace(req, res, caller);
     if (!role_allows(caller.role, req.method, req.path)) {
         const bool person = sign_on_->person(caller.key_id).has_value();
@@ -1917,6 +1926,17 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         const size_t slash = rest.find('/');
         if (slash == std::string::npos || rest.substr(slash) != "/check") return false;
         handle_server_check(req, res, rest.substr(0, slash));
+        return true;
+    }
+    if (path == "/api/v1/me/keys") {
+        handle_own_key_create(req, res);
+        return true;
+    }
+    if (path.rfind("/api/v1/me/keys/", 0) == 0) {
+        const std::string rest = path.substr(std::string("/api/v1/me/keys/").size());
+        const size_t slash = rest.find('/');
+        if (slash == std::string::npos || rest.substr(slash) != "/renew") return false;
+        handle_own_key_renew(req, res, rest.substr(0, slash));
         return true;
     }
     if (path == "/api/v1/keys") {
@@ -2141,6 +2161,9 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/sign-on", "sign_on.save"},
     {"POST", "/api/v1/people/", "person.update"},
     {"POST", "/api/v1/server/restart", "server.restart"},
+    {"POST", "/api/v1/me/keys", "personal_key.create"},
+    {"POST", "/api/v1/me/keys/", "personal_key.renew"},
+    {"DELETE", "/api/v1/me/keys/", "personal_key.delete"},
     {"POST", "/api/v1/keys", "key.create"},
     {"POST", "/api/v1/keys/", "key.update"},
     {"DELETE", "/api/v1/keys/", "key.delete"},
@@ -2364,7 +2387,13 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target.erase(part, req.method == "POST" ? std::string::npos : std::string("/documents").size());
             }
         }
-        if (action == "key.create") {
+        if (action == "personal_key.renew" || action == "personal_key.delete") {
+            if (const auto part = target.find('/'); part != std::string::npos) target.erase(part);
+            const json reply = json::parse(res.body, nullptr, false);
+            if (res.status == 200 && reply.contains("name")) target += " " + reply["name"].get<std::string>();
+            if (res.status == 200 && reply.contains("key")) target += " " + reply["key"]["name"].get<std::string>();
+        }
+        if (action == "key.create" || action == "personal_key.create") {
             target += audit_access(json::parse(req.body, nullptr, false), json::parse(res.body, nullptr, false), false);
         }
         if (path == "/api/v1/keys/" && target.rfind("key_", 0) == 0) {
@@ -2375,6 +2404,9 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
             }
             const std::string name = api_keys_->name_of(target);
             if (name != target) target += " " + name;
+            else if (req.method == "DELETE" && res.status == 200) {  // Nothing is kept of a personal key
+                target += " " + json::parse(res.body, nullptr, false).value("name", "");
+            }
             if (req.method == "POST") {
                 const json body = json::parse(req.body, nullptr, false);
                 if (action != "key.renew") target += audit_role(body, *api_keys_);
@@ -2954,6 +2986,16 @@ void SnapLLMServer::setup_routes() {
         if (!authorize_request(req, res, true)) return;
         handle_server_delete(req, res, req.matches[1]);
     });
+    svr_->Get("/api/v1/me/keys", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_own_keys(req, res);
+    });
+
+    svr_->Delete(R"(/api/v1/me/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_own_key_delete(req, res, req.matches[1]);
+    });
+
     svr_->Delete(R"(/api/v1/keys/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_key_delete(req, res, req.matches[1]);
