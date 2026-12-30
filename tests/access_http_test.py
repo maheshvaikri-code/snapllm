@@ -4025,6 +4025,7 @@ def check_https(binary, home):
 
     write(first)
     trust = ssl.create_default_context(cafile=str(issuer.folder / "root.pem"))
+    trust.minimum_version = ssl.TLSVersion.TLSv1_2
     server = Server(binary, folder, folder / "workspace", ADMIN, host="0.0.0.0", tls=trust,
                     settings={**settings, "SNAPLLM_TLS_CERT": str(certificate), "SNAPLLM_TLS_KEY": str(key)})
 
@@ -4032,6 +4033,27 @@ def check_https(binary, home):
         """The certificate that a new connection gets. Fails if its chain does not lead to the root."""
         with socket.create_connection(("127.0.0.1", server.port), 10) as plain, trust.wrap_socket(plain, server_hostname="localhost") as line:
             return line.getpeercert(True)
+
+    def greet(version):
+        """What the server answers to a client that knows no newer version than TLS 1.<version>.
+
+        Written by hand, because TLS libraries refuse to use old versions themselves."""
+        def sized(data, size=2):
+            return len(data).to_bytes(size, "big") + data
+
+        ciphers = bytes.fromhex("c02bc02fc009c013002f")
+        extensions = b"".join(bytes.fromhex(kind) + sized(sized(bytes.fromhex(values), size)) for kind, values, size in (
+            ("000a", "0017001d", 2), ("000b", "00", 1), ("000d", "040308040401", 2)))  # Curves, their form, signatures
+        hello = bytes([3, version]) + os.urandom(32) + b"\0" + sized(ciphers) + b"\1\0" + sized(extensions)
+        with socket.create_connection(("127.0.0.1", server.port), 10) as plain:
+            plain.sendall(b"\x16\x03\x01" + sized(b"\1" + sized(hello, 3)))
+            answer = b""
+            while len(answer) < 7:
+                more = plain.recv(100)
+                if not more:
+                    break
+                answer += more
+            return answer
 
     def state():
         return server.call("GET", "/api/v1/config", key=ADMIN)[1]["https"]
@@ -4067,17 +4089,11 @@ def check_https(binary, home):
         except OSError:
             answer = b""
         check(b"HTTP/1.1 200" not in answer, "no answer without encryption", answer)
-        old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        old.check_hostname, old.verify_mode = False, ssl.CERT_NONE
-        old.minimum_version = ssl.TLSVersion.TLSv1
-        old.maximum_version = ssl.TLSVersion.TLSv1_1
-        if ssl.OPENSSL_VERSION.startswith("OpenSSL"):
-            old.set_ciphers("ALL:@SECLEVEL=0")  # Otherwise the client itself refuses
-        try:
-            with socket.create_connection(("127.0.0.1", server.port), 10) as plain, old.wrap_socket(plain) as line:
-                check(False, "old versions of TLS", line.version())
-        except OSError:
-            pass
+        for version, name, accepted in ((1, "1.0", False), (2, "1.1", False), (3, "1.2", True)):
+            answer = greet(version)
+            # 22 and 2: the server goes on. 21, 2 and 70: it refuses this version
+            check((answer[:1] == b"\x16" and answer[5:6] == b"\x02") if accepted else (answer[:1] == b"\x15" and answer[5:7] == b"\x02\x46"),
+                  "versions of TLS", (name, answer[:7]))
 
         # A long-lived connection goes on while the files change
         open_line = http.client.HTTPSConnection("localhost", server.port, context=trust, timeout=30)
