@@ -119,6 +119,11 @@ alerts::Situation SnapLLMServer::alert_situation() const {
         }
     }
     now.failed_requests = model_failures_.load();
+    if (certificate_) {
+        const auto certificate = certificate_->state();
+        now.certificate_ends = certificate.ends_at;
+        now.certificate_lasts = certificate.ends_at - certificate.starts_at;
+    }
     if (audit_forwarder_ && audit_forwarder_->settings().enabled) {
         const auto status = audit_forwarder_->status();
         now.audit_forwarded = true;

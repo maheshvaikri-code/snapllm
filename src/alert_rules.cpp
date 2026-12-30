@@ -169,6 +169,26 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
     }
     offline_since_ = std::move(offline);
 
+    if (now.certificate_ends) {
+        const int64_t left = *now.certificate_ends - time;
+        const std::string mark = "|" + std::to_string(*now.certificate_ends);
+        std::vector<std::string> stages;  // Each includes those before it
+        // Some only last for days, and are renewed when a third is left
+        const int64_t soon = (std::min)(14 * kDay, now.certificate_lasts / 4);
+        const int64_t very_soon = (std::min)(2 * kDay, now.certificate_lasts / 20);
+        if (left <= soon) stages.push_back("certificate14" + mark);
+        if (left <= very_soon) stages.push_back("certificate2" + mark);
+        if (left <= 0) stages.push_back("certificate0" + mark);
+        if (!stages.empty() && lasting_.count(stages.back()) == 0) {
+            const int64_t days = (left + kDay - 1) / kDay;
+            alerts.push_back(make(left <= 0 ? "certificate.expired" : "certificate.expiring", "servers", time,
+                                  left <= 0 ? "The certificate of SnapLLM has expired. Browsers and programs refuse to connect."
+                                            : "The certificate of SnapLLM expires in less than " + (days == 1 ? "a day" : std::to_string(days) + " days") +
+                                                  ". Replace its files; no restart is needed.",
+                                  {{"expires_at", *now.certificate_ends}}));
+        }
+        lasting.insert(stages.begin(), stages.end());
+    }
     if (now.audit_forwarded) {
         const std::string key = "audit";
         const bool reported = lasting_.count(key) != 0;

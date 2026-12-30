@@ -130,6 +130,25 @@ void check_servers() {
     assert(watch.look({}, 80, after(1200)).empty() && watch.lasting().empty());  // Removed
 }
 
+void check_certificate() {
+    Watch watch;
+    const auto look = [&](int64_t days, int64_t ends, int64_t lasts = 90) {
+        Situation now;
+        now.certificate_lasts = lasts * kDay;
+        now.certificate_ends = kMoment.wall + ends * kDay;
+        return types(watch.look(now, 80, after(days * kDay)));
+    };
+    assert(look(0, 20).empty() && look(5, 20).empty());
+    assert(look(7, 20) == Types{"certificate.expiring"} && look(10, 20).empty());
+    assert(look(19, 20) == Types{"certificate.expiring"} && look(19, 20).empty());
+    assert(look(20, 20) == Types{"certificate.expired"} && look(21, 20).empty());
+    assert(look(21, 90).empty() && watch.lasting().empty());  // Renewed
+    assert(look(80, 90) == Types{"certificate.expiring"});
+    // Those of six days are renewed in time without an alert each time
+    assert(look(90, 96, 6).empty() && look(94, 96, 6).empty() && look(94, 100, 6).empty());
+    assert(look(99, 100, 6) == Types{"certificate.expiring"} && look(100, 100, 6) == Types{"certificate.expired"});
+}
+
 void check_audit_forwarding() {
     Watch watch;
     const auto look = [&](std::optional<int64_t> failing, int64_t time) {
@@ -295,6 +314,7 @@ int main() {
     check_limits();
     check_key_ends();
     check_servers();
+    check_certificate();
     check_audit_forwarding();
     check_errors();
     check_webhooks();

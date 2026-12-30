@@ -7044,7 +7044,7 @@
           "id": {"type": "string"},
           "type": {
             "type": "string",
-            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys", "access.key_from_wrong_address", "key.expiring", "key.expired", "key.more", "audit.not_forwarded", "audit.forwarded"]
+            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys", "access.key_from_wrong_address", "key.expiring", "key.expired", "key.more", "audit.not_forwarded", "audit.forwarded", "certificate.expiring", "certificate.expired"]
           },
           "time": {"type": "integer", "description": "Unix time"},
           "message": {"type": "string"}
@@ -7719,6 +7719,7 @@
           "restart_required_fields",
           "restart_supported",
           "launch_managed_fields",
+          "https",
           "auth",
           "scheduler",
           "features"
@@ -7801,6 +7802,17 @@
           },
           "restart_required_fields": {"type": "array", "items": {"type": "string"}},
           "restart_supported": {"type": "boolean"},
+          "https": {
+            "type": ["object", "null"],
+            "description": "The certificate of this server, or null if it answers http://",
+            "required": ["starts_at", "ends_at", "names", "problem"],
+            "properties": {
+              "starts_at": {"type": "integer", "description": "Unix time"},
+              "ends_at": {"type": "integer", "description": "Unix time"},
+              "names": {"type": "array", "items": {"type": "string"}, "description": "Host names and addresses it is for"},
+              "problem": {"type": ["string", "null"], "description": "Why changed files are not used"}
+            }
+          },
           "launch_managed_fields": {
             "type": "array",
             "description": "Set by the command that starts the server",

@@ -92,6 +92,8 @@ struct Situation {
     /// Seconds since the audit log could not be sent, or 0 if it can.
     std::optional<int64_t> audit_failing{};     ///< Nothing until it was tried
     bool audit_forwarded = false;               ///< Whether it is sent at all
+    std::optional<int64_t> certificate_ends{};  ///< Unix time, if the server has one
+    int64_t certificate_lasts = 0;              ///< Seconds from its beginning to its end
 };
 
 /// Compares the situation with the one before, so that each problem is reported once.

@@ -36,6 +36,7 @@ set(SNAPLLM_SOURCES
     audit_log.cpp               # Changes to the server and refused keys
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
+    server_certificate.cpp      # Answers https:// itself
     server_audit.cpp            # Endpoints for that
     chat_engine.cpp             # Several chats with one model at the same time
     document_search.cpp         # Passages of documents that fit a question
@@ -166,7 +167,7 @@ if(SNAPLLM_HAS_MULTIMODAL)
     target_compile_definitions(snapllm PUBLIC SNAPLLM_HAS_MULTIMODAL=1)
 endif()
 
-# Connections to https:// servers. Off by default: a program that needs OpenSSL does
+# https:// to and from other programs. Off by default: a program that needs OpenSSL does
 # not start on computers without it, unless it is linked statically.
 if(SNAPLLM_HTTPS)
     find_package(OpenSSL 3.0 REQUIRED)

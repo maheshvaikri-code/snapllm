@@ -669,6 +669,7 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 | `SNAPLLM_API_KEY` | Runtime-only API key; required off loopback | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
 | `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies, whose `X-Forwarded-For` is believed | Unset |
+| `SNAPLLM_TLS_CERT`, `SNAPLLM_TLS_KEY` | Certificate and private key, to answer [`https://`](DEVELOPER_GUIDE.md#https) | Unset |
 | `CUDA_VISIBLE_DEVICES` | GPU selection | 0 |
 
 ### Exit Codes

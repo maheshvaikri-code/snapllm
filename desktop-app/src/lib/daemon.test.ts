@@ -34,4 +34,8 @@ describe('startCommand', () => {
     expect(startCommand('http://127.0.0.1:6930', 'http://localhost:9780'))
       .toBe('snapllm --daemon --port 6930 --cors-origin http://localhost:9780');
   });
+
+  it('does not leave out the certificate', () => {
+    expect(startCommand('https://localhost:6930', 'https://localhost:6930')).toBe('snapllm --daemon --port 6930 --tls-cert FILE --tls-key FILE');
+  });
 });

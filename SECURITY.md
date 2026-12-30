@@ -29,14 +29,16 @@ SnapLLM is local-first and listens on loopback by default.
 
 - A non-loopback bind requires `SNAPLLM_API_KEY` with 32–4096 visible ASCII
   characters. Supply it only through the process environment.
-- Non-loopback binds also require `SNAPLLM_NETWORK_GUARD=reverse-proxy`, which
+- Connections are not encrypted unless you give SnapLLM a certificate with `--tls-cert` and `--tls-key`
+  (TLS 1.2 or later), or use a reverse proxy with HTTPS. Only its owner should be able to read the key file.
+- Non-loopback binds without a certificate also require `SNAPLLM_NETWORK_GUARD=reverse-proxy`, which
   asserts that a proxy enforces connection, request-rate, and per-client
   limits. Containers published exclusively on host loopback may instead use
   `loopback-port-publish`; this value is not valid for a public host mapping.
 - With `SNAPLLM_SHARE_LOCAL_KEY=1`, which only the Compose file sets, the web UI gets a
   generated admin key without asking for it. Anyone who can connect can get it too, so remove
   the setting before others can reach the server. A key from `SNAPLLM_API_KEY` is never
-  given away. **Versions 1.17.41 to 1.18.0 gave the admin key to anyone who could reach a
+  given away, nor any key by a server with a certificate. **Versions 1.17.41 to 1.18.0 gave the admin key to anyone who could reach a
   server with `SNAPLLM_NETWORK_GUARD=loopback-port-publish`, the default of the Docker
   images.** Update to 1.18.1 or later, and replace the key if others could connect. If you
   cannot update yet, set `SNAPLLM_NETWORK_GUARD=reverse-proxy`. See the
