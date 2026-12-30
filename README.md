@@ -150,6 +150,7 @@ until an admin allows them.
 | **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
 | **Access ends at once** (new) | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions and personal keys, and their batches wait. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
 | **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
+| **Token economics** (new) | The Dashboard shows the last 30 days: tokens, cloud costs with a forecast, the most expensive models and keys, and what your own models save compared with a price you enter |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys. Search it, export it as CSV, and check whether somebody changed the log itself. [Details](DEVELOPER_GUIDE.md#audit-log) |
 | **Copies of the audit log** (new) | Each new entry goes to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry or your own program. While that is away, entries wait, also over a restart. [Details](DEVELOPER_GUIDE.md#copies-in-another-place) |

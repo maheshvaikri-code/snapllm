@@ -78,7 +78,68 @@ export const dollars = (value: number): string => {
   return `$${value.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
 };
 
+/** A price as it was entered: $0.075, not $0.08 */
+export const exactDollars = (value: number): string =>
+  value > 0 && value < 0.01 ? `$${value.toLocaleString('en-US', { maximumFractionDigits: 20 })}`
+    : `$${value.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 10 })}`;
+
 export const shortDate = (date: string): string =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {
     month: 'short', day: 'numeric', timeZone: 'UTC',
   });
+
+/** US dollars per million tokens, chosen by the user to compare with. */
+export interface ComparisonPrice {
+  input: number;
+  output: number;
+}
+
+export interface TokenEconomics {
+  total: UsageTotals;
+  /** Models of cloud providers, also those that are free */
+  cloud: UsageTotals;
+  /** Your own models, on this computer or on your servers */
+  own: UsageTotals;
+  /** The part of `own` that wrote text. Models for search and ranking only read, and cost far less in the cloud */
+  ownChats: UsageTotals;
+  /** Cloud costs for a million tokens, or null without any */
+  costPerMillion: number | null;
+  /** Cloud costs in 30 days at the pace of the last 7 full days, or null before there are 3 of them */
+  costIn30Days: number | null;
+}
+
+const PACE_DAYS = 7;
+
+/**
+ * What tokens cost, and who answered. The rows are those of the days up to `to`, which is not over yet.
+ * `cloudServers` are the names of the cloud providers. A model that has cost money counts as well, because
+ * its provider may have been removed since.
+ */
+export const tokenEconomics = (rows: UsageRow[], to: string, cloudServers: string[] = []): TokenEconomics => {
+  const paid = rows.filter((row) => row.cost > 0);
+  const paidModels = new Set(paid.map((row) => row.model));
+  const isCloud = ({ model }: UsageRow) => paidModels.has(model) || cloudServers.some((name) => model.startsWith(`${name}/`));
+  const cloud = sumUsage(rows.filter(isCloud));
+  const ownRows = rows.filter((row) => !isCloud(row));
+
+  const daysAgo = ({ date }: UsageRow) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86_400_000);
+  const days = Math.min(PACE_DAYS, paid.reduce((most, row) => Math.max(most, daysAgo(row)), 0));
+  const recent = sumUsage(paid.filter((row) => daysAgo(row) >= 1 && daysAgo(row) <= days));
+  return {
+    total: sumUsage(rows), cloud,
+    own: sumUsage(ownRows),
+    ownChats: sumUsage(ownRows.filter((row) => row.output_tokens > 0)),
+    costPerMillion: cloud.cost > 0 && tokensOf(cloud) > 0 ? (cloud.cost / tokensOf(cloud)) * 1e6 : null,
+    costIn30Days: days >= 3 ? (recent.cost / days) * 30 : null,
+  };
+};
+
+/** What these tokens would have cost. Tokens that were not read again are left out, because providers charge little for them. */
+export const costAt = (usage: UsageTotals, price: ComparisonPrice): number =>
+  ((usage.input_tokens - usage.cached_tokens) * price.input + usage.output_tokens * price.output) / 1e6;
+
+export const percent = (part: number, whole: number): string => {
+  if (whole <= 0 || part <= 0) return '0%';
+  const share = (part / whole) * 100;
+  return share < 1 ? '<1%' : share > 99 && part < whole ? '99%' : `${Math.round(share)}%`;
+};

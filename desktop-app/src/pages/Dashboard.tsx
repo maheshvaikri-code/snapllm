@@ -10,6 +10,7 @@ import { AlertCircle, Boxes, MessageSquare, RefreshCw } from 'lucide-react';
 import FirstModel from '../components/FirstModel';
 import ModelTable from '../components/ModelTable';
 import Stat from '../components/Stat';
+import TokenEconomics from '../components/TokenEconomics';
 import { DailyChart } from '../components/UsageCharts';
 import { useContextStats, useHealth, useModels } from '../hooks/useApi';
 import { getApiBaseUrl, getServerMetrics, getUsage, isTauriAvailable } from '../lib/api';
@@ -126,6 +127,8 @@ export default function Dashboard() {
           </p>
         </div>
       )}
+
+      {isConnected && <TokenEconomics />}
 
       {isConnected && contexts && (contexts.total_contexts > 0 || chats > 0) && (
         <Card className="p-6">

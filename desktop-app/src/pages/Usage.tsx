@@ -9,7 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Coins, Download, RefreshCw } from 'lucide-react';
 import { getUsage, getUsageCsv, handleApiError } from '../lib/api';
 import {
-  dailyUsage, dollars, groupUsage, sumUsage, tokensOf, type UsageGroup,
+  dailyUsage, dollars, groupUsage, percent, sumUsage, tokensOf, type UsageGroup,
 } from '../lib/usage';
 import Stat from '../components/Stat';
 import { DailyChart, UsageTable } from '../components/UsageCharts';
@@ -22,9 +22,6 @@ const PERIODS = [
   { value: '90', label: 'Last 90 days' },
   { value: '365', label: 'Last 365 days' },
 ];
-
-const percent = (part: number, whole: number): string =>
-  whole > 0 ? `${Math.round((part / whole) * 100)}%` : '0%';
 
 export default function Usage() {
   const [period, setPeriod] = useState('30');

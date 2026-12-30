@@ -241,6 +241,17 @@ curl "http://localhost:6930/api/v1/usage?days=7&format=csv" \
   -H "Authorization: Bearer $SNAPLLM_API_KEY" -o usage.csv
 ```
 
+The Dashboard sums up the last 30 days under **Token economics**:
+
+| Number | How it is calculated |
+|--------|----------------------|
+| Cloud costs | Sum of `cost`. The forecast uses the pace of the last 7 full days, or of the days since the first cost, and needs 3 |
+| Input reused | `cached_tokens` divided by `input_tokens` |
+| Handled by your own models | Share of the tokens that no cloud provider received. Free models of a cloud provider are not your own |
+| Saved by your own models | Tokens of your own models at the price that you enter. Without `cached_tokens`, because providers charge little for them, without models for search and ranking, which cost far less in the cloud than chat models, and without electricity |
+
+The price to compare with stays in the browser. SnapLLM does not suggest one, because prices change.
+
 `cached_tokens` is the part of `input_tokens` that was still loaded from an earlier
 message. Creating pictures counts as requests without tokens. Pictures in chats count with the tokens that the model
 needs to read them. Summaries made by context
