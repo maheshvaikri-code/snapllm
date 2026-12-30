@@ -13,7 +13,7 @@ import Stat from '../components/Stat';
 import { DailyChart } from '../components/UsageCharts';
 import { useContextStats, useHealth, useModels } from '../hooks/useApi';
 import { getApiBaseUrl, getServerMetrics, getUsage, isTauriAvailable } from '../lib/api';
-import { ensureDaemonRunning, isCertificateRefused, startCommand } from '../lib/daemon';
+import { ensureDaemonRunning, startCommand, useServerTrouble } from '../lib/daemon';
 import { duration, megabytes } from '../lib/format';
 import { canOpen, useMe } from '../lib/roles';
 import { dailyUsage } from '../lib/usage';
@@ -22,6 +22,7 @@ import { Button, Card } from '../components/ui';
 export default function Dashboard() {
   const role = useMe()?.role;
   const { data: health, isError: isOffline, refetch } = useHealth();
+  const trouble = useServerTrouble();
   const isConnected = !isOffline && health?.status === 'ok';
   const { data: models } = useModels();
   const { data: metrics } = useQuery({
@@ -55,7 +56,7 @@ export default function Dashboard() {
           <p className="text-surface-500">
             {isConnected
               ? `SnapLLM ${health.version} is running.${metrics ? ` Started ${duration(metrics.uptime_seconds)} ago.` : ''}`
-              : isCertificateRefused() ? 'SnapLLM is running, but not connected.'
+              : isOffline && trouble ? 'SnapLLM is running, but not connected.'
                 : isOffline ? 'SnapLLM is not running.' : 'Connecting...'}
           </p>
         </div>
@@ -74,19 +75,25 @@ export default function Dashboard() {
           <AlertCircle className="w-5 h-5 text-error-500 shrink-0 mt-0.5" />
           <div className="flex-1 min-w-0">
             <h2 className="font-medium text-error-800 dark:text-error-200">
-              {isCertificateRefused() ? 'This app cannot connect to SnapLLM' : 'SnapLLM daemon is offline'}
+              {trouble === 'starting' ? 'SnapLLM is starting'
+                : trouble === 'silent' ? 'SnapLLM does not answer'
+                  : trouble === 'refused' ? 'This app cannot connect to SnapLLM' : 'SnapLLM daemon is offline'}
             </h2>
             <p className="text-sm text-error-700 dark:text-error-300 mt-1">
-              {isCertificateRefused()
-                ? `A server runs at ${getApiBaseUrl()}, but this app gets no answer. This computer must trust the certificate, and it needs `
+              {trouble === 'starting' ? 'It loads its models first. This page connects when it is ready.'
+                : trouble === 'silent' ? 'A server runs on this computer, but it does not answer in time. It may be busy, and this page connects '
+                  + 'when it answers. If it stays like this, stop it and start it again in Settings.'
+                : trouble === 'refused' ? `A server runs at ${getApiBaseUrl()}, but this app gets no answer. This computer must trust the certificate, and it needs `
                   + 'the name localhost. mkcert makes one like that. A server that other computers can use must also allow this app:'
                 : `Nothing answers at ${getApiBaseUrl()}. ${isTauriAvailable()
                   ? 'SnapLLM Desktop starts the server if its command line program is installed.'
                   : 'A browser cannot start programs. Start the server in a terminal and try again:'}`}
             </p>
-            <code className="block mt-2 text-xs bg-error-100 dark:bg-error-900/50 p-2 rounded-lg text-error-700 dark:text-error-300 overflow-x-auto">
-              {isCertificateRefused() ? `--cors-origin ${window.location.origin}` : startCommand()}
-            </code>
+            {trouble !== 'starting' && trouble !== 'silent' && (
+              <code className="block mt-2 text-xs bg-error-100 dark:bg-error-900/50 p-2 rounded-lg text-error-700 dark:text-error-300 overflow-x-auto">
+                {trouble === 'refused' ? `--cors-origin ${window.location.origin}` : startCommand()}
+              </code>
+            )}
           </div>
           <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={starting}>
             <RefreshCw className="w-4 h-4" /> {starting ? 'Checking...' : 'Try again'}

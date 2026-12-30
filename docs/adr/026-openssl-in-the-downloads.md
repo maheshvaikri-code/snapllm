@@ -18,7 +18,8 @@ from the official source, with a fixed version and checksum. The desktop app fin
 - **Checked, not assumed.** `scripts/check_https_build.py` fails if a program needs another library or cannot connect to a real site. A release
   stops if there is a newer OpenSSL 3.5.
 - **The native part of the desktop app asks the port.** A page only learns that a connection failed. It took a server with a certificate for one
-  that hangs, and would have replaced it by one without encryption. The app now never stops such a server on its own, nor starts it again.
+  that hangs, and would have replaced it by one without encryption. The app now never stops a server on its own, also not one that is loading models or
+  is busy, and does not start one with a certificate again after a crash.
 
 ## Limits
 

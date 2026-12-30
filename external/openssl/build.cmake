@@ -9,7 +9,7 @@
 set(VERSION 3.5.10)
 set(SHA256 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03)
 
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.19)
 if(NOT TO)
     message(FATAL_ERROR "Usage: cmake -DTO=<folder> -P external/openssl/build.cmake")
 endif()
@@ -47,7 +47,7 @@ set(options no-shared no-module no-dso no-autoload-config no-legacy no-apps no-t
 cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
 
 if(CMAKE_HOST_WIN32)
-    find_program(PERL perl PATHS C:/Strawberry/perl/bin REQUIRED)
+    find_program(PERL perl HINTS C:/Strawberry/perl/bin REQUIRED)  # Not the one of Git, which OpenSSL refuses
     find_program(NASM nasm PATHS "C:/Program Files/NASM" C:/Strawberry/c/bin)
     if(NOT NASM)  # Without it, AES is slower and its duration depends on the key
         message(FATAL_ERROR "NASM is missing")

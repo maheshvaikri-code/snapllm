@@ -23,10 +23,6 @@ fn supervisor_running() -> &'static AtomicBool {
     SUPERVISOR_RUNNING.get_or_init(|| AtomicBool::new(false))
 }
 
-fn daemon_port_is_open() -> bool {
-    TcpStream::connect_timeout(&DAEMON_ADDR, Duration::from_millis(500)).is_ok()
-}
-
 /// How a TLS client begins: TLS 1.2, five common ciphers and curves, and no secrets.
 const TLS_HELLO: &[u8] = &[
     0x16, 3, 1, 0, 79, // A record of 79 bytes
@@ -45,7 +41,7 @@ const TLS_HELLO: &[u8] = &[
 fn first_bytes(address: &SocketAddr, message: &[u8]) -> Vec<u8> {
     let ask = || -> std::io::Result<Vec<u8>> {
         let mut connection = TcpStream::connect_timeout(address, Duration::from_millis(500))?;
-        connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+        connection.set_read_timeout(Some(Duration::from_secs(5)))?;
         connection.set_write_timeout(Some(Duration::from_secs(2)))?;
         connection.write_all(message)?;
         let mut answer = Vec::new();
@@ -113,7 +109,7 @@ fn cli_command(app: &tauri::AppHandle) -> Command {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn daemon_status(app: tauri::AppHandle) -> Result<String, String> {
     let output = cli_command(&app)
         .arg("--daemon-status")
@@ -127,17 +123,18 @@ fn daemon_status(app: tauri::AppHandle) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn daemon_start(app: tauri::AppHandle) -> Result<String, String> {
     // Attach the supervisor even when the daemon was started by the CLI or a
     // login task before Desktop opened. Do not ask the CLI to start a second
     // instance in that case.
-    if daemon_port_is_open() {
-        if protocol_at(&DAEMON_ADDR) == "https" {
-            return Ok("SnapLLM daemon already running with https://".to_string());
+    match protocol_at(&DAEMON_ADDR) {
+        "http" => {
+            start_daemon_supervisor(app);
+            return Ok("SnapLLM daemon already running; supervisor attached".to_string());
         }
-        start_daemon_supervisor(app);
-        return Ok("SnapLLM daemon already running; supervisor attached".to_string());
+        "none" => {}
+        _ => return Ok("SnapLLM daemon already running".to_string()),
     }
     let status = cli_command(&app)
         .args(["--daemon", "--host", "127.0.0.1", "--port", "6930"])
@@ -181,10 +178,11 @@ fn start_daemon_supervisor(app: tauri::AppHandle) {
                 break;
             }
             std::thread::sleep(SUPERVISOR_POLL);
-            if daemon_port_is_open() {
-                if (failures > 0 || stable_ticks == 0) && protocol_at(&DAEMON_ADDR) == "https" {
-                    break;
-                }
+            let protocol = protocol_at(&DAEMON_ADDR);
+            if protocol == "https" {
+                break;
+            }
+            if protocol != "none" {
                 failures = 0;
                 stable_ticks = stable_ticks.saturating_add(1);
                 if stable_ticks >= SUPERVISOR_STABLE_TICKS {
@@ -211,7 +209,7 @@ fn start_daemon_supervisor(app: tauri::AppHandle) {
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn daemon_stop(app: tauri::AppHandle) -> Result<String, String> {
     SUPERVISOR_STOP.store(true, Ordering::Release);
     let status = cli_command(&app)

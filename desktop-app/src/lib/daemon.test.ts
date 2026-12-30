@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { api, getApiBaseUrl, listBatches } from './api';
-import { ensureDaemonRunning, isCertificateRefused, startCommand } from './daemon';
+import { ensureDaemonRunning, findServer, getServerTrouble, startCommand, waitForServer } from './daemon';
 
+let status = 'running (pid 42)';
 let protocols: string[] = [];           // What the server speaks each time it is asked; the last one stays
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (command: string) => {
     if (command === 'daemon_protocol') return protocols.length > 1 ? protocols.shift() : protocols[0];
-    return command === 'daemon_status' ? 'running (pid 42)' : 'attached';
+    return command === 'daemon_status' ? status : 'attached';
   }),
 }));
 
@@ -34,7 +35,7 @@ describe('daemon lifecycle bridge', () => {
     protocols = ['http'];
     const fetchMock = inDesktopApp(() => true);
     await expect(ensureDaemonRunning()).resolves.toBe(true);
-    expect(commands()).toEqual(['daemon_protocol', 'daemon_status', 'daemon_start']);
+    expect(commands()).toEqual(['daemon_protocol', 'daemon_start']);
     expect(fetchMock).toHaveBeenCalledWith('http://localhost:6930/health', { cache: 'no-store' });
     expect(getApiBaseUrl()).toBe('http://localhost:6930');
   });
@@ -44,7 +45,7 @@ describe('daemon lifecycle bridge', () => {
     inDesktopApp((address) => address.startsWith('https://localhost:6930/'));
     await expect(ensureDaemonRunning()).resolves.toBe(true);
     expect(getApiBaseUrl()).toBe('https://localhost:6930');
-    expect(isCertificateRefused()).toBe(false);
+    expect(getServerTrouble()).toBeNull();
     expect(commands()).not.toContain('daemon_stop');
     expect(api.defaults.baseURL).toBe('https://localhost:6930/api/v1');
     const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { data: [] } });
@@ -57,24 +58,40 @@ describe('daemon lifecycle bridge', () => {
     protocols = ['https'];
     inDesktopApp(() => false);
     await expect(ensureDaemonRunning()).resolves.toBe(false);
-    expect(isCertificateRefused()).toBe(true);
+    expect(getServerTrouble()).toBe('refused');
     expect(commands()).toEqual(['daemon_protocol']);
   });
 
   it('starts the server if none runs, and waits for it', async () => {
     protocols = ['none', 'none', 'http'];
+    status = 'stopped';
     inDesktopApp(() => true);
     await expect(ensureDaemonRunning()).resolves.toBe(true);
-    expect(commands()).toEqual(['daemon_protocol', 'daemon_status', 'daemon_stop', 'daemon_start', 'daemon_protocol', 'daemon_protocol']);
+    expect(commands()).toEqual(['daemon_protocol', 'daemon_status', 'daemon_start', 'daemon_protocol', 'daemon_status', 'daemon_protocol']);
     expect(getApiBaseUrl()).toBe('http://localhost:6930');
-    expect(isCertificateRefused()).toBe(false);
+    expect(getServerTrouble()).toBeNull();
   });
 
-  it('replaces a server that hangs', async () => {
-    protocols = ['unknown', 'http'];
+  it.each([['none', 'starting'], ['unknown', 'silent']])('leaves a server alone that answers "%s"', async (protocol, trouble) => {
+    protocols = [protocol];
+    status = 'running (pid 42)';
     inDesktopApp(() => true);
-    await expect(ensureDaemonRunning()).resolves.toBe(true);
-    expect(commands()).toContain('daemon_stop');
+    await expect(ensureDaemonRunning()).resolves.toBe(false);
+    expect(getServerTrouble()).toBe(trouble);
+    expect(commands()).not.toContain('daemon_stop');
+    expect(commands()).not.toContain('daemon_start');
+    protocols = ['https'];                      // Later it is ready
+    await expect(findServer()).resolves.toBe(true);
+    expect(getServerTrouble()).toBeNull();
+    expect(getApiBaseUrl()).toBe('https://localhost:6930');
+  });
+
+  it('only waits for a server that was just started', async () => {
+    protocols = ['none', 'none', 'http'];
+    status = 'running (pid 42)';
+    inDesktopApp(() => true);
+    await expect(waitForServer()).resolves.toBe(true);
+    expect(new Set(commands())).toEqual(new Set(['daemon_protocol', 'daemon_status']));
   });
 });
 

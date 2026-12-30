@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getApiBaseUrl, isTauriAvailable, setServerAddress } from './api';
 
@@ -37,49 +38,70 @@ const answersAt = async (address: string): Promise<boolean> => {
   }
 };
 
-let refusesCertificate = false;
+/** Why a server that runs on this computer cannot be used */
+type Trouble =
+  | 'starting'            // It loads its models before it listens
+  | 'silent'              // It listens, but does not answer in time
+  | 'refused'             // The app refuses its certificate, or it refuses the app
+  | null;
 
-/** True if a server with https:// runs on this computer, but this app cannot connect to it. */
-export const isCertificateRefused = (): boolean => refusesCertificate;
+let trouble: Trouble = null;
+const listeners = new Set<() => void>();
+const setTrouble = (now: Trouble) => {
+  trouble = now;
+  listeners.forEach((listener) => listener());
+};
+export const getServerTrouble = (): Trouble => trouble;
+export const useServerTrouble = (): Trouble => useSyncExternalStore((listener) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}, getServerTrouble);
 
 /** Uses http:// or https://, whichever the server on this computer speaks. True if it answers. */
-const findServer = async (): Promise<boolean> => {
-  const protocol = await invoke<Protocol>('daemon_protocol');
-  refusesCertificate = false;
-  if (protocol !== 'http' && protocol !== 'https') return false;
-  const address = localAddress(protocol);
-  setServerAddress(address);
-  const answers = await answersAt(address);
-  refusesCertificate = protocol === 'https' && !answers;
-  return answers;
-};
-
-export const ensureDaemonRunning = async (): Promise<boolean> => {
+export const findServer = async (): Promise<boolean> => {
   if (!isTauriAvailable()) return false;
   try {
-    const running = await findServer();
-    // Never stop a server with a certificate: this app would start it again without
-    if (refusesCertificate) return false;
-    const status = await daemonCommand('status');
-    if (running) {
-      // Attach the Tauri supervisor to a daemon started by the CLI/login task.
-      // daemon_start is idempotent when the port is already healthy.
-      await daemonCommand('start');
-      return true;
+    const protocol = await invoke<Protocol>('daemon_protocol');
+    if (protocol === 'none') {
+      setTrouble(/running/i.test(await daemonCommand('status')) ? 'starting' : null);
+      return false;
     }
-    // A stale PID or wedged process must not block recovery. The native stop
-    // command removes stale state and is safe to ignore when already stopped.
-    if (/running/i.test(status)) {
-      try { await daemonCommand('stop'); } catch { /* continue with restart */ }
+    if (protocol === 'unknown') {
+      setTrouble('silent');
+      return false;
     }
-    await daemonCommand('start');
-    // Starting the child is asynchronous. Wait for the HTTP listener before
-    // allowing the UI queries to conclude that the daemon is offline.
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (await findServer()) return true;
-      if (refusesCertificate) return false;
-      await new Promise((resolve) => window.setTimeout(resolve, 250));
-    }
+    const address = localAddress(protocol);
+    setServerAddress(address);
+    const answers = await answersAt(address);
+    setTrouble(answers ? null : protocol === 'https' ? 'refused' : 'silent');
+    return answers;
+  } catch {               // Without the command line program
+    setTrouble(null);
     return false;
-  } catch { return false; }
+  }
+};
+
+/** After a start, which is over before the server listens */
+export const waitForServer = async (): Promise<boolean> => {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (await findServer()) return true;
+    if (trouble === 'silent' || trouble === 'refused') return false;
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+  }
+  return false;
+};
+
+/**
+ * Starts a server if none runs. Never stops one: it may be loading models, be busy, or have
+ * a certificate, and this app would replace it by one without.
+ */
+export const ensureDaemonRunning = async (): Promise<boolean> => {
+  if (!isTauriAvailable()) return false;
+  const answers = await findServer();
+  if (trouble) return false;
+  try {
+    // For a server that runs, this only makes sure that it is started again after a crash
+    await daemonCommand('start');
+  } catch { return answers; }
+  return answers || waitForServer();
 };

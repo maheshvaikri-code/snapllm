@@ -36,7 +36,7 @@ import {
   waitForServerRestart,
   isTauriAvailable,
 } from '../lib/api';
-import { daemonCommand, ensureDaemonRunning } from '../lib/daemon';
+import { daemonCommand, waitForServer } from '../lib/daemon';
 import BackupCard from '../components/BackupCard';
 import SavedAnswers from '../components/SavedAnswers';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
@@ -394,7 +394,7 @@ export default function SettingsPage() {
     setDaemonError(null);
     try {
       await daemonCommand(action);
-      if (action === 'start') await ensureDaemonRunning();  // Finds out whether it uses https://
+      if (action === 'start') await waitForServer();
       await refreshDaemonState();
     } catch (error) {
       setDaemonError(String(error));
@@ -418,7 +418,7 @@ export default function SettingsPage() {
       if (appRestarts) {
         await daemonCommand('stop');
         await daemonCommand('start');
-        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        await waitForServer();
         await refreshDaemonState();
       } else {
         const { instance_id: previousInstance, port } = await requestServerRestart();
@@ -680,7 +680,11 @@ export default function SettingsPage() {
         <Card className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-surface-900 dark:text-white">SnapLLM on this computer</h2>
-            <p className="text-sm text-surface-500">Start or stop the server that this app uses.</p>
+            <p className="text-sm text-surface-500">
+              {config?.https
+                ? 'This server uses a certificate. Start would begin one without it, so after Stop, start it the way you did before.'
+                : 'Start or stop the server that this app uses.'}
+            </p>
             <p className="mt-1 text-xs font-mono text-surface-500" role="status">{daemonState}</p>
             {daemonError && <p className="mt-1 text-sm text-error-600 dark:text-error-400">{daemonError}</p>}
           </div>
