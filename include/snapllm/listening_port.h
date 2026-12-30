@@ -7,16 +7,18 @@
 
 #pragma once
 
+#include <chrono>
 #include <string>
 
 namespace httplib { class Server; }
 
 namespace snapllm {
 
-/// Lets nobody else listen on the port of this server. Call it before the server listens.
-void keep_port_alone(httplib::Server& server);
+/// Binds the server to a port that nobody else has or gets. Returns what is wrong, or nothing.
+std::string take_port(httplib::Server& server, const std::string& host, int port);
 
-/// Why a server cannot listen there, or nothing if it can.
-std::string port_problem(const std::string& host, int port);
+/// Why a server cannot listen there, or nothing if it can. Waits for a port that is taken although nobody
+/// answers: Linux keeps the port of versions up to 1.18.1 for a minute after they end.
+std::string port_problem(const std::string& host, int port, std::chrono::seconds patience = std::chrono::seconds(0));
 
 }  // namespace snapllm

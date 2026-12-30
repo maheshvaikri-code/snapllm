@@ -16,6 +16,8 @@ class DaemonChildGuard {
 public:
     DaemonChildGuard();
     ~DaemonChildGuard();
+    /// Tells the command that started the daemon that nothing is wrong with its settings.
+    void ready();
     DaemonChildGuard(const DaemonChildGuard&) = delete;
     DaemonChildGuard& operator=(const DaemonChildGuard&) = delete;
 

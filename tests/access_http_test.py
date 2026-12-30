@@ -306,7 +306,7 @@ def check_key_access(binary, home):
         check(server.call("GET", "/v1/models", key=secret)[0] == 200, "from everywhere again")
     finally:
         server.stop()
-    wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
+    wrong = subprocess.run([binary, "--server", "--port", str(server.port), "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
                            env=server.env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     check(wrong.returncode != 0 and "not-an-address" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
 
@@ -3992,6 +3992,12 @@ def check_start_and_stop(binary, home):
             time.sleep(0.2)
         return status().startswith(wanted)
 
+    def until_ready():
+        deadline = time.time() + 30
+        while "ready" not in pid_file.read_text() and time.time() < deadline:
+            time.sleep(0.2)
+        return "ready" in pid_file.read_text()
+
     # Left behind by a crash; the number belongs to somebody else now
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
     try:
@@ -4007,6 +4013,7 @@ def check_start_and_stop(binary, home):
     process = subprocess.Popen([binary, "--daemon-child", "--port", free_port()], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         check(until("running") and status() == f"running (pid {process.pid})", "the daemon is found", status())
+        check(until_ready(), "the daemon tells that it is ready")
         for options in (("--daemon", "--port", free_port()), ("--daemon-child", "--port", free_port())):
             code, said = run(*options)
             check(code == 1 and "already running" in said, "only one daemon", (code, said[-300:]))
@@ -4033,6 +4040,47 @@ def check_start_and_stop(binary, home):
             check(server.call("GET", "/health")[0] == 200 and server.process.poll() is None, "the first one goes on")
         finally:
             server.stop()
+
+    # Two commands at the same time, and a daemon that does not begin
+    with ThreadPoolExecutor() as pool:
+        both = list(pool.map(lambda port: run("--daemon", "--port", port), (free_port(), free_port())))
+    try:
+        check(sorted(code for code, _ in both) == [0, 1], "one of two daemons", [(code, said[-200:]) for code, said in both])
+    finally:
+        run("--daemon-stop")
+    check(until("stopped"), "it stops too")
+    code, said = run("--daemon", "--port", free_port(), "--trusted-proxy", "not-an-address")
+    check(code == 1 and "Use --server" in said and status() == "stopped", "a daemon with wrong settings", (code, said[-300:]))
+
+    code, said = run("--server", "--host", "192.0.2.1", "--port", free_port())
+    check(code == 1 and "cannot listen on 192.0.2.1" in said, "the address of another computer, at once", (code, said[-300:]))
+
+    if sys.platform == "linux":
+        blocked = socket.socket()           # Taken, but it refuses connections, as after the end of an old version
+        blocked.bind(("127.0.0.1", 0))
+        later = threading.Timer(2, blocked.close)
+        later.start()
+        asked = time.time()
+        code, said = run("--daemon", "--port", str(blocked.getsockname()[1]))
+        try:
+            check(code == 0 and "Waiting" in said and time.time() - asked >= 1.5, "waits for a port that gets free", (code, said[-300:]))
+        finally:
+            later.join()
+            run("--daemon-stop")
+        check(until("stopped"), "and stops")
+
+    # A server that is refused leaves the settings of the running one alone
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=guarded)
+    try:
+        waiting = folder / "restore-pending"
+        waiting.mkdir()
+        (waiting / "plan.json").write_text("{}")
+        code, said = run("--server", "--port", str(server.port))
+        check(code == 1 and (waiting / "plan.json").exists() and "estore" not in said, "no restore under a running server", (code, said[-300:]))
+        (waiting / "plan.json").unlink()
+        waiting.rmdir()
+    finally:
+        server.stop()
 
     with socket.socket() as other:          # Another program that never answers
         other.bind(("127.0.0.1", 0))

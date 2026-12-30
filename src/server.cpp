@@ -1633,8 +1633,10 @@ bool SnapLLMServer::start() {
         }
     }
 
-    keep_port_alone(*svr_);
-    const bool bound = svr_->bind_to_port(config_.host, config_.port);
+    // Again, because somebody else may have taken the port while the models were loaded
+    const auto problem = take_port(*svr_, config_.host, config_.port);
+    if (!problem.empty()) std::cerr << "[Server] " << problem << std::endl;
+    const bool bound = problem.empty();
 
     // Auto-open browser for Web UI after server starts. After a restart from
     // Settings the user already has it open. A server for others has no browser.

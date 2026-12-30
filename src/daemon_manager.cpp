@@ -41,6 +41,7 @@ fs::path state_dir() {
 // The running daemon locks its file. The system ends the lock with the process, also after a crash. The
 // number in a file that is left behind may belong to any other program by now.
 constexpr const char* kLocked = "locked";
+constexpr const char* kReady = "ready";
 #ifdef _WIN32
 constexpr unsigned long long kLargestPid = 0xFFFFFFFF;
 #else
@@ -104,6 +105,13 @@ unsigned long running_pid() {
     if (kind == kLocked) return locked ? pid : 0;
     return is_snapllm(pid) ? pid : 0;
 }
+
+bool is_ready() {
+    std::ifstream in(daemon_pid_path());
+    std::string number, kind, state;
+    in >> number >> kind >> state;
+    return state == kReady;
+}
 }
 
 std::string daemon_pid_path() {
@@ -126,6 +134,7 @@ bool daemon_start(const std::string& executable, const std::vector<std::string>&
         error = "CreateProcess failed: " + std::to_string(GetLastError()); return false;
     }
     CloseHandle(process.hThread);
+    const unsigned long child = process.dwProcessId;
     const auto ended = [&] { return WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0; };
 #else
     const pid_t child = fork();
@@ -143,17 +152,20 @@ bool daemon_start(const std::string& executable, const std::vector<std::string>&
     }
     const auto ended = [&] { return waitpid(child, nullptr, WNOHANG) == child; };
 #endif
-    // Nobody sees what it writes, so at least tell when it does not begin
-    bool failed = false;
-    for (int i = 0; i < 100 && !failed && running_pid() == 0; ++i) {
+    // Nobody sees what it writes, so at least tell when it does not begin. Another command may have started one, too.
+    const auto ready = [&] { return is_ready() && running_pid() == static_cast<unsigned long>(child); };
+    bool failed = false, started = ready();
+    for (int i = 0; i < 600 && !failed && !started; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         failed = ended();
+        started = !failed && ready();
     }
 #ifdef _WIN32
     CloseHandle(process.hProcess);
 #endif
     if (failed) error = "SnapLLM ended at once. Use --server instead of --daemon to see why.";
-    return !failed;
+    else if (!started) error = "SnapLLM is still starting after 30 seconds. Look again with --daemon-status.";
+    return started;
 }
 
 bool daemon_stop(std::string& error) {
@@ -218,12 +230,22 @@ DaemonChildGuard::DaemonChildGuard() {
             close(file_);  // The one before has just removed it
             continue;
         }
-        const std::string text = content + (locked ? std::string(kLocked) + "\n" : "");
+        const std::string text = content + (locked ? kLocked : "unlocked") + "\n";
         if (ftruncate(file_, 0) != 0 || write(file_, text.data(), text.size()) != static_cast<ssize_t>(text.size())) {
             std::fprintf(stderr, "[Server] The process number could not be saved\n");
         }
         return;
     }
+#endif
+}
+
+void DaemonChildGuard::ready() {
+    const std::string text = std::string(kReady) + "\n";
+#ifdef _WIN32
+    DWORD written = 0;
+    if (file_) WriteFile(file_, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+#else
+    if (file_ >= 0 && write(file_, text.data(), text.size()) < 0) std::fprintf(stderr, "[Server] The process file could not be written\n");
 #endif
 }
 
