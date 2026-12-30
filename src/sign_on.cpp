@@ -7,6 +7,7 @@
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
+#include "trusted_certificates.h"
 
 #include "nlohmann/json.hpp"
 
@@ -63,6 +64,7 @@ Reply ask(const std::string& address, const httplib::Headers& headers, const std
     if (!ip) return reply;
 
     httplib::Client client(url->origin());
+    trust_like_this_computer(client);
     client.set_direct_hostname_addr_map({{url->host, *ip}});
     client.set_follow_location(false);
     client.set_connection_timeout(5);

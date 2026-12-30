@@ -102,6 +102,20 @@ run_server.bat
 ./run_server.sh
 ```
 
+### Encrypted connections
+
+When other computers use SnapLLM, give it a certificate. To try it, [mkcert](https://github.com/FiloSottile/mkcert)
+makes one that your computer trusts:
+
+```bash
+mkcert -install
+mkcert -cert-file cert.pem -key-file key.pem localhost
+./run_server.sh --tls-cert cert.pem --tls-key key.pem
+```
+
+On Windows, use `run_server.bat` with the same options. Then open `https://localhost:6930`. See
+[HTTPS](DEVELOPER_GUIDE.md#https) for other computers and real certificates. Downloads up to 1.18.1 cannot do this.
+
 ### Opening it on a Mac
 
 The Mac download needs Apple Silicon and macOS 14 or later (before 1.18.0:

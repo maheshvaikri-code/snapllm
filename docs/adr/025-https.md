@@ -25,6 +25,6 @@ With `--tls-cert` and `--tls-key`, SnapLLM answers only `https://`, with OpenSSL
 
 ## Limits
 
-- The desktop app and the separate `snapllm-ui` container use `http://` and do not work with such a server.
-- The downloads for Windows, macOS and Linux are built without OpenSSL.
+- The separate `snapllm-ui` container uses `http://` and does not work with such a server.
+- For the downloads and the desktop app, see [ADR 026](026-openssl-in-the-downloads.md).
 - Clients are recognised by their API key, not by a certificate of their own.

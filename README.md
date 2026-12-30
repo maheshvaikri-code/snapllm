@@ -172,8 +172,8 @@ until an admin allows them.
 
 ### Good to Know
 
-- `https://`, both to other servers and login providers and for SnapLLM itself, works in the Docker images. Other builds need
-  OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
+- `https://`, both to other servers and login providers and for SnapLLM itself, works in the downloads and the Docker images.
+  [Your own build](DEVELOPER_GUIDE.md#https-in-your-own-build) needs OpenSSL 3; the script for NVIDIA downloads does not include it.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
 - Connected servers answer chats, also with pictures, compute embeddings, rank texts, and handle speech. Creating

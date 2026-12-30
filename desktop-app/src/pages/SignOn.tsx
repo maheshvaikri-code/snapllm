@@ -60,8 +60,8 @@ export default function SignOn() {
       )}
       {data && !data.https_supported && (
         <Alert variant="warning" title="This build cannot reach most providers">
-          They need https://, which the Docker images support. Other builds need OpenSSL 3
-          and -DSNAPLLM_HTTPS=ON.
+          They need https://, which the downloads and Docker images support. Your own build needs
+          OpenSSL 3 and -DSNAPLLM_HTTPS=ON.
         </Alert>
       )}
       {data && <SignOnForm saved={data} />}

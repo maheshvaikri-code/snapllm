@@ -200,7 +200,7 @@ export default function Servers() {
                 <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Server Settings</Link>.
               </>
             )}
-            {data && !data.https_supported && ' This build of SnapLLM cannot connect to them, because it has no https:// support. The Docker images have it.'}
+            {data && !data.https_supported && ' This build of SnapLLM cannot connect to them, because it has no https:// support. The downloads and Docker images have it.'}
           </p>
           <div className="flex flex-wrap gap-2">
             {PROVIDERS.map(({ title, name, url }) => (

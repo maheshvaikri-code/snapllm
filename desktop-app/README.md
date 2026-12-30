@@ -29,7 +29,8 @@ npm run dev
 
 Vite serves the UI at `http://localhost:9780` and proxies API requests to the
 loopback server. Production browser builds use the origin that served the UI;
-native Tauri builds default to `http://localhost:6930`.
+native Tauri builds use port 6930 of the same computer, with `http://` or `https://`,
+whichever the server speaks.
 
 To use a different SnapLLM endpoint, create `.env.local`:
 

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { getApiBaseUrl, isTauriAvailable } from './api';
+import { getApiBaseUrl, isTauriAvailable, setServerAddress } from './api';
 
 export type DaemonAction = 'start' | 'stop' | 'status';
 
@@ -24,22 +24,44 @@ export const startCommand = (
     : command;
 };
 
-const daemonHealthUrl = 'http://127.0.0.1:6930/health';
+type Protocol = 'http' | 'https' | 'none' | 'unknown';
 
-const daemonHealthy = async (): Promise<boolean> => {
+// A certificate is made for a name, so not 127.0.0.1
+const localAddress = (protocol: 'http' | 'https') => `${protocol}://localhost:6930`;
+
+const answersAt = async (address: string): Promise<boolean> => {
   try {
-    const response = await fetch(daemonHealthUrl, { cache: 'no-store' });
-    return response.ok;
+    return (await fetch(`${address}/health`, { cache: 'no-store' })).ok;
   } catch {
     return false;
   }
 };
 
+let refusesCertificate = false;
+
+/** True if a server with https:// runs on this computer, but this app cannot connect to it. */
+export const isCertificateRefused = (): boolean => refusesCertificate;
+
+/** Uses http:// or https://, whichever the server on this computer speaks. True if it answers. */
+const findServer = async (): Promise<boolean> => {
+  const protocol = await invoke<Protocol>('daemon_protocol');
+  refusesCertificate = false;
+  if (protocol !== 'http' && protocol !== 'https') return false;
+  const address = localAddress(protocol);
+  setServerAddress(address);
+  const answers = await answersAt(address);
+  refusesCertificate = protocol === 'https' && !answers;
+  return answers;
+};
+
 export const ensureDaemonRunning = async (): Promise<boolean> => {
   if (!isTauriAvailable()) return false;
   try {
+    const running = await findServer();
+    // Never stop a server with a certificate: this app would start it again without
+    if (refusesCertificate) return false;
     const status = await daemonCommand('status');
-    if (/running/i.test(status) && await daemonHealthy()) {
+    if (running) {
       // Attach the Tauri supervisor to a daemon started by the CLI/login task.
       // daemon_start is idempotent when the port is already healthy.
       await daemonCommand('start');
@@ -54,11 +76,8 @@ export const ensureDaemonRunning = async (): Promise<boolean> => {
     // Starting the child is asynchronous. Wait for the HTTP listener before
     // allowing the UI queries to conclude that the daemon is offline.
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      try {
-        if (await daemonHealthy()) return true;
-      } catch {
-        // The child may still be binding its socket.
-      }
+      if (await findServer()) return true;
+      if (refusesCertificate) return false;
       await new Promise((resolve) => window.setTimeout(resolve, 250));
     }
     return false;

@@ -133,8 +133,8 @@ bool ToolServers::save(ToolServer server, const std::optional<std::string>& api_
     if (!url) return false;
 #ifndef SNAPLLM_HAS_HTTPS
     if (url->https) {
-        error = "This build of SnapLLM cannot use https:// addresses. It has to be built with -DSNAPLLM_HTTPS=ON; "
-                "the Docker images are.";
+        error = "This build of SnapLLM cannot use https:// addresses. It has to be built with -DSNAPLLM_HTTPS=ON, "
+                "like the downloads and the Docker images.";
         return false;
     }
 #endif

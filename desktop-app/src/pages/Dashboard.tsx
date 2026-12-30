@@ -13,7 +13,7 @@ import Stat from '../components/Stat';
 import { DailyChart } from '../components/UsageCharts';
 import { useContextStats, useHealth, useModels } from '../hooks/useApi';
 import { getApiBaseUrl, getServerMetrics, getUsage, isTauriAvailable } from '../lib/api';
-import { ensureDaemonRunning, startCommand } from '../lib/daemon';
+import { ensureDaemonRunning, isCertificateRefused, startCommand } from '../lib/daemon';
 import { duration, megabytes } from '../lib/format';
 import { canOpen, useMe } from '../lib/roles';
 import { dailyUsage } from '../lib/usage';
@@ -55,7 +55,8 @@ export default function Dashboard() {
           <p className="text-surface-500">
             {isConnected
               ? `SnapLLM ${health.version} is running.${metrics ? ` Started ${duration(metrics.uptime_seconds)} ago.` : ''}`
-              : isOffline ? 'SnapLLM is not running.' : 'Connecting...'}
+              : isCertificateRefused() ? 'SnapLLM is running, but not connected.'
+                : isOffline ? 'SnapLLM is not running.' : 'Connecting...'}
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -72,14 +73,19 @@ export default function Dashboard() {
         <div className="rounded-xl bg-error-50 dark:bg-error-900/20 border border-error-200 dark:border-error-800 p-4 flex flex-wrap items-start gap-3">
           <AlertCircle className="w-5 h-5 text-error-500 shrink-0 mt-0.5" />
           <div className="flex-1 min-w-0">
-            <h2 className="font-medium text-error-800 dark:text-error-200">SnapLLM daemon is offline</h2>
+            <h2 className="font-medium text-error-800 dark:text-error-200">
+              {isCertificateRefused() ? 'This app cannot connect to SnapLLM' : 'SnapLLM daemon is offline'}
+            </h2>
             <p className="text-sm text-error-700 dark:text-error-300 mt-1">
-              Nothing answers at {getApiBaseUrl()}. {isTauriAvailable()
-                ? 'SnapLLM Desktop starts the server if its command line program is installed.'
-                : 'A browser cannot start programs. Start the server in a terminal and try again:'}
+              {isCertificateRefused()
+                ? `A server runs at ${getApiBaseUrl()}, but this app gets no answer. This computer must trust the certificate, and it needs `
+                  + 'the name localhost. mkcert makes one like that. A server that other computers can use must also allow this app:'
+                : `Nothing answers at ${getApiBaseUrl()}. ${isTauriAvailable()
+                  ? 'SnapLLM Desktop starts the server if its command line program is installed.'
+                  : 'A browser cannot start programs. Start the server in a terminal and try again:'}`}
             </p>
             <code className="block mt-2 text-xs bg-error-100 dark:bg-error-900/50 p-2 rounded-lg text-error-700 dark:text-error-300 overflow-x-auto">
-              {startCommand()}
+              {isCertificateRefused() ? `--cors-origin ${window.location.origin}` : startCommand()}
             </code>
           </div>
           <Button variant="secondary" size="sm" onClick={() => void retry()} disabled={starting}>

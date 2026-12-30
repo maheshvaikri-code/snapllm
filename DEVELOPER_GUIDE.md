@@ -300,8 +300,8 @@ SNAPLLM_TLS_KEY=/tls/privkey.pem
 ```
 
 Both files are in PEM format. The first has the certificate and, below it, those of the authorities in between; the key has no passphrase.
-The Docker images can do this. Other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`; without it, SnapLLM does not start with
-these options, so it never answers unencrypted by mistake.
+The Docker images and the downloads for Windows, Linux and macOS can do this. [Your own build](#https-in-your-own-build) needs OpenSSL 3;
+without it, SnapLLM does not start with these options, so it never answers unencrypted by mistake.
 
 **Where to get a certificate**
 
@@ -330,8 +330,10 @@ Mount the folder, not the single files: Docker does not notice when a mounted fi
   interrupted. If the new files do not fit together, cannot be used or have expired, the earlier certificate stays, and Settings shows why.
 - **Expiry:** [alerts](#alerts) come 14 and 2 days before, and when it has expired. For certificates that last less than 56 days, the first comes when a quarter of the time is left. Prometheus gets `snapllm_certificate_ends_timestamp_seconds`,
   and `GET /api/v1/config` has `https` with `ends_at`, `names` and `problem`.
-- **Only `https://`:** the port does not answer `http://` any more, also not on the same computer. Change the address in your apps. The desktop
-  app connects to `http://127.0.0.1:6930`, so it cannot use a server with a certificate.
+- **Only `https://`:** the port does not answer `http://` any more, also not on the same computer. Change the address in your apps.
+- **Desktop app:** it finds out itself that the server on its computer uses `https://localhost:6930`. The certificate needs the name `localhost`, and
+  the computer must trust it, as with mkcert. If the server is started with `--host`, also allow the app: `--cors-origin tauri://localhost`, on Windows
+  `--cors-origin http://tauri.localhost`. The app starts servers only without a certificate, so start this one yourself.
 - **TLS 1.2 or 1.3** is needed.
 - **Web UI:** it works under all names in the certificate, also after a renewal. As long as SnapLLM listens on `127.0.0.1`, it only answers to
   names of this computer, such as `localhost`.
@@ -339,6 +341,18 @@ Mount the folder, not the single files: Docker does not notice when a mounted fi
   Compose file. Set `SNAPLLM_API_KEY` and enter it once.
 - **On the internet**, a firewall or a reverse proxy is still a good idea. SnapLLM slows down wrong keys and limits each key, but does not limit
   how many connections one address opens.
+
+##### HTTPS in Your Own Build
+
+With OpenSSL 3 and its header files from your system, for example `libssl-dev` on Ubuntu, `-DSNAPLLM_HTTPS=ON` is enough. SnapLLM then needs this OpenSSL to run.
+Or build it into the program, as the downloads do:
+
+```bash
+cmake -DTO=build_openssl -P external/openssl/build.cmake   # Needs Perl, on Windows also NASM and Visual Studio
+cmake -S . -B build -DSNAPLLM_HTTPS=ON -DOPENSSL_ROOT_DIR="$PWD/build_openssl" -DOPENSSL_USE_STATIC_LIBS=ON
+```
+
+SnapLLM trusts the same authorities as your computer. On Linux, `SSL_CERT_FILE` can name another file with certificates.
 
 #### Behind a Reverse Proxy
 
@@ -440,8 +454,8 @@ Keycloak. Apps keep using API keys.
 
 **You need** an admin API key for the server, and an `https://` address under which people
 reach SnapLLM, from [a certificate](#https) or a reverse proxy. `http://` works only on the same computer. To
-reach the provider, SnapLLM needs `https://` support: the Docker images have it, other builds
-need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
+reach the provider, SnapLLM needs `https://` support: the downloads and Docker images have it,
+[your own build](#https-in-your-own-build) needs OpenSSL 3.
 
 1. Open **Single Sign-On** in the web UI and enter the address of SnapLLM. The page shows the
    redirect address, which ends in `/api/v1/auth/callback`.
@@ -1048,8 +1062,8 @@ key; a new address needs the key again. Use `previous_name` to rename it.
 
 **Addresses:** `http://` works for this computer and private networks, including VPNs
 such as Tailscale. Chats and keys are not encrypted on `http://`, so use it only in a
-network you trust. Servers on the internet need `https://`. The Docker images support
-it; other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`. In Docker, a server on
+network you trust. Servers on the internet need `https://`. The downloads and Docker images
+support it; [your own build](#https-in-your-own-build) needs OpenSSL 3. In Docker, a server on
 the same computer is at `http://host.docker.internal:<port>`, not `localhost`. Public
 internet addresses must be connected as [cloud providers](#cloud-providers).
 
@@ -1109,8 +1123,8 @@ have a local model first and a cloud model as reserve.
 - **Renaming a provider** starts its monthly count again, because usage is kept by name.
 - **What is sent:** the messages, the model name, the token limit, `temperature` and
   `top_p`. Names of API keys and of your computers are not sent.
-- **https is needed.** The Docker images support it; other builds need OpenSSL 3 and
-  `-DSNAPLLM_HTTPS=ON`.
+- **https is needed.** The downloads and Docker images support it;
+  [your own build](#https-in-your-own-build) needs OpenSSL 3.
 
 ### Chats That Must Not Leave the Network
 

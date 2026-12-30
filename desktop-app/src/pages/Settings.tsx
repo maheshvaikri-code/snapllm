@@ -36,7 +36,7 @@ import {
   waitForServerRestart,
   isTauriAvailable,
 } from '../lib/api';
-import { daemonCommand } from '../lib/daemon';
+import { daemonCommand, ensureDaemonRunning } from '../lib/daemon';
 import BackupCard from '../components/BackupCard';
 import SavedAnswers from '../components/SavedAnswers';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
@@ -364,7 +364,9 @@ export default function SettingsPage() {
   const restartFields = isConnected ? config?.restart_required_fields ?? [] : [];
   const keySource = config?.auth?.source;
   const canRotateKey = isConnected && keySource === 'generated';
-  const canRestart = isTauriAvailable() || config?.restart_supported === true;
+  // This app would start a server with a certificate again without it, so that server does it itself
+  const appRestarts = isTauriAvailable() && !config?.https;
+  const canRestart = appRestarts || config?.restart_supported === true;
   const hintFor = (field: string, hint: string) => (
     managedFields.includes(field) ? 'Set by the command that starts the server' : hint
   );
@@ -392,6 +394,7 @@ export default function SettingsPage() {
     setDaemonError(null);
     try {
       await daemonCommand(action);
+      if (action === 'start') await ensureDaemonRunning();  // Finds out whether it uses https://
       await refreshDaemonState();
     } catch (error) {
       setDaemonError(String(error));
@@ -412,7 +415,7 @@ export default function SettingsPage() {
     setDaemonError(null);
     setRestartMessage('Restarting the server…');
     try {
-      if (isTauriAvailable()) {
+      if (appRestarts) {
         await daemonCommand('stop');
         await daemonCommand('start');
         await new Promise((resolve) => window.setTimeout(resolve, 500));

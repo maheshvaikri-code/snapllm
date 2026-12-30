@@ -23,6 +23,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_openssl
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-2022-${{ hashFiles('external/openssl/build.cmake') }}
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu -G "Visual Studio 17 2022" -A x64
@@ -31,10 +37,15 @@ jobs:
           -DSNAPLLM_OPENMP=ON
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build_cpu --config Release -j 2
+      - name: Check https
+        run: python scripts/check_https_build.py build_cpu/bin/snapllm.exe
       - name: C++ regression tests
         run: ctest --test-dir build_cpu -C Release --output-on-failure
       - name: Verify binary exists
@@ -113,6 +124,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_openssl
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-22.04-${{ hashFiles('external/openssl/build.cmake') }}
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu
@@ -121,6 +138,9 @@ jobs:
           -DSNAPLLM_OPENMP=ON
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DGGML_NATIVE=OFF
       - name: Build
@@ -131,6 +151,13 @@ jobs:
             echo "The binary uses AVX-512, which many CPUs do not have" >&2
             exit 1
           fi
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
+      - name: Check https on Fedora
+        # It keeps the certificates that it trusts in another place than Ubuntu
+        run: >-
+          docker run --rm -v "$PWD:/work:ro" -w /work fedora:43 sh -c
+          "dnf install -y -q python3 libgomp libstdc++ && python3 scripts/check_https_build.py build_cpu/bin/snapllm"
       - name: C++ regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke Test
@@ -208,6 +235,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_openssl
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-14.0-${{ hashFiles('external/openssl/build.cmake') }}
+      - name: Build OpenSSL
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
       - name: Configure
         run: >-
           cmake -S . -B build_cpu
@@ -216,6 +251,9 @@ jobs:
           -DSNAPLLM_OPENMP=OFF
           -DSNAPLLM_ENABLE_DIFFUSION=ON
           -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
           -DGGML_NATIVE=OFF
@@ -225,6 +263,8 @@ jobs:
         run: |
           otool -l build_cpu/bin/snapllm | grep -A 4 LC_BUILD_VERSION
           otool -l build_cpu/bin/snapllm | grep -qE '^ +minos 14\.0$'
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
       - name: C++ regression tests
         run: ctest --test-dir build_cpu --output-on-failure
       - name: Smoke Test
