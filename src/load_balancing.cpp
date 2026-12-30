@@ -38,6 +38,7 @@ const char* route_mode_name(RouteMode mode) {
         case RouteMode::Share: return "share";
         case RouteMode::Cheapest: return "cheapest";
         case RouteMode::Fastest: return "fastest";
+        case RouteMode::Split: return "split";
     }
     return "order";
 }
@@ -96,6 +97,51 @@ std::optional<ModelSpeeds::Speed> ModelSpeeds::find(const std::string& model) co
     return Speed{seconds, entry.measured.has_value(), entry.failures >= kFailures, entry.tried};
 }
 
+namespace {
+
+/// Each model gets its share of the turns, spread evenly: after ten turns a share of 10% had about one.
+/// Shares of models that are paused go to the others in proportion.
+std::vector<std::string> split_models(std::vector<std::string> models,
+                                      const std::function<ModelState(const std::string&)>& state_of,
+                                      const std::string& preferred, uint64_t turn) {
+    struct Part {
+        std::string model;
+        bool paused;
+        int share;
+    };
+    std::vector<Part> parts;
+    uint64_t total = 0;
+    bool stays = false;
+    for (auto& model : models) {
+        const ModelState state = state_of(model);
+        const int share = std::max(state.share, 0);
+        if (!state.paused) total += static_cast<uint64_t>(share);
+        stays = stays || (model == preferred && !state.paused && share > 0);
+        parts.push_back({std::move(model), state.paused, share});
+    }
+    std::string first = stays ? preferred : std::string();
+    if (!stays && total > 0) {
+        // Multiples of the golden ratio fill a range evenly, also if this route only gets every second turn
+        uint64_t place = (((turn * 0x9E3779B97F4A7C15ULL) >> 32) * total) >> 32;
+        for (const auto& part : parts) {
+            if (part.paused) continue;
+            if (place < static_cast<uint64_t>(part.share)) {
+                first = part.model;
+                break;
+            }
+            place -= static_cast<uint64_t>(part.share);
+        }
+    }
+    std::stable_sort(parts.begin(), parts.end(), [&](const Part& a, const Part& b) {
+        return std::make_tuple(a.paused, a.model != first, -a.share) < std::make_tuple(b.paused, b.model != first, -b.share);
+    });
+    models.clear();
+    for (auto& part : parts) models.push_back(std::move(part.model));
+    return models;
+}
+
+}  // namespace
+
 std::vector<std::string> arrange_models(
     std::vector<std::string> models, RouteMode mode,
     const std::function<ModelState(const std::string&)>& state_of,
@@ -103,6 +149,7 @@ std::vector<std::string> arrange_models(
     constexpr double kWorthStaying = 1.5;  // Reading a conversation again takes time, too
     constexpr double kUnknown = 1e9;
     if (models.size() < 2) return models;
+    if (mode == RouteMode::Split) return split_models(std::move(models), state_of, preferred, turn);
     if (keeps_conversations(mode)) {
         std::rotate(models.begin(), models.begin() + static_cast<std::ptrdiff_t>(turn % models.size()),
                     models.end());
@@ -186,8 +233,10 @@ void ChatPlacement::remember(const std::vector<ChatMessageData>& messages, const
     }
 }
 
-std::string ChatPlacement::find(const std::vector<ChatMessageData>& messages, Clock::time_point now) const {
-    const auto hashes = beginnings(messages);
+std::string ChatPlacement::find(const std::vector<ChatMessageData>& messages, Clock::time_point now,
+                                bool only_earlier) const {
+    auto hashes = beginnings(messages);
+    if (only_earlier && !hashes.empty()) hashes.pop_back();
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto hash = hashes.rbegin(); hash != hashes.rend(); ++hash) {
         const auto known = by_key_.find(*hash);

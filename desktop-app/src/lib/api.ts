@@ -1897,8 +1897,8 @@ export const getUsageCsv = async (days: number, keyId?: string, teamId?: string)
 // Model Routes
 // ============================================================================
 
-/** order: the first that works; overflow: skip full servers; share: spread the chats */
-export type RouteMode = 'order' | 'overflow' | 'share' | 'cheapest' | 'fastest';
+/** order: the first that works; overflow: skip full servers; share: spread the chats; split: by percent */
+export type RouteMode = 'order' | 'overflow' | 'share' | 'cheapest' | 'fastest' | 'split';
 
 export interface ModelRouteSettings {
   /** May end in "*" to match any ending */
@@ -1906,6 +1906,8 @@ export interface ModelRouteSettings {
   /** Best first */
   models: string[];
   mode: RouteMode;
+  /** With split: percent of the new conversations for each model, together 100 */
+  shares?: number[];
 }
 
 export interface ModelRoute {
@@ -1917,6 +1919,8 @@ export interface ModelRoute {
     usual_cost?: number | null;
     /** For a reply of 200 tokens, null until it was measured */
     usual_seconds?: number | null;
+    /** Percent of the new conversations, null if the mode is not split */
+    share?: number | null;
   }>;
   mode: RouteMode;
   /** The model that would answer a new chat now */

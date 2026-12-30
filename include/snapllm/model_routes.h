@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -20,6 +21,7 @@ struct ModelRoute {
     std::string name;                  ///< May end in "*" to match any ending
     std::vector<std::string> models;   ///< Best first
     RouteMode mode = RouteMode::Order;
+    std::vector<int> shares = {};      ///< With Split: percent of the new conversations for each model
 };
 
 /// Routes, stored in a file.
@@ -57,6 +59,7 @@ struct ModelChoice {
     Problem problem = Problem::None;
     std::string error;
     RouteMode mode = RouteMode::Order;
+    std::map<std::string, int> shares = {};  ///< With Split
 };
 
 struct ModelChoiceInput {

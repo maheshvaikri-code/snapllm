@@ -813,7 +813,8 @@ curl -X POST http://localhost:6930/api/v1/routes \
 |---------|---------|
 | `name` | The name apps send as `model`. With `*` at the end it matches every name that starts this way, such as `claude-*` |
 | `models` | 1 to 50 model names, first choice first. They need not be loaded yet |
-| `mode` | Who answers: `order` (default), `overflow`, `share`, `cheapest` or `fastest`; see below |
+| `mode` | Who answers: `order` (default), `overflow`, `share`, `cheapest`, `fastest` or `split`; see below |
+| `shares` | Only with `split`: percent of the new conversations for each model, in the order of `models`. Whole numbers, together 100 |
 | `previous_name` | The current name of the route, to rename it |
 
 | Mode | Who answers |
@@ -823,6 +824,7 @@ curl -X POST http://localhost:6930/api/v1/routes \
 | `share` | The model that already has the conversation in memory, unless its server is full. Otherwise the least busy one |
 | `cheapest` | The model with the lowest price for this request, from the prices of your [cloud providers](#cloud-providers). Models of your own cost nothing. Of equal ones, as with `share` |
 | `fastest` | The model with the quickest replies lately, unless its server is full |
+| `split` | Each model gets its share of the new conversations; see [Trying a New Model](#trying-a-new-model) |
 
 - **Put only models into a `cheapest` or `fastest` route that are good enough for the task.** SnapLLM does not judge
   how good an answer is.
@@ -855,6 +857,33 @@ a new chat now, and the `usual_cost` and `usual_seconds` of each model, and `DEL
 next to the server's config file.
 
 ---
+
+### Trying a New Model
+
+With the mode `split` (**By percent** on the **Routes** page), you try a new model with a small part of the real
+traffic before you switch:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/routes \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "support", "models": ["qwen3-8b", "qwen3.5-9b"], "mode": "split", "shares": [90, 10]}'
+```
+
+`model` in each reply names the model that answered. The **Usage** page shows the requests, tokens and cost of each model, and the
+**Routes** page how fast it is. Then raise its share step by step, or set it to 0.
+
+- **Shares count new conversations, not messages.** A conversation stays with the model that began it, and longer
+  conversations make more requests. Shares are spread evenly: of ten new conversations, about one goes to a share of 10%.
+- **A conversation is recognised by its text,** for 30 minutes after the last message and until a restart. After that, its next
+  message may go to another model. If an app changes earlier messages, the conversation may move, too.
+- **A model with 0% answers only if the others cannot.** Conversations that it began move to another model with their next message.
+- **If a model fails,** another one answers, the one with the largest share first. While a server is paused after errors, its share
+  goes to the others in proportion. The same happens with models that are not loaded, or that a key may not use.
+- **A full server still gets its share,** and chats wait there. Use `share` if load matters more than exact parts.
+- **[Saved answers](#saved-answers)** come only from the model whose turn it is. In other modes, a saved answer of any model of the route
+  will do.
+- Requests without a conversation, such as ranking and speech, are split one by one.
 
 ## Other Servers
 

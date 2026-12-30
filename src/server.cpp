@@ -1099,6 +1099,7 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
     const size_t bytes = mode == RouteMode::Cheapest && attempt && attempt->bytes ? attempt->bytes() : 0;
     return arrange_models(choice.models, mode, [&](const std::string& model) {
         ModelState state;
+        if (const auto share = choice.shares.find(model); share != choice.shares.end()) state.share = share->second;
         const auto server = manager_->is_loaded(model) ? std::nullopt : remote_->server_of(model);
         if (server) {
             state.chats = chats_on(server->server.name);
@@ -1386,6 +1387,7 @@ void SnapLLMServer::chat_with_fallback(
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
     const bool share = keeps_conversations(choice.mode) && choice.models.size() > 1;
+    const bool split = share && choice.mode == RouteMode::Split;
     const auto place = share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
     const bool caching = replies_.on();
     Attempt attempt;
@@ -1436,6 +1438,15 @@ void SnapLLMServer::chat_with_fallback(
         }
         return true;
     };
+    const auto remember_place = [&](const std::string& name, const std::string& reply) {
+        if (!share) return;
+        placement_.remember(place, name);
+        if (!split || options.plain) return;
+        // Many conversations begin with the same words. The reply tells them apart
+        auto with_reply = place;
+        with_reply.push_back({"assistant", reply});
+        placement_.remember(with_reply, name);
+    };
     /// Sends the saved reply of this model, if there is one.
     const auto repeat = [&](const std::string& name, const std::function<void()>& wrote) {
         version = replies_.version();
@@ -1449,6 +1460,7 @@ void SnapLLMServer::chat_with_fallback(
         wrote();
         callback(saved->text, 0, false);
         callback("", -1, true);
+        if (split) remember_place(name, saved->text);
         return true;
     };
     attempt.begin = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
@@ -1471,7 +1483,7 @@ void SnapLLMServer::chat_with_fallback(
             // Errors are handled by the caller
             if (is_done && !started && !stats.error.empty()) return true;
             if (!std::exchange(started, true)) wrote();
-            if (reply.size() <= most) reply += token;
+            if (split || reply.size() <= most) reply += token;
             return callback(token, token_id, is_done);
         };
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
@@ -1485,7 +1497,7 @@ void SnapLLMServer::chat_with_fallback(
         if (!stats.error.empty() || left) speeds_.add_failure(name, !left && !wrong_request);
         else speeds_.add(name, first_piece.value_or(since()), first_piece ? last_piece : since(), stats.generated_tokens);
         if (!stats.error.empty()) return;
-        if (share) placement_.remember(place, name);
+        remember_place(name, reply);
         if (caching) replies_.count_miss();
         // An empty reply is more likely a mishap than an answer
         if (!reply.empty() && reply.size() <= most && !stats.client_left && !stats.withheld) {
@@ -1493,7 +1505,8 @@ void SnapLLMServer::chat_with_fallback(
                                stats.hit_length_limit, stats.cost}, version);
         }
     };
-    if (caching && options.use_saved_reply && choice.models.size() > 1) {
+    // With shares, somebody decided which models should answer, and how often
+    if (caching && options.use_saved_reply && choice.models.size() > 1 && !split) {
         // A saved reply of any model will do before another one has to work or is paid. It does
         // not matter whether its model is busy or paused.
         for (const auto& name : choice.models) {
@@ -1507,7 +1520,8 @@ void SnapLLMServer::chat_with_fallback(
         }
         stats = {};
     }
-    run_with_fallback(choice, share ? placement_.find(place) : std::string(),
+    const auto now = ChatPlacement::Clock::now();
+    run_with_fallback(choice, share ? placement_.find(place, now, split && !options.plain) : std::string(),
                       next_turn(choice), attempt, options, stats, model);
 }
 
@@ -6066,7 +6080,7 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
         route_request.requested_model = model;
         const ModelChoice usable_models = pick_text_models(route_request, caller, res, true);
         if (usable_models.models.empty()) return;
-        model = arrange(usable_models).front();
+        model = arrange(usable_models, {}, next_turn(usable_models)).front();
         int max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -6178,7 +6192,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         route_request.requested_model = model;
         const ModelChoice usable_models = pick_text_models(route_request, caller, res, true);
         if (usable_models.models.empty()) return;
-        model = arrange(usable_models).front();
+        model = arrange(usable_models, {}, next_turn(usable_models)).front();
         int default_max_tokens = 0;
         if (!read_bounded_integer(
                 body, "max_tokens", 512,
@@ -6431,7 +6445,7 @@ std::optional<SnapLLMServer::Pictures> SnapLLMServer::make_pictures(
             send_choice_error(choice, res);
             return std::nullopt;
         }
-        if (!choice.models.empty()) pictures.model = arrange(choice).front();
+        if (!choice.models.empty()) pictures.model = arrange(choice, {}, next_turn(choice)).front();
     } else {
         const auto usable = std::find_if(loaded.begin(), loaded.end(),
             [&](const std::string& name) { return caller.may_use(name); });

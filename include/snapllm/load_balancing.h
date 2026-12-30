@@ -25,11 +25,12 @@ enum class RouteMode {
     Overflow,                  ///< In order, but full servers come last
     Share,                     ///< Where the conversation is, or else the least busy one
     Cheapest,                  ///< The lowest price; of equal ones as with Share
-    Fastest                    ///< The quickest replies lately
+    Fastest,                   ///< The quickest replies lately
+    Split                      ///< Each model gets its share of the new conversations
 };
-inline constexpr RouteMode kRouteModes[] = {RouteMode::Order, RouteMode::Overflow, RouteMode::Share, RouteMode::Cheapest, RouteMode::Fastest};
+inline constexpr RouteMode kRouteModes[] = {RouteMode::Order, RouteMode::Overflow, RouteMode::Share, RouteMode::Cheapest, RouteMode::Fastest, RouteMode::Split};
 
-/// Whether it matters who has a conversation in memory, and equal models take turns.
+/// Whether conversations stay where they are, and new ones take turns.
 inline bool keeps_conversations(RouteMode mode) { return mode != RouteMode::Order && mode != RouteMode::Overflow; }
 
 const char* route_mode_name(RouteMode mode);
@@ -50,6 +51,7 @@ struct ModelState {
     double tried_ago = 1e9;    ///< Seconds since the end of the latest try
     bool being_tried = false;  ///< This model has a chat in progress
     bool failing = false;      ///< Its latest replies were all errors
+    int share = 0;             ///< With Split. 0: only if the others cannot answer
 };
 
 /// How long models take, from their latest replies. Only in memory.
@@ -111,9 +113,11 @@ public:
 
     void remember(const std::vector<ChatMessageData>& messages, const std::string& model,
                   Clock::time_point now = Clock::now());
-    /// The model with the longest known beginning of this conversation, or empty.
-    std::string find(const std::vector<ChatMessageData>& messages,
-                     Clock::time_point now = Clock::now()) const;
+    /// The model with the longest known beginning of this conversation, or empty. With
+    /// `only_earlier`, the whole conversation does not count: the same first question of
+    /// somebody else is not the same conversation.
+    std::string find(const std::vector<ChatMessageData>& messages, Clock::time_point now = Clock::now(),
+                     bool only_earlier = false) const;
 
 private:
     struct Entry {

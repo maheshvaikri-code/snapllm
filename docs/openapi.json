@@ -7201,9 +7201,15 @@
           },
           "mode": {
             "type": "string",
-            "description": "`order`: the first model that works. `overflow`: skip servers that are full. `share`: spread chats over all. `cheapest`: the lowest price. `fastest`: the quickest replies lately.",
-            "enum": ["order", "overflow", "share", "cheapest", "fastest"],
+            "description": "`order`: the first model that works. `overflow`: skip servers that are full. `share`: spread chats over all. `cheapest`: the lowest price. `fastest`: the quickest replies lately. `split`: each model gets its share of the new conversations.",
+            "enum": ["order", "overflow", "share", "cheapest", "fastest", "split"],
             "default": "order"
+          },
+          "shares": {
+            "type": ["array", "null"],
+            "description": "Only with `split`, and needed there: percent of the new conversations for each model, in the order of `models`. Together 100. A model with 0 answers only if the others cannot",
+            "items": {"type": "integer", "minimum": 0, "maximum": 100},
+            "maxItems": 50
           },
           "previous_name": {"type": "string", "description": "Set it to rename a route"}
         }
@@ -7224,7 +7230,7 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["name", "loaded", "usual_cost", "usual_seconds"],
+                    "required": ["name", "loaded", "usual_cost", "usual_seconds", "share"],
                     "properties": {
                       "name": {"type": "string"},
                       "loaded": {"type": "boolean"},
@@ -7232,14 +7238,15 @@
                       "usual_seconds": {
                         "type": ["number", "null"],
                         "description": "How long a reply of 200 tokens took lately, with the wait for its first word. Null until it was measured"
-                      }
+                      },
+                      "share": {"type": ["integer", "null"], "description": "Percent of the new conversations. Null if the mode is not `split`"}
                     }
                   }
                 },
-                "mode": {"type": "string", "enum": ["order", "overflow", "share", "cheapest", "fastest"]},
+                "mode": {"type": "string", "enum": ["order", "overflow", "share", "cheapest", "fastest", "split"]},
                 "active_model": {
                   "type": ["string", "null"],
-                  "description": "The model that would answer now"
+                  "description": "The model that would answer now. With `split`, the one with the largest share that works"
                 }
               }
             }
