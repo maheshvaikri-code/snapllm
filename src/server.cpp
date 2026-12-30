@@ -22,6 +22,7 @@
 
 #include "snapllm/cpu_threads.h"
 #include "snapllm/server.h"
+#include "snapllm/conversation.h"
 #include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
 #include "snapllm/server_limits.h"
@@ -1077,6 +1078,11 @@ std::optional<double> SnapLLMServer::usual_price(const std::string& model) const
 }
 
 uint64_t SnapLLMServer::next_turn(const ModelChoice& choice) {
+    if (choice.mode == RouteMode::Split && choice.models.size() > 1) {
+        std::lock_guard<std::mutex> lock(split_turns_mutex_);
+        if (split_turns_.size() > ModelRouteStore::kMaxRoutes) split_turns_.clear();  // Of routes that are gone
+        return split_turns_[choice.route]++;
+    }
     const bool turns = keeps_conversations(choice.mode) && choice.models.size() > 1;
     return turns ? route_turn_.fetch_add(1, std::memory_order_relaxed) : 0;
 }
@@ -1388,7 +1394,9 @@ void SnapLLMServer::chat_with_fallback(
     std::string& model) {
     const bool share = keeps_conversations(choice.mode) && choice.models.size() > 1;
     const bool split = share && choice.mode == RouteMode::Split;
-    const auto place = share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
+    const bool known = !choice.route.empty() && !options.conversation.empty();
+    // Texts of a program often begin alike and are no conversation. With shares, each one counts
+    const auto place = split ? std::vector<ChatMessageData>() : share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
@@ -1439,13 +1447,11 @@ void SnapLLMServer::chat_with_fallback(
         return true;
     };
     const auto remember_place = [&](const std::string& name, const std::string& reply) {
-        if (!share) return;
-        placement_.remember(place, name);
-        if (!split || options.plain) return;
+        if (share && !split) placement_.remember(place, name);
+        if (!known) return;
         // Many conversations begin with the same words. The reply tells them apart
-        auto with_reply = place;
-        with_reply.push_back({"assistant", reply});
-        placement_.remember(with_reply, name);
+        conversations_.remember_key(options.conversation.back(), name);
+        conversations_.remember_key(conversation_with_reply(options.conversation.back(), reply, options.stops), name);
     };
     /// Sends the saved reply of this model, if there is one.
     const auto repeat = [&](const std::string& name, const std::function<void()>& wrote) {
@@ -1460,7 +1466,7 @@ void SnapLLMServer::chat_with_fallback(
         wrote();
         callback(saved->text, 0, false);
         callback("", -1, true);
-        if (split) remember_place(name, saved->text);
+        if (known) remember_place(name, saved->text);
         return true;
     };
     attempt.begin = [&](const std::string& name, bool remote, const std::function<void()>& wrote) {
@@ -1483,7 +1489,7 @@ void SnapLLMServer::chat_with_fallback(
             // Errors are handled by the caller
             if (is_done && !started && !stats.error.empty()) return true;
             if (!std::exchange(started, true)) wrote();
-            if (split || reply.size() <= most) reply += token;
+            if (known || reply.size() <= most) reply += token;
             return callback(token, token_id, is_done);
         };
         if (remote) remote_->chat(name, *usable, guarded, checked, stats);
@@ -1520,9 +1526,19 @@ void SnapLLMServer::chat_with_fallback(
         }
         stats = {};
     }
-    const auto now = ChatPlacement::Clock::now();
-    run_with_fallback(choice, share ? placement_.find(place, now, split && !options.plain) : std::string(),
-                      next_turn(choice), attempt, options, stats, model);
+    if (!split) return run_with_fallback(choice, share ? placement_.find(place) : std::string(), next_turn(choice), attempt, options, stats, model);
+    std::string preferred;
+    if (known) {
+        // Without the last question: the same first question of somebody else is another conversation
+        auto earlier = options.conversation;
+        earlier.pop_back();
+        preferred = conversations_.find_keys(earlier);
+    }
+    // Only new conversations count
+    const auto share_of = choice.shares.find(preferred);
+    const bool stays = share_of != choice.shares.end() && share_of->second > 0;
+    run_with_fallback(choice, preferred, stays ? route_turn_.fetch_add(1, std::memory_order_relaxed) : next_turn(choice),
+                      attempt, options, stats, model);
 }
 
 // ============================================================================
@@ -3526,6 +3542,7 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
         return std::nullopt;
     }
     if (count_pictures(chat_messages) > 0 && !keep_seeing_models(usable_models, model, caller, res)) return std::nullopt;
+    auto conversation = conversation_beginnings(caller.key_id, chat_messages);  // Before passages are added
 
     json sources;                    // Passages of documents that the model gets
     if (body.contains("collection") && !body["collection"].is_null()) {
@@ -3565,6 +3582,8 @@ std::optional<SnapLLMServer::ChatRequest> SnapLLMServer::read_chat_request(
     ChatRequest request;
     request.models = usable_models;
     request.messages = std::move(chat_messages);
+    options.conversation = std::move(conversation);
+    options.stops = stops;
     request.options = std::move(options);
     request.stops = std::move(stops);
     request.sources = std::move(sources);
@@ -4558,6 +4577,8 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
         if (!format.grammar.empty()) options.repeat_penalty = 1.0f;  // JSON has to repeat its signs
         bill_to(options, caller, req);
         read_cache_wishes(options, req);
+        options.conversation = conversation_beginnings(caller.key_id, chat_messages);
+        options.stops = stops;
         options.ends_at = json{stops, has_tools, true}.dump(-1, ' ', false, json::error_handler_t::replace);
         options.sampling = sent_sampling(body);
 

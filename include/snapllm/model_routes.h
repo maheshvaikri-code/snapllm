@@ -60,6 +60,7 @@ struct ModelChoice {
     std::string error;
     RouteMode mode = RouteMode::Order;
     std::map<std::string, int> shares = {};  ///< With Split
+    std::string route = {};            ///< Name of the route that was used, or empty
 };
 
 struct ModelChoiceInput {

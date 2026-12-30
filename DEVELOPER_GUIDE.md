@@ -875,15 +875,18 @@ curl -X POST http://localhost:6930/api/v1/routes \
 
 - **Shares count new conversations, not messages.** A conversation stays with the model that began it, and longer
   conversations make more requests. Shares are spread evenly: of ten new conversations, about one goes to a share of 10%.
-- **A conversation is recognised by its text,** for 30 minutes after the last message and until a restart. After that, its next
-  message may go to another model. If an app changes earlier messages, the conversation may move, too.
+- **A conversation is recognised by its questions, visible replies and tool calls,** for 30 minutes after the last message and until a
+  restart. System messages and tools may change. After that time, or if an app changes earlier messages, the next message may
+  go to another model. SnapLLM remembers about the latest 50,000 chats.
+- **Conversations that are already running** when you change the mode to `split` stay with their model, if it has a share.
 - **A model with 0% answers only if the others cannot.** Conversations that it began move to another model with their next message.
 - **If a model fails,** another one answers, the one with the largest share first. While a server is paused after errors, its share
   goes to the others in proportion. The same happens with models that are not loaded, or that a key may not use.
 - **A full server still gets its share,** and chats wait there. Use `share` if load matters more than exact parts.
 - **[Saved answers](#saved-answers)** come only from the model whose turn it is. In other modes, a saved answer of any model of the route
   will do.
-- Requests without a conversation, such as ranking and speech, are split one by one.
+- Requests without a conversation, such as `/v1/completions`, ranking and speech, are split one by one. For completions in an editor, `share` is
+  the better mode: it stays with a model while you type.
 
 ## Other Servers
 

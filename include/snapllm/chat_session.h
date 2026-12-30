@@ -47,6 +47,8 @@ struct ChatOptions {
     std::string ends_at;           ///< What ends the reply early, such as stop words. Only compared
     bool use_saved_reply = true;   ///< An earlier reply to the same request will do
     bool save_reply = true;        ///< The reply may be kept for the same request
+    std::vector<uint64_t> conversation;  ///< Hashes to recognise it by; see conversation.h
+    std::vector<std::string> stops;      ///< Stop sequences. The caller of the chat applies them
 
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent

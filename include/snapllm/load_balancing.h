@@ -20,6 +20,13 @@
 
 namespace snapllm {
 
+/// FNV-1a over several texts. The borders between them count.
+struct TextHash {
+    uint64_t value = 14695981039346656037ULL;
+    void add(const std::string& text);
+    void add_pictures(const ChatMessageData& message);
+};
+
 enum class RouteMode {
     Order,                     ///< The first model that works
     Overflow,                  ///< In order, but full servers come last
@@ -111,13 +118,17 @@ public:
     static constexpr size_t kMaxChats = 10000;
     static constexpr auto kKeep = std::chrono::minutes(30);
 
+    explicit ChatPlacement(size_t most = kMaxChats) : most_(most) {}
+
     void remember(const std::vector<ChatMessageData>& messages, const std::string& model,
                   Clock::time_point now = Clock::now());
-    /// The model with the longest known beginning of this conversation, or empty. With
-    /// `only_earlier`, the whole conversation does not count: the same first question of
-    /// somebody else is not the same conversation.
-    std::string find(const std::vector<ChatMessageData>& messages, Clock::time_point now = Clock::now(),
-                     bool only_earlier = false) const;
+    /// The model with the longest known beginning of this conversation, or empty.
+    std::string find(const std::vector<ChatMessageData>& messages,
+                     Clock::time_point now = Clock::now()) const;
+
+    /// The same with hashes of beginnings, the shortest first.
+    void remember_key(uint64_t key, const std::string& model, Clock::time_point now = Clock::now());
+    std::string find_keys(const std::vector<uint64_t>& beginnings, Clock::time_point now = Clock::now()) const;
 
 private:
     struct Entry {
@@ -126,6 +137,7 @@ private:
         Clock::time_point used;
     };
 
+    const size_t most_;
     mutable std::mutex mutex_;
     std::list<Entry> entries_;     ///< Latest first
     std::unordered_map<uint64_t, std::list<Entry>::iterator> by_key_;

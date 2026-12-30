@@ -8,28 +8,33 @@ namespace {
 
 /// One hash for each beginning of the conversation: the first message, the first two, ...
 std::vector<uint64_t> beginnings(const std::vector<ChatMessageData>& messages) {
-    uint64_t hash = 14695981039346656037ULL;  // FNV-1a
-    const auto add = [&hash](const std::string& text) {
-        for (const char character : text) {
-            hash = (hash ^ static_cast<unsigned char>(character)) * 1099511628211ULL;
-        }
-        hash = (hash ^ 0xFFU) * 1099511628211ULL;  // Separator; never valid UTF-8
-    };
+    TextHash hash;
     std::vector<uint64_t> hashes;
     hashes.reserve(messages.size());
     for (const auto& message : messages) {
-        add(message.role);
-        add(message.content);
-        for (const auto& picture : message.pictures) {  // Enough to tell them apart, and fast
-            add(std::to_string(picture->bytes.size()));
-            add(picture->bytes.substr(picture->bytes.size() - std::min<size_t>(picture->bytes.size(), 16384)));
-        }
-        hashes.push_back(hash);
+        hash.add(message.role);
+        hash.add(message.content);
+        hash.add_pictures(message);
+        hashes.push_back(hash.value);
     }
     return hashes;
 }
 
 }  // namespace
+
+void TextHash::add(const std::string& text) {
+    for (const char character : text) {
+        value = (value ^ static_cast<unsigned char>(character)) * 1099511628211ULL;
+    }
+    value = (value ^ 0xFFU) * 1099511628211ULL;  // Separator; never valid UTF-8
+}
+
+void TextHash::add_pictures(const ChatMessageData& message) {
+    for (const auto& picture : message.pictures) {  // Enough to tell them apart, and fast
+        add(std::to_string(picture->bytes.size()));
+        add(picture->bytes.substr(picture->bytes.size() - std::min<size_t>(picture->bytes.size(), 16384)));
+    }
+}
 
 const char* route_mode_name(RouteMode mode) {
     switch (mode) {
@@ -121,7 +126,7 @@ std::vector<std::string> split_models(std::vector<std::string> models,
     }
     std::string first = stays ? preferred : std::string();
     if (!stays && total > 0) {
-        // Multiples of the golden ratio fill a range evenly, also if this route only gets every second turn
+        // Multiples of the golden ratio fill a range evenly, however few turns there are
         uint64_t place = (((turn * 0x9E3779B97F4A7C15ULL) >> 32) * total) >> 32;
         for (const auto& part : parts) {
             if (part.paused) continue;
@@ -218,8 +223,14 @@ std::vector<ChatMessageData> pieces_of_text(const std::string& owner, const std:
 
 void ChatPlacement::remember(const std::vector<ChatMessageData>& messages, const std::string& model,
                              Clock::time_point now) {
-    if (messages.empty()) return;
-    const uint64_t key = beginnings(messages).back();
+    if (!messages.empty()) remember_key(beginnings(messages).back(), model, now);
+}
+
+std::string ChatPlacement::find(const std::vector<ChatMessageData>& messages, Clock::time_point now) const {
+    return find_keys(beginnings(messages), now);
+}
+
+void ChatPlacement::remember_key(uint64_t key, const std::string& model, Clock::time_point now) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (const auto known = by_key_.find(key); known != by_key_.end()) {
         entries_.erase(known->second);
@@ -227,16 +238,13 @@ void ChatPlacement::remember(const std::vector<ChatMessageData>& messages, const
     }
     entries_.push_front({key, model, now});
     by_key_[key] = entries_.begin();
-    while (entries_.size() > kMaxChats || now - entries_.back().used > kKeep) {
+    while (entries_.size() > most_ || now - entries_.back().used > kKeep) {
         by_key_.erase(entries_.back().key);
         entries_.pop_back();
     }
 }
 
-std::string ChatPlacement::find(const std::vector<ChatMessageData>& messages, Clock::time_point now,
-                                bool only_earlier) const {
-    auto hashes = beginnings(messages);
-    if (only_earlier && !hashes.empty()) hashes.pop_back();
+std::string ChatPlacement::find_keys(const std::vector<uint64_t>& hashes, Clock::time_point now) const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto hash = hashes.rbegin(); hash != hashes.rend(); ++hash) {
         const auto known = by_key_.find(*hash);

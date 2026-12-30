@@ -1440,10 +1440,19 @@ def check_split(server):
             self.answer(200, "application/json", json.dumps({"data": [{"id": name} for name in ("old", "new", "spare")]}).encode())
 
         def do_POST(self):
-            model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model = body["model"]
+            if self.path.endswith("/embeddings"):
+                data = {"data": [{"index": i, "embedding": [1.0, 0.5, i]} for i in range(len(body["input"]))], "usage": {"prompt_tokens": 9}}
+                return self.answer(200, "application/json", json.dumps(data).encode())
             if model in down:
                 return self.answer(400, "application/json", b'{"error": {"message": "sorry"}}')
-            events = ({"choices": [{"delta": {"content": f"I am {model}."}, "finish_reason": "stop"}]},
+            say = f"I am {model}."
+            if "tool_call" in str(body.get("messages")):
+                say = f'<think>I am {model}, so I look.</think>\n<tool_call>\n{{"name": "look", "arguments": {{"b": "x y", "a": "{model}"}}}}\n</tool_call>'
+            text = {"text": say} if "prompt" in body else {"delta": {"content": say}}
+            events = ({"choices": [{"delta": {"reasoning_content": "Hm. "}}]},
+                      {"choices": [{**text, "finish_reason": "stop"}]},
                       {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
             self.answer(200, "text/event-stream", b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events) + b"data: [DONE]\n\n")
 
@@ -1488,8 +1497,61 @@ def check_split(server):
         messages = question + [{"role": "assistant", "content": f"I am {name}."}, {"role": "user", "content": "Go on"}]
         for _ in range(6):
             check(chat(messages, stream=_ % 2 == 0) == name, "a conversation stays", name)
-        messages += [{"role": "assistant", "content": "A reply that the app changed"}, {"role": "user", "content": "And now?"}]
-        check(chat(messages) in ("old", "new"), "a changed reply")
+
+    # Also with tools, reasoning and documents, where the app sends something else than the model wrote
+    def talk(path, body, key=ADMIN):
+        status, reply, _ = call("POST", path, {"model": "trial", "max_tokens": 50, **body}, key)
+        check(status == 200, "talk", (path, status, reply))
+        return reply
+
+    def stays(name, begin, go_on, rounds=10):
+        """Many conversations begin alike. Each one has to go on with its model."""
+        save([50, 50, 0])
+        begun = [begin() for _ in range(rounds)]
+        models = [reply["model"] for reply in begun]
+        check(4 <= models.count("s/old") <= 6, name + ": both begin", models)
+        after = [go_on(reply)["model"] for reply in begun]
+        check(after == models, name + ": each stays", (models, after))
+
+    chats = "/v1/chat/completions"
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}]
+    stays("tools", lambda: talk(chats, {"messages": question, "tools": tools, "tool_choice": "required"}),
+          lambda reply: talk(chats, {"tools": tools, "messages": question + [
+              reply["choices"][0]["message"], {"role": "tool", "tool_call_id": reply["choices"][0]["message"]["tool_calls"][0]["id"], "content": "Seen"}]}))
+    blocks = [{"name": "look", "input_schema": {"type": "object"}}]
+    thinking = {"type": "enabled", "budget_tokens": 1024}
+    stays("tools of Anthropic", lambda: talk("/v1/messages", {"messages": question[1:], "tools": blocks, "thinking": thinking}),
+          lambda reply: talk("/v1/messages", {"tools": blocks, "messages": question[1:] + [{"role": "assistant", "content": reply["content"]}, {
+              "role": "user", "content": [{"type": "tool_result", "tool_use_id": reply["content"][-1]["id"], "content": "Seen"}]}]}))
+    stays("reasoning", lambda: talk("/v1/messages", {"messages": question[1:], "thinking": thinking}),
+          lambda reply: talk("/v1/messages", {"messages": question[1:] + [{"role": "assistant", "content": reply["content"]}, {"role": "user", "content": "Go on"}]}))
+    stays("responses", lambda: talk("/v1/responses", {"input": "Hi", "instructions": "Be kind."}),
+          lambda reply: talk("/v1/responses", {"instructions": "Be brief.", "input": [{"role": "user", "content": "Hi"}, *reply["output"], {"role": "user", "content": "Go on"}]}))
+
+    def go_on(reply, **more):
+        return talk(chats, {"messages": question + [reply["choices"][0]["message"], {"role": "user", "content": "Go on"}], **more})
+    stays("stop words", lambda: talk(chats, {"messages": question, "stop": ["."]}), go_on)
+    status, made, _ = call("POST", "/api/v1/collections", {"name": "Papers", "embedding_model": "s/spare"}, ADMIN)
+    check(status == 201, "collection", made)
+    papers = made["collection"]["id"]
+    status, reply, _ = call("POST", f"/api/v1/collections/{papers}/documents", {"name": "One", "text": "Snails are slow. " * 20}, ADMIN)
+    check(status == 201, "document", reply)
+    stays("documents", lambda: talk(chats, {"messages": question, "collection": papers}), lambda reply: go_on(reply, collection=papers))
+    check(call("DELETE", f"/api/v1/collections/{papers}", key=ADMIN)[0] == 200, "delete the collection")
+
+    # Texts of a program begin alike, and each one counts
+    save([80, 20, 0])
+    text = "Classify this ticket as urgent or not urgent. Answer with one word only. The ticket is: "
+    used = [talk("/v1/completions", {"prompt": text + str(i)})["model"] for i in range(20)]
+    check(3 <= used.count("s/new") <= 5, "completions are split", used)
+
+    # A route that begins to split leaves its conversations where they are
+    status, reply, _ = save(None, models=("s/old", "s/new"), mode="order")
+    begun = [talk(chats, {"messages": [{"role": "user", "content": f"Question {i}"}]}) for i in range(6)]
+    save([10, 90, 0])
+    after = [talk(chats, {"messages": [{"role": "user", "content": f"Question {i}"}, reply["choices"][0]["message"], {"role": "user", "content": "Go on"}]})["model"]
+             for i, reply in enumerate(begun)]
+    check(after == ["s/old"] * 6, "conversations from before stay", after)
 
     # No share any more: also conversations leave, and it only answers if the others cannot
     save([100, 0, 0])

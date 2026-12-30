@@ -191,6 +191,7 @@ ModelChoice choose_models(const ModelChoiceInput& input, const std::optional<Mod
     // A key that may use the route may use its models through it
     ModelChoice choice;
     choice.mode = route->mode;
+    choice.route = route->name;
     bool any_allowed = false;
     std::string names;
     for (size_t i = 0; i < route->models.size(); ++i) {

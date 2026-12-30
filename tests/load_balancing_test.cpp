@@ -1,3 +1,4 @@
+#include "snapllm/conversation.h"
 #include "snapllm/load_balancing.h"
 
 #include <iostream>
@@ -95,6 +96,28 @@ void check_fastest() {
     check(arrange(states, mode) == Models{"c", "a", "b"} && firsts(states)["b"] == 0, "fastest: failing last");
     states["b"].tried_ago = 9000;
     check(firsts(states)["b"] > 50, "fastest: but they get another chance too");
+}
+
+void check_conversations() {
+    using Chat = std::vector<ChatMessageData>;
+    const Chat asked{{"system", "Be kind."}, {"user", "Hi"}};
+    const uint64_t begun = conversation_beginnings("ann", asked).back();
+    /// Whether the app that sends `sent` back goes on with the conversation in which the model wrote `raw`.
+    const auto same = [&](const std::string& raw, const std::string& sent, const std::vector<std::string>& stops = {}) {
+        const auto hashes = conversation_beginnings("ann", {{"system", "Other tools."}, {"user", "Hi"}, {"assistant", sent}, {"user", "Go on"}});
+        return hashes.size() == 3 && hashes[0] == begun && hashes[1] == conversation_with_reply(begun, raw, stops);
+    };
+    check(same("Hello", "Hello") && !same("Hello", "Hallo") && same("", ""), "the reply counts");
+    check(same("\n Hello \n you\n", "Hello\nyou"), "blank space does not");
+    check(same("<think>Hm, hi.</think>\n\nHello", "Hello") && same("<think>\n\n</think>\n\nHello", "Hello") &&
+              same("<thinking>Hm</thinking>Hello", "<thinking>Hm</thinking>\nHello"), "nor does reasoning");
+    check(same("Hello you. STOP and more", "Hello you.", {"STOP"}) && !same("Hello you. STOP", "Hello you."), "stop sequences");
+    const std::string call = "\n```tool_call\n{\"name\": \"look\", \"input\": {\"a\":1,\"b\":\"x y\"}}\n```\n";
+    check(same("I look.\n<tool_call>{\"name\": \"look\", \"arguments\": {\"b\": \"x y\", \"a\": 1}}</tool_call> Done", "I look." + call), "tool calls");
+    check(!same("I look.", "I look." + call) && same(call + call, call), "only the first one, since apps may get no other");
+    check(conversation_beginnings("bob", asked).back() != begun, "each key has its own");
+    check(conversation_beginnings("ann", {{"system", "Be kind."}}).empty() && conversation_beginnings("ann", {}).empty(), "nothing asked");
+    check(conversation_beginnings("ann", {{"user", "Hi"}, {"assistant", "{"}}) == std::vector<uint64_t>{begun}, "the start of a reply");
 }
 
 void check_split() {
@@ -214,8 +237,6 @@ int main() {
     later.push_back({"assistant", "Fine"});
     check(placement.find(later, now) == "b", "longest beginning");
     check(placement.find(first, now) == "a", "same message again");
-    check(placement.find(first, now, true).empty() && placement.find(next, now, true) == "a" &&
-              placement.find(later, now, true) == "b" && placement.find({}, now, true).empty(), "only an earlier part");
     check(placement.find({{"system", "Be kind."}, {"user", "Hello"}}, now).empty(), "another chat");
     check(placement.find({{"system", "Be kind.user"}, {"", "Hi"}}, now).empty(), "borders between fields count");
     check(placement.find(later, now + ChatPlacement::kKeep + std::chrono::seconds(1)).empty(), "forgotten after a while");
@@ -238,6 +259,7 @@ int main() {
     check(typing.find(pieces_of_text("ann", "b" + code), now).empty(), "another text");
 
     check_split();
+    check_conversations();
     for (const auto mode : kRouteModes) {
         check(parse_route_mode(route_mode_name(mode)) == mode, "mode names");
     }
