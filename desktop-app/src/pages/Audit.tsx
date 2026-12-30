@@ -3,7 +3,7 @@
 // Who changed what, and which keys were refused
 // ============================================================================
 
-import { useDeferredValue, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Download, ScrollText, ShieldCheck } from 'lucide-react';
 import { checkAudit, getAudit, getAuditCsv, handleApiError, type AuditCheck, type AuditEntry, type AuditProblem } from '../lib/api';
@@ -89,9 +89,11 @@ const describe = ({ kind, entries, after }: AuditProblem): string => {
     changed: `${count(entries)} changed`,
     missing: `${count(entries)} missing`,
     order: `${count(entries)} copied or moved`,
-    restarted: 'The numbering starts again, so the log before may be incomplete',
+    restarted: 'The numbering starts again, so older entries may have been removed',
+    start: 'The file that says where the log begins is missing or was changed, so older entries may have been removed',
     unprotected: `${count(entries)} added without a checksum`,
   }[kind];
+  if (kind === 'start') return what;
   return `${what}, ${after ? `after ${new Date(after).toLocaleString()}` : 'at the beginning'}`;
 };
 
@@ -100,6 +102,14 @@ function CheckResult({ check, onClose }: { check: AuditCheck; onClose: () => voi
   const earlier = check.logs.reduce((sum, log) => sum + log.earlier, 0);
   const problems = check.logs.flatMap((log) => log.problems.map((problem) => ({ log: log.log, text: describe(problem) })));
   const more = check.logs.reduce((sum, log) => sum + log.problem_count, 0) - Math.min(problems.length, 10);
+  const since = check.logs[0]?.protected_since;
+  if (check.intact === null) {
+    return (
+      <Alert variant="warning" title="The log cannot be checked" onClose={onClose}>
+        The encryption key cannot be read, so new entries have no checksums. The output of the server has the reason.
+      </Alert>
+    );
+  }
   return (
     <Alert
       variant={check.intact ? 'success' : 'error'}
@@ -119,8 +129,8 @@ function CheckResult({ check, onClose }: { check: AuditCheck; onClose: () => voi
           <p>Somebody may have changed the files. A crash, a full disk or a new encryption key can also be the reason.</p>
         )}
         <p>
-          {count(total)} checked.
-          {earlier > 0 && ` ${count(earlier)} from an earlier version cannot be checked.`}
+          {count(total)} checked{since && `, protected since ${new Date(since).toLocaleString()}`}.
+          {earlier > 0 && ` ${count(earlier)} from before that cannot be checked.`}
           {check.logs[0]?.last_number > 0 && ` The last change has number ${check.logs[0].last_number.toLocaleString()}. Note it elsewhere to notice later if the end was cut off.`}
         </p>
       </div>
@@ -134,16 +144,24 @@ export default function Audit() {
   const [action, setAction] = useState('');
   const [outcome, setOutcome] = useState('');
   const [period, setPeriod] = useState('');
+  const [searched, setSearched] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setSearched(text.trim()), 300);  // Not for each letter
+    return () => clearTimeout(timer);
+  }, [text]);
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  midnight.setDate(midnight.getDate() - Number(period || 1) + 1);
   const search = {
-    text: useDeferredValue(text.trim()),
+    text: searched,
     action,
     result: outcome,
-    from: period ? new Date(Date.now() - (Number(period) - 1) * 86400000).toISOString().slice(0, 10) : '',
+    from: period ? `${midnight.toISOString().slice(0, 19)}Z` : '',
   };
   const filtered = Object.values(search).some(Boolean);
   const { data: entries, error, isLoading } = useQuery({
     queryKey: ['audit', limit, search],
-    queryFn: () => getAudit(Number(limit), search),
+    queryFn: ({ signal }) => getAudit(Number(limit), search, signal),
     refetchInterval: 15000,
     placeholderData: (previous) => previous,
   });

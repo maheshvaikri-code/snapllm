@@ -39,6 +39,7 @@ struct AuditProblem {
         Missing,      ///< Entries are gone, or could not be written
         Order,        ///< Copied or moved
         Restarted,    ///< The numbers begin again, so entries before may be gone
+        Start,        ///< Nobody knows where the log began, because the file that says so is gone or was changed
         Unprotected,  ///< Without a checksum, after entries that have one
     };
     Kind kind;
@@ -49,6 +50,8 @@ struct AuditProblem {
 struct AuditCheck {
     uint64_t good = 0;
     uint64_t earlier = 0;               ///< From before SnapLLM wrote checksums; nothing is known about them
+    std::string since;                  ///< When it began to write them
+    bool no_key = false;                ///< Nothing could be checked
     uint64_t last_number = 0;
     std::string last_time;
     std::vector<AuditProblem> problems; ///< The first 100
@@ -58,18 +61,22 @@ struct AuditCheck {
 /// One JSON object per line, in files that only their owner can read. The oldest
 /// file is removed when a new one is needed.
 ///
-/// Each entry has a number and a checksum made with a secret key. So a check notices entries that were
-/// changed, removed or added by somebody without that key. Only the end can be cut off unnoticed while
-/// the server is not running: compare the last number with one that you noted elsewhere.
+/// Each entry has a number and a checksum made with a secret key. A small file beside the log, with a checksum
+/// too, says where the log begins, and at an orderly stop where it ended. So a check notices entries that were
+/// changed, removed or added by somebody without that key. Two things need a look at what was noted elsewhere:
+/// an end that was cut off after a crash, and a log that was replaced as a whole, which then looks new.
 class AuditLog {
 public:
     static constexpr int kOldFiles = 4;
 
     /// Returns the key for the checksums, and may create it if asked to.
-    using KeySource = std::function<std::optional<encryption::Key>(bool create)>;
+    using KeySource = std::function<std::optional<encryption::Key>(bool create, std::string& error)>;
     using Filter = std::function<bool(const AuditEntry&)>;
 
     explicit AuditLog(std::filesystem::path path, KeySource key = {}, uintmax_t max_file_bytes = 5 * 1024 * 1024);
+    ~AuditLog();
+    AuditLog(const AuditLog&) = delete;
+    AuditLog& operator=(const AuditLog&) = delete;
 
     bool add(AuditEntry entry);
     /// The latest entries that fit, newest first.
@@ -79,16 +86,35 @@ public:
     AuditCheck check() const;
 
 private:
-    std::filesystem::path file(int age) const;
-    void find_end(const encryption::Key& key);
+    struct State {
+        std::string series;          ///< Entries with the same one are numbered together
+        std::string since;
+        uint64_t first = 1;          ///< Number of the oldest entry that is kept
+        uint64_t last = 0;           ///< There were at least so many
+        uint64_t earlier = 0;        ///< Entries without a checksum at the beginning
+        bool start_unknown = false;
+        bool restarted = false;
+    };
+
+    std::filesystem::path beside(const std::string& ending) const;
+    std::filesystem::path file(int age) const { return beside(age > 0 ? "." + std::to_string(age) : ""); }
+    /// Everything that is kept, the newest first. One of them only exists while files are renamed.
+    std::vector<std::filesystem::path> files() const;
+    bool load_key(bool create) const;
+    std::optional<State> read_state() const;
+    void save_state();
+    void begin();
+    void start_new_file();
 
     std::filesystem::path path_;
     KeySource key_;
     uintmax_t max_file_bytes_;
     mutable std::mutex mutex_;
-    bool started_ = false;       ///< Whether the two below are known
-    std::string series_;         ///< Entries with the same one are numbered together
-    uint64_t last_number_ = 0;
+    mutable std::optional<encryption::Key> secret_;
+    mutable bool key_problem_reported_ = false;
+    bool started_ = false;       ///< Whether the state is known
+    State state_;
+    bool state_saved_ = false;
     bool torn_ = true;           ///< The file may end in the middle of a line
 };
 

@@ -808,8 +808,12 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
     // Each log has a key of its own, so that entries cannot be moved from one to the other
-    audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log", [this](bool create) { return secrets_->derive("audit log", create); });
-    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log", [this](bool create) { return secrets_->derive("log of tool calls", create); });
+    audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log", [this](bool create, std::string& error) {
+        return secrets_->derive("audit log", create, error);
+    });
+    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log", [this](bool create, std::string& error) {
+        return secrets_->derive("log of tool calls", create, error);
+    });
     speech_ = std::make_unique<SpeechEngine>();
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);

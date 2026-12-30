@@ -1560,30 +1560,32 @@ export interface AuditSearch {
   /** For example key.create, or key for all that begin with it */
   action?: string;
   result?: string;
-  /** First day in UTC, as 2026-01-31 */
+  /** Time in UTC, as 2026-01-31T08:00:00Z */
   from?: string;
 }
 
 const auditParams = (search: AuditSearch) => Object.fromEntries(Object.entries(search).filter(([, value]) => value));
 
-export const getAudit = async (limit: number, search: AuditSearch = {}): Promise<AuditEntry[]> =>
-  (await api.get('/audit', { params: { limit, ...auditParams(search) } })).data.entries;
+export const getAudit = async (limit: number, search: AuditSearch = {}, signal?: AbortSignal): Promise<AuditEntry[]> =>
+  (await api.get('/audit', { params: { limit, ...auditParams(search) }, signal })).data.entries;
 
 export const getAuditCsv = async (search: AuditSearch): Promise<Blob> =>
   (await api.get('/audit', { params: { format: 'csv', ...auditParams(search) }, responseType: 'blob' })).data;
 
 export interface AuditProblem {
-  kind: 'changed' | 'missing' | 'order' | 'restarted' | 'unprotected';
+  kind: 'changed' | 'missing' | 'order' | 'restarted' | 'start' | 'unprotected';
   entries: number;
   after: string | null;
 }
 
 export interface AuditCheck {
-  intact: boolean;
+  /** Null if the encryption key cannot be read */
+  intact: boolean | null;
   logs: {
     log: 'changes' | 'tools';
     good: number;
     earlier: number;
+    protected_since: string | null;
     last_number: number;
     last_time: string | null;
     problems: AuditProblem[];

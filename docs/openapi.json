@@ -3763,8 +3763,8 @@
             "description": "With `format=csv`, all entries if it is missing",
             "schema": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}
           },
-          {"name": "from", "in": "query", "description": "First day, in UTC", "schema": {"type": "string", "format": "date"}},
-          {"name": "to", "in": "query", "description": "Last day, in UTC", "schema": {"type": "string", "format": "date"}},
+          {"name": "from", "in": "query", "description": "First day in UTC, or a time such as `2026-01-31T08:00:00Z`", "schema": {"type": "string"}},
+          {"name": "to", "in": "query", "description": "Last day in UTC, or a time", "schema": {"type": "string"}},
           {
             "name": "action",
             "in": "query",
@@ -3825,7 +3825,7 @@
                   "required": ["status", "intact", "logs"],
                   "properties": {
                     "status": {"const": "success"},
-                    "intact": {"type": "boolean"},
+                    "intact": {"type": ["boolean", "null"], "description": "Null if the encryption key cannot be read"},
                     "logs": {"type": "array", "items": {"$ref": "#/components/schemas/AuditCheck"}}
                   }
                 }
@@ -7985,11 +7985,12 @@
       },
       "AuditCheck": {
         "type": "object",
-        "required": ["log", "good", "earlier", "last_number", "last_time", "problems", "problem_count"],
+        "required": ["log", "good", "earlier", "protected_since", "last_number", "last_time", "problems", "problem_count"],
         "properties": {
           "log": {"enum": ["changes", "tools"], "description": "Changes and refused keys, or used tools"},
           "good": {"type": "integer", "description": "Entries that are as they were written"},
           "earlier": {"type": "integer", "description": "Entries of a version of SnapLLM without checksums"},
+          "protected_since": {"type": ["string", "null"], "format": "date-time", "description": "When the checksums begin. Note it elsewhere, since a log that was replaced as a whole looks new"},
           "last_number": {"type": "integer", "description": "Note it elsewhere to notice later if the end was cut off"},
           "last_time": {"type": ["string", "null"], "format": "date-time"},
           "problems": {
@@ -7999,7 +8000,7 @@
               "type": "object",
               "required": ["kind", "entries", "after"],
               "properties": {
-                "kind": {"enum": ["changed", "missing", "order", "restarted", "unprotected"]},
+                "kind": {"enum": ["changed", "missing", "order", "restarted", "start", "unprotected"]},
                 "entries": {"type": "integer"},
                 "after": {"type": ["string", "null"], "format": "date-time", "description": "Time of the last good entry before it"}
               }

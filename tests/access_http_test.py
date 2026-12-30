@@ -441,7 +441,8 @@ def check_hardening(server):
     check(len(search("text=" + created)) == 1, "search for a request")
     today = time.strftime("%Y-%m-%d", time.gmtime())
     check(search("to=2020-01-01") == [] and len(search("from=" + today + "&limit=1")) == 1, "search by date", today)
-    for bad in ("from=yesterday", "from=2026-02-01&to=2026-01-01", "result=good", "format=xml", "text=" + "x" * 201):
+    check(search("from=" + today + "T00:00:00Z&to=" + today + "T00:00:00Z") == [] or time.strftime("%H%M", time.gmtime()) < "0010", "search by time")
+    for bad in ("from=yesterday", "from=" + today + "T00:00", "from=" + today + "%2000:00:00Z",  "from=2026-02-01&to=2026-01-01", "result=good", "format=xml", "text=" + "x" * 201):
         check(search(bad) == 400, "wrong search", bad)
     status, table, headers = call("GET", "/api/v1/audit?format=csv&action=key", key=ADMIN)
     rows = list(csv.reader(io.StringIO(table.decode() if isinstance(table, bytes) else table)))
@@ -460,8 +461,15 @@ def check_hardening(server):
     changed = call("GET", "/api/v1/audit/check", key=ADMIN)[1]
     check(not changed["intact"] and changed["logs"][0]["problem_count"] == 1 and changed["logs"][0]["problems"][0]["kind"] == "changed" and
           changed["logs"][0]["problems"][0]["entries"] == 1, "a changed entry is noticed", changed)
+    audit_file.write_bytes(b"".join(original.splitlines(True)[3:]))
+    changed = call("GET", "/api/v1/audit/check", key=ADMIN)[1]["logs"][0]["problems"]
+    check([(p["kind"], p["entries"]) for p in changed] == [("missing", 3)], "the beginning is gone", changed)
     audit_file.write_bytes(original)
-    check(call("GET", "/api/v1/audit/check", key=ADMIN)[1]["intact"], "intact again")
+    checked = call("GET", "/api/v1/audit/check", key=ADMIN)[1]
+    check(checked["intact"] is True and checked["logs"][0]["protected_since"].startswith("20"), "intact again")
+    with ThreadPoolExecutor(8) as pool:
+        codes = set(pool.map(lambda _: call("GET", "/api/v1/audit/check", key=ADMIN)[0], range(24)))
+    check(codes <= {200, 429} and 200 in codes, "many checks at once", codes)
 
     # Wrong keys are slowed down, but nobody can lock out the right one
     for _ in range(30):

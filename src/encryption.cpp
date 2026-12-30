@@ -179,8 +179,7 @@ std::optional<std::string> SecretBox::open(std::string_view sealed, std::string_
     return encryption::open(*key_, *data, context);
 }
 
-std::optional<Key> SecretBox::derive(std::string_view purpose, bool create) {
-    std::string error;
+std::optional<Key> SecretBox::derive(std::string_view purpose, bool create, std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!load(create, error)) return std::nullopt;
     Key key;

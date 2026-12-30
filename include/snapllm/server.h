@@ -247,7 +247,7 @@ private:
     std::mutex backup_mutex_;          // One at a time: each needs 64 MB
     ChatPlacement placement_;
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
-    std::mutex audit_read_mutex_;      ///< One search of all files at a time
+    std::timed_mutex audit_read_mutex_;      ///< One search of all files at a time
     std::unique_ptr<AuditLog> audit_log_;
     /// Programs can use tools very often, which must not push out the entries about changes
     std::unique_ptr<AuditLog> tool_log_;
@@ -445,6 +445,7 @@ private:
     void handle_key_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void handle_usage(const httplib::Request& req, httplib::Response& res);
     void handle_audit(const httplib::Request& req, httplib::Response& res);
+    void audit_busy(httplib::Response& res);
     void handle_audit_check(const httplib::Request& req, httplib::Response& res);
     void handle_saved_replies(const httplib::Request& req, httplib::Response& res);
     void handle_saved_replies_clear(const httplib::Request& req, httplib::Response& res);

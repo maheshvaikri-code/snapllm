@@ -16,7 +16,8 @@
   it a new secret, and the old one can work for some more time, so that apps change without a break. Alerts tell
   before a key ends, and when one is used from another address. Earlier versions of SnapLLM do not read the key file
   as long as a key has such a limit, because they would ignore it.
-- Search the audit log by person, subject, result and period, and export it as CSV. Its entries have checksums now, and Check for tampering on the Audit Log page finds entries that were changed, removed or added.
+- Search the audit log by person, subject, result and period, and export it as CSV. Its entries have checksums, and Check for
+  tampering on the Audit Log page finds entries that were changed, removed or added.
 - Add SCIM: login providers such as Okta and Microsoft Entra report who has left. These people lose their sessions and personal keys
   at once, and their batches wait. Turn it on under When somebody leaves on the Single Sign-On page. Earlier versions of SnapLLM do not
   read the sign-on settings then, because they would let these people in.

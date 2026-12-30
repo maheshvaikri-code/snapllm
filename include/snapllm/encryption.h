@@ -63,7 +63,7 @@ public:
     std::optional<std::string> seal(std::string_view plain, std::string_view context, std::string& error);
     std::optional<std::string> open(std::string_view sealed, std::string_view context);
     /// Another key for one purpose, made from the key of this computer. Says nothing about that key.
-    std::optional<Key> derive(std::string_view purpose, bool create);
+    std::optional<Key> derive(std::string_view purpose, bool create, std::string& error);
 
 private:
     bool load(bool create, std::string& error);

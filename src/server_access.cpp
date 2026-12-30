@@ -14,6 +14,10 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <limits>
+#include <mutex>
+#include <string_view>
 #include <unordered_map>
 
 namespace snapllm {
@@ -725,7 +729,25 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     res.set_content(text.take(), "text/plain; version=0.0.4; charset=utf-8");
 }
 
-static constexpr size_t kMaxAuditExport = 200000;  // More than the files can have
+/// A day, or a time in UTC such as 2026-01-31T08:00:00Z.
+static bool is_day_or_time(const std::string& text) {
+    if (!UsageStore::is_date(text.substr(0, 10))) return false;
+    if (text.size() == 10) return true;
+    static constexpr std::string_view kShape = "T00:00:00Z";
+    if (text.size() != 10 + kShape.size()) return false;
+    for (size_t i = 0; i < kShape.size(); ++i) {
+        const char c = text[10 + i];
+        if (kShape[i] == '0' ? c < '0' || c > '9' : c != kShape[i]) return false;
+    }
+    return true;
+}
+
+/// Searches read all files, so they must not take all threads while chats are waiting.
+void SnapLLMServer::audit_busy(httplib::Response& res) {
+    res.set_header("Retry-After", "2");
+    send_error(res, "Another search of the audit log is still running. Try again shortly", "rate_limit_error", 429);
+}
+static constexpr auto kAuditWait = std::chrono::seconds(2);
 
 static const char* audit_result(int status) {
     return status < 400 ? "done" : status == 401 || status == 403 || status == 429 ? "refused" : "failed";
@@ -750,12 +772,12 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
     }
     const std::string format = req.has_param("format") ? req.get_param_value("format") : "json";
     if (format != "json" && format != "csv") return send_error(res, "'format' must be json or csv");
-    if (format == "csv" && !req.has_param("limit")) limit = kMaxAuditExport;
+    if (format == "csv" && !req.has_param("limit")) limit = (std::numeric_limits<size_t>::max)();
 
     const std::string from = req.get_param_value("from");
     const std::string to = req.get_param_value("to");
-    if ((!from.empty() && !UsageStore::is_date(from)) || (!to.empty() && !UsageStore::is_date(to)) || (!from.empty() && !to.empty() && from > to)) {
-        return send_error(res, "'from' and 'to' must be dates like 2026-01-31, in that order");
+    if ((!from.empty() && !is_day_or_time(from)) || (!to.empty() && !is_day_or_time(to)) || (!from.empty() && !to.empty() && from > to)) {
+        return send_error(res, "'from' and 'to' must be dates like 2026-01-31, or times like 2026-01-31T08:00:00Z, in that order");
     }
     const std::string result = req.get_param_value("result");
     if (!result.empty() && result != "done" && result != "refused" && result != "failed") {
@@ -772,8 +794,8 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
         return known->second;
     };
     const auto fits = [&](const AuditEntry& entry) {
-        const std::string date = entry.time.substr(0, 10);
-        if ((!from.empty() && date < from) || (!to.empty() && date > to)) return false;
+        // Times sort like texts, and a day comes before all times in it
+        if ((!from.empty() && entry.time < from) || (!to.empty() && entry.time.substr(0, to.size()) > to)) return false;
         // "key" stands for key.create, key.delete and so on
         if (!action.empty() && entry.action != action && entry.action.rfind(action + ".", 0) != 0) return false;
         if (!result.empty() && result != audit_result(entry.status)) return false;
@@ -784,8 +806,8 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
         return false;
     };
     const bool filtered = !from.empty() || !to.empty() || !result.empty() || !action.empty() || !text.empty();
-    std::unique_lock<std::mutex> lock(audit_read_mutex_, std::defer_lock);
-    if (filtered || format == "csv") lock.lock();
+    std::unique_lock<std::timed_mutex> lock(audit_read_mutex_, std::defer_lock);
+    if ((filtered || format == "csv") && !lock.try_lock_for(kAuditWait)) return audit_busy(res);
     const auto found = AuditLog::latest_of(*audit_log_, *tool_log_, limit, filtered ? AuditLog::Filter(fits) : AuditLog::Filter());
 
     if (format == "csv") {
@@ -816,13 +838,15 @@ void SnapLLMServer::handle_audit_check(const httplib::Request&, httplib::Respons
             case AuditProblem::Kind::Missing: return "missing";
             case AuditProblem::Kind::Order: return "order";
             case AuditProblem::Kind::Restarted: return "restarted";
+            case AuditProblem::Kind::Start: return "start";
             case AuditProblem::Kind::Unprotected: break;
         }
         return "unprotected";
     };
-    std::lock_guard<std::mutex> lock(audit_read_mutex_);
+    const std::unique_lock<std::timed_mutex> lock(audit_read_mutex_, kAuditWait);
+    if (!lock) return audit_busy(res);
     json logs = json::array();
-    bool intact = true;
+    json intact = true;
     for (const auto* log : {audit_log_.get(), tool_log_.get()}) {
         const auto check = log->check();
         json problems = json::array();
@@ -830,8 +854,10 @@ void SnapLLMServer::handle_audit_check(const httplib::Request&, httplib::Respons
             problems.push_back({{"kind", kind_name(problem.kind)}, {"entries", problem.count},
                                 {"after", problem.after.empty() ? json(nullptr) : json(problem.after)}});
         }
-        intact = intact && check.problem_count == 0;
+        if (check.no_key) intact = nullptr;  // Nobody knows
+        else if (check.problem_count > 0 && !intact.is_null()) intact = false;
         logs.push_back({{"log", log == audit_log_.get() ? "changes" : "tools"}, {"good", check.good}, {"earlier", check.earlier},
+                        {"protected_since", check.since.empty() ? json(nullptr) : json(check.since)},
                         {"last_number", check.last_number}, {"last_time", check.last_time.empty() ? json(nullptr) : json(check.last_time)},
                         {"problems", std::move(problems)}, {"problem_count", check.problem_count}});
     }
