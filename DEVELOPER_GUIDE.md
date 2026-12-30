@@ -243,9 +243,10 @@ The Dashboard sums up the last 30 days under **Token economics**:
 
 | Number | How it is calculated |
 |--------|----------------------|
-| Cloud costs | Sum of `cost`. The forecast divides it by the days since the first request of these 30 days, and needs 3 days |
+| Cloud costs | Sum of `cost`. The forecast uses the pace of the last 7 full days, or of the days since the first cost, and needs 3 |
 | Input reused | `cached_tokens` divided by `input_tokens` |
-| Saved by your own models | Tokens of all models without costs, at the price that you enter. Without `cached_tokens`, because providers charge little for them, and without electricity |
+| Handled by your own models | Share of the tokens that no cloud provider received. Free models of a cloud provider are not your own |
+| Saved by your own models | Tokens of your own models at the price that you enter. Without `cached_tokens`, because providers charge little for them, without models for search and ranking, which cost far less in the cloud than chat models, and without electricity |
 
 The price to compare with stays in the browser. SnapLLM does not suggest one, because prices change.
 

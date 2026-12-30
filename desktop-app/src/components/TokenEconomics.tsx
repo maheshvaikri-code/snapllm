@@ -1,11 +1,11 @@
 // What tokens cost, and what your own models save
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { getUsage } from '../lib/api';
+import { getUsage, listServers } from '../lib/api';
 import {
-  compactNumber, costAt, dollars, groupUsage, percent, tokenEconomics, tokensOf, type ComparisonPrice,
+  compactNumber, costAt, dollars, exactDollars, groupUsage, percent, tokenEconomics, tokensOf, type ComparisonPrice,
 } from '../lib/usage';
 import Stat from './Stat';
 import { UsageTable } from './UsageCharts';
@@ -31,9 +31,20 @@ export default function TokenEconomics() {
   const [editing, setEditing] = useState(false);
   const [by, setBy] = useState<'model' | 'key'>('model');
   const { data } = useQuery({ queryKey: ['usage', DAYS], queryFn: () => getUsage(DAYS), refetchInterval: 60_000, retry: false });
-  if (!data || data.rows.length === 0) return null;
+  // Without the list, models that have cost money still count as cloud models
+  const { data: servers, isPending } = useQuery({ queryKey: ['servers'], queryFn: listServers, retry: false });
+  const priceButton = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !editing) priceButton.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+  if (!data || isPending) return null;
 
-  const { total, cloud, own, costPerMillion, costIn30Days } = tokenEconomics(data.rows, data.to);
+  const cloudServers = (servers?.servers ?? []).filter((server) => server.cloud).map((server) => server.name);
+  const { total, cloud, own, ownChats, costPerMillion, costIn30Days } = tokenEconomics(data.rows, data.to, cloudServers);
+  if (tokensOf(total) === 0 && total.cost === 0) return null;  // Only pictures, or nothing at all
+  const saved = price && dollars(costAt(ownChats, price));
   const groups = groupUsage(data.rows, by);
   if (cloud.cost > 0) groups.sort((a, b) => b.cost - a.cost || tokensOf(b) - tokensOf(a));
 
@@ -64,19 +75,21 @@ export default function TokenEconomics() {
         <Stat
           label="Cloud costs"
           value={dollars(cloud.cost)}
-          note={costIn30Days !== null ? `About ${dollars(costIn30Days)} in ${DAYS} days at this pace`
-            : cloud.cost > 0 ? 'A forecast needs 3 days' : 'Nothing was sent to paid models'}
+          note={costIn30Days !== null ? `About ${dollars(costIn30Days)} in ${DAYS} days at the current pace`
+            : cloud.cost > 0 ? 'A forecast needs 3 full days'
+              : cloud.requests > 0 ? 'Only free cloud models were used' : 'No cloud model was used'}
         />
         <Stat
           label="Input reused"
           value={percent(total.cached_tokens, total.input_tokens)}
-          note={`${compactNumber(total.cached_tokens)} tokens were still loaded`}
+          note={`${compactNumber(total.cached_tokens)} tokens were not read again`}
         />
-        {price
-          ? <Stat label="Saved by your own models" value={dollars(costAt(own, price))} note="Estimate, with the price below" />
-          : <Stat label="Answered by your own models" value={percent(tokensOf(own), tokensOf(total))} note="Of all tokens" />}
+        {saved
+          ? <Stat label="Saved by your own models" value={saved} note="Estimate, with the price below" />
+          : <Stat label="Handled by your own models" value={percent(tokensOf(own), tokensOf(total))} note="Of all tokens" />}
       </div>
 
+      <p role="status" className="sr-only">{saved && `Your own models saved about ${saved}`}</p>
       <Card className="p-4">
         {editing
           ? <PriceForm price={price} onSave={save} onCancel={() => setEditing(false)} />
@@ -84,10 +97,10 @@ export default function TokenEconomics() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-surface-600 dark:text-surface-400">
                 {price
-                  ? <>Compared with a cloud model for {dollars(price.input)} per million tokens read and {dollars(price.output)} per million written. Tokens that were still loaded are not counted. Electricity is not included.</>
+                  ? <>Compared with a cloud model for {exactDollars(price.input)} per million tokens read and {exactDollars(price.output)} per million written. Reused input and models for search and ranking are not counted. Electricity is not included.</>
                   : 'What would your own models have cost in the cloud? Enter the price of a model to compare with.'}
               </p>
-              <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>{price ? 'Change price' : 'Enter a price'}</Button>
+              <Button ref={priceButton} variant="secondary" size="sm" onClick={() => setEditing(true)}>{price ? 'Change price' : 'Enter a price'}</Button>
             </div>
           )}
       </Card>
@@ -123,6 +136,7 @@ function PriceForm({ price, onSave, onCancel }: {
   const [output, setOutput] = useState(price ? String(price.output) : '');
   const next = { input: Number(input), output: Number(output) };
   const valid = input.trim() !== '' && output.trim() !== '' && isPrice(next.input) && isPrice(next.output);
+  const problem = (text: string) => (text.trim() !== '' && !isPrice(Number(text)) ? 'From 0 to 10,000' : undefined);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (valid) onSave(next);
@@ -132,12 +146,14 @@ function PriceForm({ price, onSave, onCancel }: {
       <p className="text-sm text-surface-600 dark:text-surface-400">
         Copy the prices from the price list of a provider, in US dollars per million tokens. They stay in this browser and change no bill or limit.
       </p>
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="w-40"><Input label="Tokens read" type="number" min="0" max="10000" step="any" value={input} onChange={(e) => setInput(e.target.value)} autoFocus /></div>
-        <div className="w-40"><Input label="Tokens written" type="number" min="0" max="10000" step="any" value={output} onChange={(e) => setOutput(e.target.value)} /></div>
-        <Button type="submit" disabled={!valid}>Compare</Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
-        {price && <Button type="button" variant="ghost" onClick={() => onSave(null)}>Remove price</Button>}
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="w-40"><Input label="Tokens read" type="number" min="0" max="10000" step="any" value={input} onChange={(e) => setInput(e.target.value)} error={problem(input)} autoFocus /></div>
+        <div className="w-40"><Input label="Tokens written" type="number" min="0" max="10000" step="any" value={output} onChange={(e) => setOutput(e.target.value)} error={problem(output)} /></div>
+        <div className="flex flex-wrap gap-3 sm:pt-7">
+          <Button type="submit" disabled={!valid}>Compare</Button>
+          <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+          {price && <Button type="button" variant="ghost" onClick={() => onSave(null)}>Remove price</Button>}
+        </div>
       </div>
     </form>
   );
