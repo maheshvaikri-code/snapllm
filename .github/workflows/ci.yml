@@ -146,11 +146,7 @@ jobs:
       - name: Build
         run: cmake --build build_cpu -j 2
       - name: Verify CPU requirements
-        run: |
-          if objdump -d build_cpu/bin/snapllm | grep -q '%zmm'; then
-            echo "The binary uses AVX-512, which many CPUs do not have" >&2
-            exit 1
-          fi
+        run: bash scripts/check_cpu_requirements.sh build_cpu
       - name: Check https
         run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
       - name: Check https on Fedora
