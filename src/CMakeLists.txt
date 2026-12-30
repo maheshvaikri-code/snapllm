@@ -418,8 +418,9 @@ if(BUILD_TESTING)
     add_executable(snapllm_audit_log_test
         ${CMAKE_SOURCE_DIR}/tests/audit_log_test.cpp
         audit_log.cpp
+        server_limits.cpp
     )
-    target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security)
+    target_link_libraries(snapllm_audit_log_test PRIVATE snapllm_server_security snapllm_encryption)
     add_executable(snapllm_answer_format_test
         ${CMAKE_SOURCE_DIR}/tests/answer_format_test.cpp
         answer_format.cpp

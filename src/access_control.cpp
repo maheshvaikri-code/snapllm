@@ -183,19 +183,6 @@ ApiKey key_from_json(const json& item) {
     return key;
 }
 
-std::string csv_field(std::string text) {
-    if (!text.empty() && std::string("=+-@\t\r").find(text.front()) != std::string::npos) {
-        text.insert(text.begin(), '\'');
-    }
-    if (text.find_first_of(",\"\r\n") == std::string::npos) return text;
-    std::string quoted = "\"";
-    for (const char character : text) {
-        if (character == '"') quoted += '"';
-        quoted += character;
-    }
-    return quoted + '"';
-}
-
 constexpr const char* kRoleNames[] = {"rejected", "user", "viewer", "operator", "admin"};
 
 bool starts_with(std::string_view text, std::string_view start) { return text.substr(0, start.size()) == start; }
@@ -257,7 +244,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     static constexpr std::string_view kEveryone[] = {
         "/api", "/api/v1/me", "/v1/models", "/api/v1/models", "/api/v1/models/", "/api/v1/usage"};
     static constexpr std::string_view kViewers[] = {
-        "/api/v1/audit", "/api/v1/config/recommendations", "/api/v1/contexts/stats", "/api/v1/metrics", "/api/v1/models/cache/stats",
+        "/api/v1/audit", "/api/v1/audit/check", "/api/v1/config/recommendations", "/api/v1/contexts/stats", "/api/v1/metrics", "/api/v1/models/cache/stats",
         "/api/v1/routes", "/api/v1/saved-replies", "/api/v1/server/metrics", "/api/v1/servers"};
     static constexpr std::string_view kOperators[] = {
         "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
@@ -1061,6 +1048,19 @@ void UsageStore::write_loop() {
         flush();
         lock.lock();
     }
+}
+
+std::string csv_field(std::string text) {
+    if (!text.empty() && std::string("=+-@\t\r").find(text.front()) != std::string::npos) {
+        text.insert(text.begin(), '\'');
+    }
+    if (text.find_first_of(",\"\r\n") == std::string::npos) return text;
+    std::string quoted = "\"";
+    for (const char character : text) {
+        if (character == '"') quoted += '"';
+        quoted += character;
+    }
+    return quoted + '"';
 }
 
 std::string usage_csv(const std::vector<UsageRow>& rows,

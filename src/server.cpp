@@ -805,10 +805,15 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     api_keys_ = std::make_unique<ApiKeyStore>(access_dir / "keys.json");
     usage_ = std::make_unique<UsageStore>(access_dir / "usage.json");
     routes_ = std::make_unique<ModelRouteStore>(access_dir / "routes.json");
-    audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log");
-    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log");
     instance_id_ = security::generate_api_key().substr(0, 16);
     secrets_ = std::make_unique<encryption::SecretBox>(access_dir);
+    // Each log has a key of its own, so that entries cannot be moved from one to the other
+    audit_log_ = std::make_unique<AuditLog>(access_dir / "audit.log", [this](bool create, std::string& error) {
+        return secrets_->derive("audit log", create, error);
+    });
+    tool_log_ = std::make_unique<AuditLog>(access_dir / "tool_calls.log", [this](bool create, std::string& error) {
+        return secrets_->derive("log of tool calls", create, error);
+    });
     speech_ = std::make_unique<SpeechEngine>();
     remote_ = std::make_unique<RemoteServers>(access_dir / "servers.json", *secrets_, instance_id_,
                                               config_.timeout_seconds);
@@ -2812,6 +2817,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/audit", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_audit(req, res);
+    });
+    svr_->Get("/api/v1/audit/check", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_audit_check(req, res);
     });
     svr_->Get("/api/v1/usage", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;

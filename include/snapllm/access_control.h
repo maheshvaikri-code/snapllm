@@ -317,7 +317,9 @@ private:
     std::thread writer_;
 };
 
-/// CSV with a header line. Text that a spreadsheet could run as a formula is quoted.
+/// A field of a CSV file, changed so that no spreadsheet runs it as a formula.
+std::string csv_field(std::string text);
+/// CSV with a header line.
 std::string usage_csv(const std::vector<UsageRow>& rows,
                       const std::function<std::string(const std::string&)>& key_name,
                       const std::function<std::string(const std::string&)>& team_name);

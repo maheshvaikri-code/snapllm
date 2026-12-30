@@ -101,6 +101,12 @@ std::optional<std::string> open(const Key& key, std::string_view sealed, std::st
     return plain;
 }
 
+std::string checksum(const Key& key, std::string_view text) {
+    std::string result(32, '\0');
+    crypto_blake2b_keyed(reinterpret_cast<uint8_t*>(result.data()), result.size(), key.bytes.data(), key.bytes.size(), bytes(text), text.size());
+    return result;
+}
+
 std::optional<Key> key_from_passphrase(std::string_view passphrase, std::string_view salt,
                                        PassphraseCost cost) {
     // The cost can come from a file, which must not use up the memory or time
@@ -171,6 +177,14 @@ std::optional<std::string> SecretBox::open(std::string_view sealed, std::string_
     std::lock_guard<std::mutex> lock(mutex_);
     if (!data || !load(false, error)) return std::nullopt;
     return encryption::open(*key_, *data, context);
+}
+
+std::optional<Key> SecretBox::derive(std::string_view purpose, bool create, std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!load(create, error)) return std::nullopt;
+    Key key;
+    crypto_blake2b_keyed(key.bytes.data(), key.bytes.size(), key_->bytes.data(), key_->bytes.size(), bytes(purpose), purpose.size());
+    return key;
 }
 
 }  // namespace snapllm::encryption

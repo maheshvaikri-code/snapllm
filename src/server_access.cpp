@@ -14,6 +14,10 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <limits>
+#include <mutex>
+#include <string_view>
 #include <unordered_map>
 
 namespace snapllm {
@@ -725,6 +729,35 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     res.set_content(text.take(), "text/plain; version=0.0.4; charset=utf-8");
 }
 
+/// A day, or a time in UTC such as 2026-01-31T08:00:00Z.
+static bool is_day_or_time(const std::string& text) {
+    if (!UsageStore::is_date(text.substr(0, 10))) return false;
+    if (text.size() == 10) return true;
+    static constexpr std::string_view kShape = "T00:00:00Z";
+    if (text.size() != 10 + kShape.size()) return false;
+    for (size_t i = 0; i < kShape.size(); ++i) {
+        const char c = text[10 + i];
+        if (kShape[i] == '0' ? c < '0' || c > '9' : c != kShape[i]) return false;
+    }
+    return true;
+}
+
+/// Searches read all files, so they must not take all threads while chats are waiting.
+void SnapLLMServer::audit_busy(httplib::Response& res) {
+    res.set_header("Retry-After", "2");
+    send_error(res, "Another search of the audit log is still running. Try again shortly", "rate_limit_error", 429);
+}
+static constexpr auto kAuditWait = std::chrono::seconds(2);
+
+static const char* audit_result(int status) {
+    return status < 400 ? "done" : status == 401 || status == 403 || status == 429 ? "refused" : "failed";
+}
+
+static std::string lower_case(std::string text) {
+    for (char& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return text;
+}
+
 void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response& res) {
     size_t limit = 100;
     if (req.has_param("limit")) {
@@ -737,15 +770,98 @@ void SnapLLMServer::handle_audit(const httplib::Request& req, httplib::Response&
             return;
         }
     }
+    const std::string format = req.has_param("format") ? req.get_param_value("format") : "json";
+    if (format != "json" && format != "csv") return send_error(res, "'format' must be json or csv");
+    if (format == "csv" && !req.has_param("limit")) limit = (std::numeric_limits<size_t>::max)();
+
+    const std::string from = req.get_param_value("from");
+    const std::string to = req.get_param_value("to");
+    if ((!from.empty() && !is_day_or_time(from)) || (!to.empty() && !is_day_or_time(to)) || (!from.empty() && !to.empty() && from > to)) {
+        return send_error(res, "'from' and 'to' must be dates like 2026-01-31, or times like 2026-01-31T08:00:00Z, in that order");
+    }
+    const std::string result = req.get_param_value("result");
+    if (!result.empty() && result != "done" && result != "refused" && result != "failed") {
+        return send_error(res, "'result' must be done, refused or failed");
+    }
+    const std::string action = req.get_param_value("action");
+    const std::string text = lower_case(req.get_param_value("text"));
+    if (action.size() > 100 || text.size() > 200) return send_error(res, "'action' or 'text' is too long");
+
+    std::unordered_map<std::string, std::string> names;  // A search can look at many entries of the same person
+    const auto name_of = [&](const std::string& id) -> const std::string& {
+        auto known = names.find(id);
+        if (known == names.end()) known = names.emplace(id, id.empty() ? "" : caller_name(id)).first;
+        return known->second;
+    };
+    const auto fits = [&](const AuditEntry& entry) {
+        // Times sort like texts, and a day comes before all times in it
+        if ((!from.empty() && entry.time < from) || (!to.empty() && entry.time.substr(0, to.size()) > to)) return false;
+        // "key" stands for key.create, key.delete and so on
+        if (!action.empty() && entry.action != action && entry.action.rfind(action + ".", 0) != 0) return false;
+        if (!result.empty() && result != audit_result(entry.status)) return false;
+        if (text.empty()) return true;
+        for (const auto* field : {&entry.action, &entry.target, &entry.actor, &name_of(entry.actor), &entry.address, &entry.request_id}) {
+            if (lower_case(*field).find(text) != std::string::npos) return true;
+        }
+        return false;
+    };
+    const bool filtered = !from.empty() || !to.empty() || !result.empty() || !action.empty() || !text.empty();
+    std::unique_lock<std::timed_mutex> lock(audit_read_mutex_, std::defer_lock);
+    if ((filtered || format == "csv") && !lock.try_lock_for(kAuditWait)) return audit_busy(res);
+    const auto found = AuditLog::latest_of(*audit_log_, *tool_log_, limit, filtered ? AuditLog::Filter(fits) : AuditLog::Filter());
+
+    if (format == "csv") {
+        std::string csv = "time,actor,actor_name,action,target,status,address,request_id\r\n";
+        for (const auto& entry : found) {
+            csv += csv_field(entry.time) + "," + csv_field(entry.actor) + "," + csv_field(name_of(entry.actor)) + "," + csv_field(entry.action) +
+                   "," + csv_field(entry.target) + "," + std::to_string(entry.status) + "," + csv_field(entry.address) + "," +
+                   csv_field(entry.request_id) + "\r\n";
+        }
+        res.set_header("Content-Disposition", "attachment; filename=\"snapllm-audit-" + usage_->date() + ".csv\"");
+        res.set_content(std::move(csv), "text/csv; charset=utf-8");
+        return;
+    }
     json entries = json::array();
-    for (const auto& entry : AuditLog::latest_of(*audit_log_, *tool_log_, limit)) {
+    for (const auto& entry : found) {
         entries.push_back({{"time", entry.time}, {"action", entry.action}, {"target", entry.target},
-                           {"actor", entry.actor},
-                           {"actor_name", entry.actor.empty() ? "" : caller_name(entry.actor)},
+                           {"actor", entry.actor}, {"actor_name", name_of(entry.actor)},
                            {"address", entry.address}, {"request_id", entry.request_id},
                            {"status", entry.status}});
     }
     send_json(res, dump({{"status", "success"}, {"entries", entries}}));
+}
+
+void SnapLLMServer::handle_audit_check(const httplib::Request&, httplib::Response& res) {
+    const auto kind_name = [](AuditProblem::Kind kind) {
+        switch (kind) {
+            case AuditProblem::Kind::Changed: return "changed";
+            case AuditProblem::Kind::Missing: return "missing";
+            case AuditProblem::Kind::Order: return "order";
+            case AuditProblem::Kind::Restarted: return "restarted";
+            case AuditProblem::Kind::Start: return "start";
+            case AuditProblem::Kind::Unprotected: break;
+        }
+        return "unprotected";
+    };
+    const std::unique_lock<std::timed_mutex> lock(audit_read_mutex_, kAuditWait);
+    if (!lock) return audit_busy(res);
+    json logs = json::array();
+    json intact = true;
+    for (const auto* log : {audit_log_.get(), tool_log_.get()}) {
+        const auto check = log->check();
+        json problems = json::array();
+        for (const auto& problem : check.problems) {
+            problems.push_back({{"kind", kind_name(problem.kind)}, {"entries", problem.count},
+                                {"after", problem.after.empty() ? json(nullptr) : json(problem.after)}});
+        }
+        if (check.no_key) intact = nullptr;  // Nobody knows
+        else if (check.problem_count > 0 && !intact.is_null()) intact = false;
+        logs.push_back({{"log", log == audit_log_.get() ? "changes" : "tools"}, {"good", check.good}, {"earlier", check.earlier},
+                        {"protected_since", check.since.empty() ? json(nullptr) : json(check.since)},
+                        {"last_number", check.last_number}, {"last_time", check.last_time.empty() ? json(nullptr) : json(check.last_time)},
+                        {"problems", std::move(problems)}, {"problem_count", check.problem_count}});
+    }
+    send_json(res, dump({{"status", "success"}, {"intact", intact}, {"logs", std::move(logs)}}));
 }
 
 void SnapLLMServer::handle_usage(const httplib::Request& req, httplib::Response& res) {
