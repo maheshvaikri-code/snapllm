@@ -315,6 +315,20 @@ public:
             backend = ggml_backend_cpu_init();
         }
 #endif
+#ifdef SD_USE_VULKAN
+        // SnapLLM: Vulkan has no fallback when the memory is full. 2 GB is what a 512x512 picture needs to calculate.
+        if (!ggml_backend_is_cpu(backend)) {
+            size_t free_bytes = 0, total_bytes = 0;
+            ggml_backend_dev_memory(ggml_backend_get_device(backend), &free_bytes, &total_bytes);
+            if (free_bytes > total_bytes) free_bytes = 0;
+            const size_t needed = model_loader.get_params_mem_size(backend) + (size_t{2} << 30);
+            if (needed > free_bytes) {
+                LOG_WARN("the GPU has %zu MB free, but this model needs %zu MB, using CPU backend", free_bytes >> 20, needed >> 20);
+                ggml_backend_free(backend);
+                backend = ggml_backend_cpu_init();
+            }
+        }
+#endif
 
         auto& tensor_storage_map = model_loader.get_tensor_storage_map();
         for (auto& [name, tensor_storage] : tensor_storage_map) {

@@ -38,11 +38,15 @@ struct GpuMemory {
 
 /**
  * GPU memory as reported by Metal or Vulkan, of the GPUs that llama.cpp uses: all dedicated ones, or
- * else the first integrated one. For GPUs that share the memory of the computer, the total is what the
+ * else the integrated ones. For GPUs that share the memory of the computer, the total is what the
  * system recommends, not the size of installed RAM.
  * Always empty with CUDA, which keeps its existing defaults.
  */
 GpuMemory detect_gpu_memory();
+
+/// Layers for a model whose second file, for pictures or sound, goes on the GPU as a whole.
+/// All of them if the memory of the GPU is not known.
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path);
 
 /// Number of layers recorded in a GGUF file, or 32 if it cannot be read.
 int gguf_layer_count(const std::string& path);

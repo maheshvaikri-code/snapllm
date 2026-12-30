@@ -1,4 +1,5 @@
 #include "snapllm/speech_engine.h"
+#include "snapllm/gpu_offload.h"
 
 #include <algorithm>
 #include <chrono>
@@ -142,10 +143,11 @@ std::string SpeechEngine::load(const std::string& name, const std::string& path,
     if (!kind) return "The second file is not one for speech";
     auto loaded = std::make_shared<Loaded>();
     loaded->kind = *kind;
+    if (gpu_layers < 0) gpu_layers = automatic_gpu_layers(path, projector_path);
     loaded->on_gpu = gpu_layers != 0 && llama_supports_gpu_offload();
 
     auto model_params = llama_model_default_params();
-    model_params.n_gpu_layers = gpu_layers < 0 ? 999 : gpu_layers;
+    model_params.n_gpu_layers = gpu_layers;
     loaded->model.reset(llama_model_load_from_file(path.c_str(), model_params));
     if (!loaded->model) return "The model file could not be loaded";
     if (*kind == SpeechKind::Listens && find_token(loaded->vocab(), kTextStart) == LLAMA_TOKEN_NULL) {

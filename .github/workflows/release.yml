@@ -126,6 +126,7 @@ jobs:
     runs-on: windows-2022
     needs: [validate-release, build-ui]
     strategy:
+      fail-fast: false  # One of them can then be repeated alone
       matrix:
         kind: [cpu, vulkan]
     steps:
@@ -267,6 +268,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [validate-release, build-ui]
     strategy:
+      fail-fast: false  # One of them can then be repeated alone
       matrix:
         kind: [cpu, vulkan]
     steps:

@@ -8,6 +8,7 @@
 #include "snapllm/chat_sampling.h"
 #include "snapllm/cpu_threads.h"
 #include "snapllm/server_limits.h"
+#include "snapllm/gpu_offload.h"
 
 #ifdef SNAPLLM_HAS_MULTIMODAL
 
@@ -109,8 +110,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
 
     // Load the main LLM model
     llama_model_params model_params = llama_model_default_params();
-    // Use 999 for "all layers" since -1 doesn't work as expected in llama.cpp
-    model_params.n_gpu_layers = (config.n_gpu_layers < 0) ? 999 : config.n_gpu_layers;
+    const bool automatic = config.n_gpu_layers < 0;
+    model_params.n_gpu_layers = automatic ? automatic_gpu_layers(config.model_path, config.mmproj_path) : config.n_gpu_layers;
 
     std::cout << "[MultimodalBridge] Loading LLM with n_gpu_layers=" << model_params.n_gpu_layers << std::endl;
 
@@ -140,7 +141,7 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
 
     // Initialize mtmd (multimodal) context
     mtmd_context_params mtmd_params = mtmd_context_params_default();
-    mtmd_params.use_gpu = config.use_gpu;
+    mtmd_params.use_gpu = config.use_gpu && !(automatic && model_params.n_gpu_layers == 0);
     mtmd_params.media_marker = kPictureMark;
     mtmd_params.n_threads = inference_threads(config.n_threads);
 

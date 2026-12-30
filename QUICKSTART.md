@@ -41,7 +41,7 @@ Get up and running with SnapLLM in under 5 minutes.
 | Memory | 8 GB | 16 GB |
 | Free disk space | 3 GB | 6 GB |
 
-A GPU is not required, but much faster: NVIDIA with CUDA, or Apple Silicon.
+A GPU is not required, but much faster: NVIDIA with CUDA, AMD and Intel with Vulkan, or Apple Silicon.
 
 ### Software Requirements
 
