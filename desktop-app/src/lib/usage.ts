@@ -82,3 +82,44 @@ export const shortDate = (date: string): string =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {
     month: 'short', day: 'numeric', timeZone: 'UTC',
   });
+
+/** US dollars per million tokens, chosen by the user to compare with. */
+export interface ComparisonPrice {
+  input: number;
+  output: number;
+}
+
+export interface TokenEconomics {
+  total: UsageTotals;
+  /** Models of cloud providers: everything that has cost money */
+  cloud: UsageTotals;
+  /** Your own models, on this computer or on your servers */
+  own: UsageTotals;
+  /** Cloud costs for a million tokens, or null without any */
+  costPerMillion: number | null;
+  /** Cloud costs in 30 days at the pace so far, or null after less than 3 days */
+  costIn30Days: number | null;
+}
+
+/** What tokens cost, and which of them cost nothing. The rows are those of the days up to `to`. */
+export const tokenEconomics = (rows: UsageRow[], to: string): TokenEconomics => {
+  const cloud = sumUsage(rows.filter((row) => row.cost > 0));
+  const own = sumUsage(rows.filter((row) => !(row.cost > 0)));
+  const first = rows.reduce((day, row) => (row.date < day ? row.date : day), to);
+  const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000) + 1;
+  return {
+    total: sumUsage(rows), cloud, own,
+    costPerMillion: tokensOf(cloud) > 0 ? (cloud.cost / tokensOf(cloud)) * 1e6 : null,
+    costIn30Days: cloud.cost > 0 && days >= 3 ? (cloud.cost / days) * 30 : null,
+  };
+};
+
+/** What these tokens would have cost. Tokens that were still loaded are left out, because providers charge little for them. */
+export const costAt = (usage: UsageTotals, price: ComparisonPrice): number =>
+  ((usage.input_tokens - usage.cached_tokens) * price.input + usage.output_tokens * price.output) / 1e6;
+
+export const percent = (part: number, whole: number): string => {
+  if (whole <= 0 || part <= 0) return '0%';
+  const share = (part / whole) * 100;
+  return share < 1 ? '<1%' : share > 99 && part < whole ? '99%' : `${Math.round(share)}%`;
+};
