@@ -46,7 +46,9 @@ Port try_port(const std::string& host, int port) {
         use_alone(probe);
         const bool bound = ::bind(probe, one->ai_addr, static_cast<socklen_t>(one->ai_addrlen)) == 0;
 #ifdef _WIN32
-        const bool used = !bound && WSAGetLastError() == WSAEADDRINUSE;
+        // Windows says "access denied" if a server on other addresses has the port alone
+        const int problem = bound ? 0 : WSAGetLastError();
+        const bool used = problem == WSAEADDRINUSE || problem == WSAEACCES;
 #else
         const bool used = !bound && errno == EADDRINUSE;
 #endif
@@ -106,7 +108,12 @@ std::string take_port(httplib::Server& server, const std::string& host, int port
 
 std::string port_problem(const std::string& host, int port, std::chrono::seconds patience) {
     const std::string number = std::to_string(port);
-    const std::string used = "Port " + number + " is already in use, maybe by another SnapLLM. Stop it, or choose another port with --port.";
+#ifdef _WIN32
+    const char* const by = "maybe by another SnapLLM or by Windows itself";
+#else
+    const char* const by = "maybe by another SnapLLM";
+#endif
+    const std::string used = "Port " + number + " is already in use, " + by + ". Stop it, or choose another port with --port.";
     auto state = try_port(host, port);
 #ifndef _WIN32
     const auto end = std::chrono::steady_clock::now() + patience;
