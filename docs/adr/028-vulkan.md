@@ -16,6 +16,8 @@ either CUDA or Vulkan.
 - **Only tested image models.** ggml ends the program if the GPU lacks an operation, so SD 1.x and SDXL use the GPU and others the CPU, as with Metal.
 - **One GPU for text and pictures.** stable-diffusion.cpp took the last GPU of the list, which can be the slow one of a laptop.
 - **Tested without a GPU.** GitHub runs all tests with a driver that calculates on the CPU. The test fails if the model did not run through Vulkan.
+  Calculating with 16 bits and cooperative matrices are switched off there, as in the tests of llama.cpp: with them, this driver gave
+  different answers to the same request. An Apple GPU with 16 bits did not. Cooperative matrices have therefore not been tested at all.
 
 ## Limits
 

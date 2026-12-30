@@ -194,6 +194,9 @@ jobs:
         env:
           GGML_VK_VISIBLE_DEVICES: "0"  # Drivers without a GPU are only used if they are named
           SNAPLLM_TEST_GPU: Vulkan0
+          # As in the tests of llama.cpp with this driver. With them, the same request got different answers here
+          GGML_VK_DISABLE_F16: "1"
+          GGML_VK_DISABLE_COOPMAT: "1"
         run: bash scripts/ci_http_tests.sh build_vulkan/bin/snapllm
 
   rocm-linux:
