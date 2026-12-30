@@ -306,7 +306,7 @@ def check_key_access(binary, home):
         check(server.call("GET", "/v1/models", key=secret)[0] == 200, "from everywhere again")
     finally:
         server.stop()
-    wrong = subprocess.run([binary, "--server", "--port", "1", "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
+    wrong = subprocess.run([binary, "--server", "--port", str(server.port), "--trusted-proxy", "not-an-address", "--workspace-root", str(folder / "workspace")],
                            env=server.env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     check(wrong.returncode != 0 and "not-an-address" in wrong.stdout + wrong.stderr, "a wrong proxy stops the start", wrong)
 
@@ -3963,6 +3963,143 @@ class Issuer:
         return (self.folder / (name + ".pem")).read_text() + (self.folder / (name + "-ca.pem")).read_text(), (self.folder / (name + ".key")).read_text()
 
 
+def check_start_and_stop(binary, home):
+    """One server for each port, and --daemon-stop ends nothing else. Ends only processes that it started itself."""
+    folder = home / "start"
+    state = folder / ("SnapLLM" if os.name == "nt" else "snapllm")
+    state.mkdir(parents=True)
+    pid_file = state / "snapllm.pid"
+    guarded = {"SNAPLLM_NETWORK_GUARD": "reverse-proxy"}
+    env = {**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "XDG_RUNTIME_DIR": str(folder), "LOCALAPPDATA": str(folder),
+           "SNAPLLM_RESTARTED": "1", "SNAPLLM_API_KEY": ADMIN, "SNAPLLM_CONFIG_PATH": str(folder / "config.json"),
+           "SNAPLLM_WORKSPACE_ROOT": str(folder / "workspace"), **guarded}
+
+    def run(*options):
+        done = subprocess.run([binary, *options], env=env, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout.decode("utf-8", "replace")
+
+    def free_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return str(probe.getsockname()[1])
+
+    def status():
+        return run("--daemon-status")[1].rsplit("SnapLLM daemon: ", 1)[1].strip()
+
+    def until(wanted):
+        deadline = time.time() + 30
+        while not status().startswith(wanted) and time.time() < deadline:
+            time.sleep(0.2)
+        return status().startswith(wanted)
+
+    def until_ready():
+        deadline = time.time() + 30
+        while "ready" not in pid_file.read_text() and time.time() < deadline:
+            time.sleep(0.2)
+        return "ready" in pid_file.read_text()
+
+    # Left behind by a crash; the number belongs to somebody else now
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
+    try:
+        for content in (f"{other.pid}\nlocked\n", str(other.pid), "", "nonsense"):
+            pid_file.write_text(content)
+            check(status() == "stopped", "an old file is no server", (content, status()))
+            check(run("--daemon-stop")[0] == 1 and other.poll() is None, "another program is not ended", content)
+    finally:
+        other.kill()
+        other.wait()
+
+    # A crash of the daemon
+    process = subprocess.Popen([binary, "--daemon-child", "--port", free_port()], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        check(until("running") and status() == f"running (pid {process.pid})", "the daemon is found", status())
+        check(until_ready(), "the daemon tells that it is ready")
+        for options in (("--daemon", "--port", free_port()), ("--daemon-child", "--port", free_port())):
+            code, said = run(*options)
+            check(code == 1 and "already running" in said, "only one daemon", (code, said[-300:]))
+        check(status() == f"running (pid {process.pid})", "and the first one goes on")
+    finally:
+        process.kill()
+        process.wait()
+    check(status() == "stopped" and pid_file.exists(), "after a crash")
+
+    code, said = run("--daemon", "--port", free_port())
+    try:
+        check(code == 0 and status().startswith("running"), "it starts again after a crash", (code, said[-300:]))
+    finally:
+        run("--daemon-stop")
+    check(until("stopped"), "a daemon stops")
+
+    for first, second in (("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "0.0.0.0")):
+        server = Server(binary, folder, folder / "workspace", ADMIN, host=first, settings=guarded)
+        try:
+            for kind in ("--server", "--daemon"):
+                code, said = run(kind, "--host", second, "--port", str(server.port), "--load-model", "missing", "missing.gguf")
+                check(code == 1 and str(server.port) in said and "with --port" in said and "Could not load" not in said,
+                      "one server for each port", (first, second, kind, code, said[-300:]))
+            check(server.call("GET", "/health")[0] == 200 and server.process.poll() is None, "the first one goes on")
+        finally:
+            server.stop()
+
+    # Two commands at the same time, and a daemon that does not begin
+    with ThreadPoolExecutor() as pool:
+        both = list(pool.map(lambda port: run("--daemon", "--port", port), (free_port(), free_port())))
+    try:
+        check(sorted(code for code, _ in both) == [0, 1], "one of two daemons", [(code, said[-200:]) for code, said in both])
+    finally:
+        run("--daemon-stop")
+    check(until("stopped"), "it stops too")
+    code, said = run("--daemon", "--port", free_port(), "--trusted-proxy", "not-an-address")
+    check(code == 1 and "Use --server" in said and status() == "stopped", "a daemon with wrong settings", (code, said[-300:]))
+
+    code, said = run("--server", "--host", "192.0.2.1", "--port", free_port())
+    check(code == 1 and "cannot listen on 192.0.2.1" in said, "the address of another computer, at once", (code, said[-300:]))
+
+    if sys.platform == "linux":
+        blocked = socket.socket()           # Taken, but it refuses connections, as after the end of an old version
+        blocked.bind(("127.0.0.1", 0))
+        later = threading.Timer(2, blocked.close)
+        later.start()
+        asked = time.time()
+        code, said = run("--daemon", "--port", str(blocked.getsockname()[1]))
+        try:
+            check(code == 0 and "Waiting" in said and time.time() - asked >= 1.5, "waits for a port that gets free", (code, said[-300:]))
+        finally:
+            later.join()
+            run("--daemon-stop")
+        check(until("stopped"), "and stops")
+
+    # A server that is refused leaves the settings of the running one alone
+    server = Server(binary, folder, folder / "workspace", ADMIN, settings=guarded)
+    try:
+        waiting = folder / "restore-pending"
+        waiting.mkdir()
+        (waiting / "plan.json").write_text("{}")
+        code, said = run("--server", "--port", str(server.port))
+        check(code == 1 and (waiting / "plan.json").exists() and "estore" not in said, "no restore under a running server", (code, said[-300:]))
+        (waiting / "plan.json").unlink()
+        waiting.rmdir()
+        before = server.call("GET", "/api/v1/config", key=ADMIN)[1]
+        if before["restart_supported"]:     # Its own old connections do not keep it from its port
+            check(server.call("POST", "/api/v1/server/restart", key=ADMIN)[0] == 202, "restart")
+            after, deadline = before, time.time() + 30
+            while after["instance_id"] == before["instance_id"] and time.time() < deadline:
+                time.sleep(0.1)
+                try:
+                    after = server.call("GET", "/api/v1/config", key=ADMIN)[1]
+                except OSError:
+                    pass                    # Between the two servers
+            check(after["instance_id"] != before["instance_id"], "back on the same port")
+    finally:
+        server.stop()
+
+    with socket.socket() as other:          # Another program that never answers
+        other.bind(("127.0.0.1", 0))
+        other.listen(5)
+        code, said = run("--server", "--port", str(other.getsockname()[1]))
+        check(code == 1 and "with --port" in said, "the port of another program", (code, said[-300:]))
+
+
 def check_https(binary, home):
     """SnapLLM answers https:// itself, and takes over renewed certificates."""
     folder = home / "https"
@@ -4096,16 +4233,21 @@ def check_https(binary, home):
             check((answer[:1] == b"\x16" and answer[5:6] == b"\x02") if accepted else (answer[:1] == b"\x15" and answer[5:7] == b"\x02\x46"),
                   "versions of TLS", (name, answer[:7]))
 
-        # A long-lived connection goes on while the files change
+        # A connection in use goes on while the files change. The server closes one that is idle for 5 seconds.
         open_line = http.client.HTTPSConnection("localhost", server.port, context=trust, timeout=30)
-        open_line.request("GET", "/health")
-        open_line.getresponse().read()
+
+        def use_open_line():
+            open_line.request("GET", "/health")
+            reply = open_line.getresponse()
+            reply.read()
+            return reply.status
+
+        use_open_line()
         same = open_line.sock
         write(second)
-        check(until(lambda: presented() == binary_form(second)), "a renewed certificate, with its own chain")
         try:
-            open_line.request("GET", "/health")
-            check(open_line.getresponse().status == 200 and same is not None and open_line.sock is same, "an open connection goes on")
+            check(until(lambda: use_open_line() == 200 and presented() == binary_form(second)), "a renewed certificate, with its own chain")
+            check(use_open_line() == 200 and same is not None and open_line.sock is same, "an open connection goes on")
         except (OSError, http.client.HTTPException) as problem:
             check(False, "an open connection goes on", repr(problem))
         check(until(lambda: state()["ends_at"] > now["ends_at"] + 86400), "its end", state())
@@ -5484,6 +5626,7 @@ def main():
         check_alerts(binary, home)
         check_traces(binary, home)
         check_audit_forwarding(binary, home)
+        check_start_and_stop(binary, home)
         check_https(binary, home)
         check_guardrails(binary, home)
         check_speech(binary, home)

@@ -8,6 +8,7 @@
 #include "snapllm/model_manager.h"
 #include "snapllm/server.h"
 #include "snapllm/daemon_manager.h"
+#include "snapllm/listening_port.h"
 #include "snapllm/server_security.h"
 #include "snapllm/backup.h"
 #include "snapllm/version.h"
@@ -563,6 +564,30 @@ void wait_for_keypress() {
     std::cin.get();
 }
 
+constexpr const char* kDefaultHost = "127.0.0.1";
+constexpr int kDefaultPort = 6930;
+
+/// Linux keeps the port of an ended server of versions up to 1.18.1 for a minute.
+constexpr std::chrono::seconds kPortPatience{65};
+
+/// Asks for the port before all other settings are read.
+static std::string port_problem_at_start(int argc, char** argv, const std::string& config_path) {
+    std::string host = kDefaultHost, text;
+    int port = kDefaultPort, number = 0;
+    json saved;
+    if (load_config_file(config_path, saved, text)) {
+        if (try_get_string(saved, "server", "host", text) && !text.empty()) host = text;
+        if (try_get_int(saved, "server", "port", number) && number >= 1 && number <= 65535) port = number;
+    }
+    for (int i = 1; i + 1 < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--host") host = argv[++i];
+        else if (arg == "--port") port = std::atoi(argv[++i]);
+    }
+    if (port < 1 || port > 65535 || !security::is_valid_bind_host(host)) return {};  // Later there is a better message
+    return port_problem(host, port, kPortPatience);
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--version") {
         std::cout << "SnapLLM " << SNAPLLM_VERSION << '\n';
@@ -618,8 +643,8 @@ int main(int argc, char** argv) {
     bool daemon_stop_mode = false;
     bool daemon_status_mode = false;
     bool daemon_child = false;
-    std::string server_host = "127.0.0.1";
-    int server_port = 6930;
+    std::string server_host = kDefaultHost;
+    int server_port = kDefaultPort;
     bool cors_enabled = true;
     int timeout_seconds = 600;
     int max_concurrent_requests = 8;
@@ -702,6 +727,16 @@ int main(int argc, char** argv) {
             return run_backup_command(arg == "--restore", argv[i + 1], config_path);
         }
         if (arg == "--server" || arg == "--daemon-child") {
+            // A server that is refused must not touch the settings of the one that runs
+            std::string status;
+            if (std::find(argv, argv + argc, std::string("--daemon-child")) != argv + argc && daemon_status(status)) {
+                std::cerr << "[Server] SnapLLM daemon is already running\n";
+                return 1;
+            }
+            if (const auto problem = port_problem_at_start(argc, argv, config_path); !problem.empty()) {
+                std::cerr << "[Server] " << problem << "\n";
+                return 1;
+            }
             copy_settings_before_new_version(config_path);
             finish_restore(config_path);
             break;
@@ -1083,6 +1118,9 @@ int main(int argc, char** argv) {
             std::cerr << problem.what() << "\n";
             return 1;
         }
+        std::string status;
+        if (!daemon_status(status)) error = port_problem(server_host, server_port, kPortPatience);
+        if (!error.empty()) { std::cerr << error << "\n"; return 1; }
         if (!daemon_start(argv[0], child_args, error)) { std::cerr << error << "\n"; return 1; }
         std::cout << "SnapLLM daemon started (pid file: " << daemon_pid_path() << ")\n";
         return 0;
@@ -1146,7 +1184,17 @@ int main(int argc, char** argv) {
     // =========================================================================
     if (server_mode) {
         std::unique_ptr<DaemonChildGuard> daemon_guard;
-        if (daemon_child) daemon_guard = std::make_unique<DaemonChildGuard>();
+        try {
+            if (daemon_child) daemon_guard = std::make_unique<DaemonChildGuard>();
+        } catch (const std::exception& problem) {
+            std::cerr << "[Server] " << problem.what() << "\n";
+            return 1;
+        }
+        // Again, because a restore can bring another port
+        if (const auto problem = port_problem(server_host, server_port); !problem.empty()) {
+            std::cerr << "[Server] " << problem << "\n";
+            return 1;
+        }
         // Auto-detect Web UI directory if not explicitly set
         if (ui_dir.empty()) {
             // Check relative to executable: ../ui/ (release package layout: bin/snapllm + ui/)
@@ -1231,6 +1279,7 @@ int main(int argc, char** argv) {
 
         std::signal(SIGINT, on_stop_signal);
         std::signal(SIGTERM, on_stop_signal);
+        if (daemon_guard) daemon_guard->ready();
         auto stop_watch = std::make_unique<StopWatch>(*server);
 
         auto server_manager = server->get_model_manager();

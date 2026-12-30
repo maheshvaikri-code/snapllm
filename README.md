@@ -158,6 +158,7 @@ until an admin allows them.
 | **HTTPS without a proxy** (new) | Give SnapLLM a certificate, and chats and keys are encrypted on the network. Renewed certificates are used without a restart, and an alert comes before one expires. [Details](DEVELOPER_GUIDE.md#https) |
 | **Encryption of stored data** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
 | **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
+| **Reliable start and stop** (new) | One server for each port: a second one stops at once and says why. Stopping the background server never ends another program, also after a crash |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
 

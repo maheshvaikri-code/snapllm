@@ -14,6 +14,7 @@ set(SNAPLLM_SOURCES
     model_manager.cpp
     request_router.cpp
     daemon_manager.cpp
+    listening_port.cpp          # One port for one server
     context_manager.cpp         # vPID L2 - KV Cache persistence
     file_cache_store.cpp        # vPID L2 - File-based cache storage
     tiered_memory_allocator.cpp # vPID L2 - GPU/CPU tiered memory allocation
