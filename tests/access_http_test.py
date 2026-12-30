@@ -21,6 +21,7 @@ import pathlib
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -57,7 +58,7 @@ documented = openapi_check.Checker(lambda problem: check(False, "docs/openapi.js
 
 
 class Server:
-    def __init__(self, binary, home, workspace, admin_key, host="127.0.0.1", settings=None):
+    def __init__(self, binary, home, workspace, admin_key, host="127.0.0.1", settings=None, options=(), tls=None):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
@@ -66,15 +67,17 @@ class Server:
                "USERPROFILE": str(home), "SNAPLLM_RESTARTED": "1"}
         for name in ("SNAPLLM_API_KEY", "SNAPLLM_API_KEY_FILE", "SNAPLLM_WORKSPACE_ROOT",
                      "SNAPLLM_CONFIG_PATH", "SNAPLLM_NETWORK_GUARD", "SNAPLLM_SHARE_LOCAL_KEY",
-                     "SNAPLLM_TRUSTED_PROXIES"):
+                     "SNAPLLM_TRUSTED_PROXIES", "SNAPLLM_TLS_CERT", "SNAPLLM_TLS_KEY"):
             env.pop(name, None)
+        self.address = f"{'https' if tls else 'http'}://127.0.0.1:{self.port}"
+        self.opener = urllib.request.build_opener(NoRedirects, urllib.request.HTTPSHandler(context=tls)) if tls else opener
         if admin_key:
             env["SNAPLLM_API_KEY"] = admin_key
         env.update(settings or {})
         self.binary, self.env, self.workspace = binary, env, pathlib.Path(workspace)
         self.log = open(home / "server.log", "ab")
         self.process = subprocess.Popen(
-            [binary, "--server", "--host", host, "--port", str(self.port), "--workspace-root", str(workspace)],
+            [binary, "--server", "--host", host, "--port", str(self.port), "--workspace-root", str(workspace), *options],
             env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -90,9 +93,9 @@ class Server:
             headers[header] = "Bearer " + key if header == "Authorization" else key
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}{path}", data=data, method=method, headers=headers)
+            self.address + path, data=data, method=method, headers=headers)
         try:
-            with opener.open(request, timeout=120) as reply:
+            with self.opener.open(request, timeout=120) as reply:
                 status, text, sent = reply.status, reply.read().decode(), reply.headers
         except urllib.error.HTTPError as error:
             status, text, sent = error.code, error.read().decode(), error.headers
@@ -3919,6 +3922,165 @@ def check_batches(binary, home, model=None):
         cloud.stop()
 
 
+class Issuer:
+    """Makes certificates for 127.0.0.1 and localhost with the `openssl` program."""
+
+    def __init__(self, folder):
+        folder.mkdir()
+        self.folder = folder
+        (folder / "settings").write_text(
+            "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\n"
+            "[leaf]\nsubjectAltName=DNS:localhost,DNS:snapllm.test,IP:127.0.0.1\n")
+        self.run("req", "-x509", *self.new_key("root"), "-subj", "/CN=Test root", "-days", "30", "-extensions", "ca", "-out", "root.pem")
+
+    def run(self, *command):
+        if command[0] in ("req", "x509"):
+            command = (command[0], *(("-config", "settings") if command[0] == "req" else ()), *command[1:])
+        subprocess.run(["openssl", *command], cwd=self.folder, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    @staticmethod
+    def new_key(name):
+        return "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key"
+
+    def sign(self, name, parent, kind, days):
+        self.run("req", "-new", *self.new_key(name), "-subj", "/CN=" + name, "-out", name + ".csr")
+        self.run("x509", "-req", "-in", name + ".csr", "-CA", parent + ".pem", "-CAkey", parent + ".key", "-set_serial", str(time.time_ns()),
+                 "-days", str(days), "-sha256", "-extfile", "settings", "-extensions", kind, "-out", name + ".pem")
+
+    def make(self, name, days):
+        """A certificate from an authority of its own below the root, which clients do not know."""
+        self.sign(name + "-ca", "root", "ca", 30)
+        self.sign(name, name + "-ca", "leaf", days)
+        return (self.folder / (name + ".pem")).read_text() + (self.folder / (name + "-ca.pem")).read_text(), (self.folder / (name + ".key")).read_text()
+
+
+def check_https(binary, home):
+    """SnapLLM answers https:// itself, and takes over renewed certificates."""
+    folder = home / "https"
+    folder.mkdir()
+    certificate, key = folder / "cert.pem", folder / "key.pem"
+    both = ["--tls-cert", str(certificate), "--tls-key", str(key)]
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json")}
+
+    def refusal(options, more=None):
+        """What a server says that does not start."""
+        env = {**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "SNAPLLM_RESTARTED": "1", "SNAPLLM_API_KEY": ADMIN,
+               **settings, **(more or {})}
+        env.pop("SNAPLLM_NETWORK_GUARD", None)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = str(probe.getsockname()[1])
+        try:
+            done = subprocess.run([binary, "--server", "--port", port, "--workspace-root", str(folder / "workspace"), *options], env=env, timeout=30,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except subprocess.TimeoutExpired:
+            return "It started"
+        return done.stdout.decode("utf-8", "replace") if done.returncode else "It ended without an error"
+
+    check("both a certificate" in refusal(both[:2]), "a certificate without a key")
+    check("both a certificate" in refusal([], {"SNAPLLM_TLS_KEY": str(key)}), "a key without a certificate")
+    check("needs a file name" in refusal(["--tls-cert"]), "an option without a file")
+    check("--tls-cert" in refusal(["--host", "0.0.0.0"]), "others can only connect with a certificate or a guard")
+    missing = refusal(both)
+    if "This build of SnapLLM cannot use https://" in missing:
+        print("This build has no https://, so only its refusal was checked")
+        return
+    check("cannot be read" in missing, "a missing file", missing)
+
+    issuer = Issuer(folder / "issuer")
+    with ThreadPoolExecutor() as pool:
+        first, second, short = pool.map(lambda job: issuer.make(*job), (("first", 20), ("second", 25), ("short", 1)))
+
+    def write(pair):
+        certificate.write_text(pair[0])
+        key.write_text(pair[1])
+        key.chmod(0o600)
+
+    write((first[0], second[1]))
+    check("does not belong" in refusal(both), "the key of another certificate")
+    write((first[0], "nothing"))
+    check("not a key in PEM format" in refusal(both), "not a key")
+    write((first[1], first[1]))
+    check("not a certificate" in refusal(both), "not a certificate")
+    write((first[0][:-200], first[1]))
+    check("is damaged" in refusal(both), "half a certificate")
+    issuer.run("rsa", "-aes128", "-passout", "pass:secret", "-in", "first.key", "-out", "locked.key")
+    write((first[0], (issuer.folder / "locked.key").read_text()))
+    check("passphrase" in refusal(both), "a key with a passphrase does not ask")
+
+    write(first)
+    trust = ssl.create_default_context(cafile=str(issuer.folder / "root.pem"))
+    server = Server(binary, folder, folder / "workspace", ADMIN, host="0.0.0.0", tls=trust,
+                    settings={**settings, "SNAPLLM_TLS_CERT": str(certificate), "SNAPLLM_TLS_KEY": str(key)})
+
+    def presented():
+        """The certificate that a new connection gets. Fails if its chain does not lead to the root."""
+        with socket.create_connection(("127.0.0.1", server.port), 10) as plain, trust.wrap_socket(plain, server_hostname="localhost") as line:
+            return line.getpeercert(True)
+
+    def state():
+        return server.call("GET", "/api/v1/config", key=ADMIN)[1]["https"]
+
+    def until(condition):
+        deadline = time.time() + 30
+        while not condition() and time.time() < deadline:
+            time.sleep(0.2)
+        return condition()
+
+    def binary_form(pair):
+        return ssl.PEM_cert_to_DER_cert(pair[0][:pair[0].index("-----END CERTIFICATE-----")] + "-----END CERTIFICATE-----\n")
+
+    try:
+        now = state()
+        check(now["names"] == ["localhost", "snapllm.test", "127.0.0.1"] and now["problem"] is None and
+              abs(now["ends_at"] - time.time() - 20 * 86400) < 300, "what the settings say", now)
+        check(presented() == binary_form(first), "the certificate")
+        check(server.call("GET", "/v1/models")[0] == 401, "keys are needed as before")
+        metrics = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
+        check(f"snapllm_certificate_ends_timestamp_seconds {now['ends_at']}" in metrics, "metrics")
+        for origin, allowed in ((f"https://snapllm.test:{server.port}", True), (f"http://snapllm.test:{server.port}", False)):
+            status = server.call("GET", "/v1/models", key=ADMIN, more={"Origin": origin})[0]
+            check((status == 200) == allowed, "web pages under the names of the certificate", (origin, status))
+        try:
+            with socket.create_connection(("127.0.0.1", server.port), 10) as plain:
+                plain.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                answer = plain.recv(100)
+        except OSError:
+            answer = b""
+        check(b"HTTP/1.1 200" not in answer, "no answer without encryption", answer)
+        old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        old.check_hostname, old.verify_mode = False, ssl.CERT_NONE
+        old.minimum_version = ssl.TLSVersion.TLSv1
+        old.maximum_version = ssl.TLSVersion.TLSv1_1
+        try:
+            with socket.create_connection(("127.0.0.1", server.port), 10) as plain, old.wrap_socket(plain) as line:
+                check(False, "old versions of TLS", line.version())
+        except OSError:
+            pass
+
+        # A long-lived connection goes on while the files change
+        open_line = http.client.HTTPSConnection("localhost", server.port, context=trust, timeout=30)
+        open_line.request("GET", "/health")
+        open_line.getresponse().read()
+        write(second)
+        check(until(lambda: presented() == binary_form(second)), "a renewed certificate, with its own chain")
+        check(until(lambda: state()["ends_at"] > now["ends_at"] + 86400), "its end", state())
+        key.write_text(first[1])
+        check(until(lambda: "does not belong" in (state()["problem"] or "")), "a bad renewal is reported", state())
+        check(presented() == binary_form(second), "and the earlier one stays")
+        write(short)
+        check(until(lambda: presented() == binary_form(short) and state()["problem"] is None), "a good one again", state())
+
+        def alerted():
+            recent = server.call("GET", "/api/v1/alerts", key=ADMIN)[1]
+            return "certificate.expiring" in json.dumps(recent)
+        check(until(alerted), "an alert before the end")
+    finally:
+        server.stop()
+    log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")
+    check("Listening on: https://" in log and "PRIVATE" not in log, "the address in the log")
+
+
 def check_guardrails(binary, home):
     """What a provider, a server in the network and nobody gets of a request with secrets."""
     folder = home / "guarding"
@@ -5265,6 +5427,7 @@ def main():
         check_alerts(binary, home)
         check_traces(binary, home)
         check_audit_forwarding(binary, home)
+        check_https(binary, home)
         check_guardrails(binary, home)
         check_speech(binary, home)
         check_tool_servers(binary, home)

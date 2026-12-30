@@ -79,6 +79,7 @@
 #include "speech_engine.h"
 #include "reply_cache.h"
 #include "request_router.h"
+#include "server_certificate.h"
 #include "sign_on.h"
 #include "context_manager.h"
 #include "cache_precision.h"
@@ -118,6 +119,8 @@ struct ServerConfig {
     bool cors_enabled = true;                ///< Enable strict allowlisted CORS for browser access
     std::string api_key = "";                ///< Runtime API key; never returned by normal config
     std::vector<std::string> allowed_origins; ///< Exact additional browser origins
+    std::string tls_cert;                    ///< With a private key, the server answers only https://
+    std::string tls_key;
     std::vector<std::string> trusted_proxies; ///< Networks whose X-Forwarded-For header is believed
     size_t max_payload_bytes = 32 * 1024 * 1024; ///< Maximum HTTP request body (32 MiB)
     int timeout_seconds = 600;               ///< Request timeout
@@ -271,6 +274,7 @@ private:
     std::unique_ptr<audit_forward::Forwarder> audit_forwarder_;  // Its thread uses the logs and the names of keys
     std::unique_ptr<batches::Queue> batches_;  // Its threads use the ones above
     WorkspacePaths workspace_paths_;
+    std::unique_ptr<ServerCertificate> certificate_;  ///< Nothing if the server answers http://
     std::unique_ptr<httplib::Server> svr_;
     std::atomic<bool> running_{false};
 
@@ -561,6 +565,8 @@ private:
     void handle_audit_forwarding_get(const httplib::Request& req, httplib::Response& res);
     void handle_audit_forwarding_save(const httplib::Request& req, httplib::Response& res);
     void handle_audit_forwarding_test(const httplib::Request& req, httplib::Response& res);
+    /// About the certificate, or null without one.
+    nlohmann::json https_json() const;
     /// Id of who sent the request that this thread works on.
     static std::string caller_id();
 

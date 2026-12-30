@@ -352,13 +352,13 @@ static std::string resolve_workspace(const std::string& workspace_root) {
     return workspace_root.empty() ? get_default_workspace() : workspace_root;
 }
 
-static std::string http_origin_for(const std::string& host, int port) {
+static std::string origin_for(bool https, const std::string& host, int port) {
     std::string authority = host;
     if (authority.find(':') != std::string::npos &&
         !(authority.front() == '[' && authority.back() == ']')) {
         authority = "[" + authority + "]";
     }
-    return "http://" + authority + ":" + std::to_string(port);
+    return (https ? "https://" : "http://") + authority + ":" + std::to_string(port);
 }
 
 static bool is_safe_host_header(std::string_view value) {
@@ -698,7 +698,6 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     : config_(config)
     , manager_(std::make_shared<ModelManager>(resolve_workspace(config.workspace_root)))
     , workspace_paths_(WorkspacePaths::from_home(fs::path(resolve_workspace(config.workspace_root))))
-    , svr_(std::make_unique<httplib::Server>())
     , start_time_(std::chrono::steady_clock::now())
 {
     if (!security::is_valid_bind_host(config_.host)) {
@@ -715,6 +714,16 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         throw std::invalid_argument(
             "A strong API key is required when binding SnapLLM beyond loopback");
     }
+    if (config_.tls_cert.empty() != config_.tls_key.empty()) {
+        throw std::invalid_argument("HTTPS needs both a certificate (--tls-cert) and its private key (--tls-key)");
+    }
+    if (!config_.tls_cert.empty()) {
+        certificate_ = std::make_unique<ServerCertificate>(config_.tls_cert, config_.tls_key);
+        svr_ = certificate_->make_server();
+        certificate_->watch();
+    } else {
+        svr_ = std::make_unique<httplib::Server>();
+    }
     for (const auto& text : config_.trusted_proxies) {
         const auto network = parse_network(text);
         if (!network) throw std::invalid_argument("Trusted proxies must be addresses such as 127.0.0.1 or 10.0.0.0/8, not '" + text + "'");
@@ -725,11 +734,11 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         }
     }
     const char* network_guard = std::getenv("SNAPLLM_NETWORK_GUARD");
-    if (!security::is_loopback_host(config_.host) &&
+    if (!security::is_loopback_host(config_.host) && !certificate_ &&
         (!network_guard || !security::is_valid_network_guard(network_guard))) {
         throw std::invalid_argument(
-            "Non-loopback binds require SNAPLLM_NETWORK_GUARD=reverse-proxy "
-            "or loopback-port-publish");
+            "Non-loopback binds require a certificate (--tls-cert and --tls-key), or "
+            "SNAPLLM_NETWORK_GUARD=reverse-proxy or loopback-port-publish");
     }
     if (config_.max_payload_bytes == 0 ||
         config_.max_payload_bytes > 256ULL * 1024ULL * 1024ULL) {
@@ -752,8 +761,15 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     };
 
     std::vector<std::string> effective_origins{
-        http_origin_for(config_.host, config_.port)
+        origin_for(certificate_ != nullptr, config_.host, config_.port)
     };
+    if (certificate_) {  // Under these names the web UI is opened. Browsers leave out the usual port
+        for (const auto& name : certificate_->state().names) {
+            if (name.find('*') != std::string::npos) continue;
+            effective_origins.push_back(origin_for(true, name, config_.port));
+            if (config_.port == 443) effective_origins.push_back("https://" + name);
+        }
+    }
     if (security::is_loopback_host(config_.host)) {
         effective_origins.push_back("tauri://localhost");
         effective_origins.push_back("https://tauri.localhost");
@@ -1552,11 +1568,12 @@ bool SnapLLMServer::start() {
     std::cout << "================================================================\n";
     std::cout << "  SnapLLM HTTP Server v" << SNAPLLM_VERSION << "\n";
     std::cout << "================================================================\n";
-    std::cout << "  Listening on: http://" << config_.host << ":" << config_.port << "\n";
+    const std::string scheme = certificate_ ? "https://" : "http://";
+    std::cout << "  Listening on: " << scheme << config_.host << ":" << config_.port << "\n";
     std::cout << "  Workspace:    " << config_.workspace_root << "\n";
     std::cout << "  CORS:         " << (config_.cors_enabled ? "enabled" : "disabled") << "\n";
     if (!config_.ui_dir.empty()) {
-        std::cout << "  Web UI:       http://" << config_.host << ":" << config_.port << "/\n";
+        std::cout << "  Web UI:       " << scheme << config_.host << ":" << config_.port << "/\n";
         std::cout << "  UI Files:     " << config_.ui_dir << "\n";
     }
     std::cout << "================================================================\n";
@@ -1608,7 +1625,7 @@ bool SnapLLMServer::start() {
     std::cout << "\n";
     if (!config_.ui_dir.empty()) {
         const std::string host = security::is_loopback_host(config_.host) ? config_.host : "localhost";
-        std::cout << "  To load a model and chat, open http://" << host << ":" << config_.port << "/ in your browser.\n";
+        std::cout << "  To load a model and chat, open " << scheme << host << ":" << config_.port << "/ in your browser.\n";
     }
     std::cout << "  Press Ctrl+C to stop the server.\n";
     std::cout << "================================================================\n\n";
@@ -1626,7 +1643,7 @@ bool SnapLLMServer::start() {
     // Settings the user already has it open. A server for others has no browser.
     if (!config_.ui_dir.empty() && !std::getenv("SNAPLLM_RESTARTED") &&
         security::is_loopback_host(config_.host)) {
-        std::string url = "http://" + config_.host + ":" + std::to_string(config_.port) + "/";
+        std::string url = scheme + config_.host + ":" + std::to_string(config_.port) + "/";
         std::thread([url]() {
             // Brief delay to let the server socket bind
             std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -1686,6 +1703,12 @@ namespace {
 /// request itself can replace the key that it was sent with.
 thread_local std::string current_key_id;
 }  // namespace
+
+nlohmann::json SnapLLMServer::https_json() const {
+    if (!certificate_) return nullptr;
+    const auto state = certificate_->state();
+    return {{"ends_at", state.ends_at}, {"names", state.names}, {"problem", state.problem.empty() ? nlohmann::json(nullptr) : nlohmann::json(state.problem)}};
+}
 
 std::string SnapLLMServer::caller_id() { return current_key_id; }
 
@@ -2709,6 +2732,7 @@ void SnapLLMServer::setup_routes() {
                 {"source", config_.api_key.empty() ? "none"
                     : config_.api_key_from_environment ? "environment" : "generated"}
             }},
+            {"https", https_json()},
             {"scheduler", {
                 {"max_active_inferences", gate.limit},
                 {"active_inferences", gate.active},
@@ -5011,9 +5035,9 @@ void SnapLLMServer::handle_config_update(const httplib::Request& req, httplib::R
         }
 
         const char* network_guard = std::getenv("SNAPLLM_NETWORK_GUARD");
-        if (updated.host != previous.host && !security::is_loopback_host(updated.host) &&
+        if (updated.host != previous.host && !security::is_loopback_host(updated.host) && !certificate_ &&
             (!network_guard || !security::is_valid_network_guard(network_guard))) {
-            send_error(res, "A non-loopback host requires SNAPLLM_NETWORK_GUARD; "
+            send_error(res, "A non-loopback host requires a certificate (--tls-cert) or SNAPLLM_NETWORK_GUARD; "
                 "the server would not start again without it", "invalid_request_error", 400);
             return;
         }
@@ -6587,9 +6611,9 @@ std::optional<std::string> SnapLLMServer::save_picture(const std::string& png, h
 }
 
 /// The address of this server as the client knows it.
-static std::string address_for(const httplib::Request& req) {
+static std::string address_for(const httplib::Request& req, bool encrypted) {
     const std::string host = req.get_header_value("Host");
-    const bool https = req.get_header_value("X-Forwarded-Proto") == "https";  // Behind a proxy
+    const bool https = encrypted || req.get_header_value("X-Forwarded-Proto") == "https";  // Behind a proxy
     return std::string(https ? "https://" : "http://") + (host.empty() ? "localhost:6930" : host);
 }
 #endif
@@ -6612,7 +6636,7 @@ void SnapLLMServer::handle_images(const httplib::Request& req, httplib::Response
             if (request.url) {
                 const auto path = save_picture(file, res);
                 if (!path) return;
-                data.push_back({{"url", address_for(req) + *path}});
+                data.push_back({{"url", address_for(req, certificate_ != nullptr) + *path}});
             } else {
                 data.push_back({{"b64_json", encryption::to_base64(file)}});
             }
@@ -6678,7 +6702,7 @@ void SnapLLMServer::handle_diffusion_generate(const httplib::Request& req, httpl
         if (!path) return;
         send_json(res, dump_response(json{
             {"status", "success"},
-            {"images", json::array({address_for(req) + *path})},
+            {"images", json::array({address_for(req, certificate_ != nullptr) + *path})},
             {"image_url", *path},  // Keep for backward compatibility
             {"prompt", request.prompt},
             {"model", pictures->model},

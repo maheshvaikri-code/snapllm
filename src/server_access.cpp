@@ -649,6 +649,11 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
         text.sample(count(forwarding.lost));
     }
 
+    if (certificate_) {
+        text.family("snapllm_certificate_ends_timestamp_seconds", "gauge", "When the certificate for https ends, in Unix time");
+        text.sample(count(certificate_->state().ends_at));
+    }
+
     const auto saved = replies_.numbers();
     text.family("snapllm_saved_reply_requests_total", "counter", "Chats that got a saved reply (hit) or a new one (miss)");
     text.sample(count(saved.hits), {{"result", "hit"}});

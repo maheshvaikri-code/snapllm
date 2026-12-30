@@ -46,5 +46,5 @@ COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/
 USER snapllm:snapllm
 EXPOSE 6930
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
-  CMD ["/bin/sh", "-c", "wget -qO- http://127.0.0.1:6930/health >/dev/null || exit 1"]
+  CMD ["/bin/sh", "-c", "if [ -n \"$SNAPLLM_TLS_CERT\" ]; then wget -qO- --no-check-certificate https://127.0.0.1:6930/health; else wget -qO- http://127.0.0.1:6930/health; fi >/dev/null || exit 1"]
 CMD ["snapllm", "--server", "--host", "0.0.0.0", "--port", "6930", "--workspace-root", "/workspace"]

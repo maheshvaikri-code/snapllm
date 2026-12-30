@@ -55,7 +55,7 @@ with a role, limits and a usage report. Everything can be set up in the web UI.
 
 ```mermaid
 flowchart LR
-    apps["Apps and SDKs<br/>OpenAI, Anthropic, Claude Code"] --> access
+    apps["Apps and SDKs<br/>OpenAI, Anthropic, Claude Code"] -- "https, with your certificate" --> access
     agents["Programs that use tools (MCP)<br/>Claude Code, your agents"] --> access
     ui["Web UI"] --> access
     login["Company accounts<br/>Google, Entra, Okta, Keycloak"] -. "sign in" .-> ui
@@ -155,7 +155,8 @@ until an admin allows them.
 | **Copies of the audit log** (new) | Each new entry goes to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry or your own program. While that is away, entries wait, also over a restart. [Details](DEVELOPER_GUIDE.md#copies-in-another-place) |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
 | **Traces** (new) | Jaeger, Grafana and other tools with OpenTelemetry show how long each request took and which models were tried, without prompts and replies. [Details](DEVELOPER_GUIDE.md#traces) |
-| **Encryption** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **HTTPS without a proxy** (new) | Give SnapLLM a certificate, and chats and keys are encrypted on the network. Renewed certificates are used without a restart, and an alert comes before one expires. [Details](DEVELOPER_GUIDE.md#https) |
+| **Encryption of stored data** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
 | **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
@@ -171,7 +172,7 @@ until an admin allows them.
 
 ### Good to Know
 
-- `https://` connections to other servers and login providers work in the Docker images. Other builds need
+- `https://`, both to other servers and login providers and for SnapLLM itself, works in the Docker images. Other builds need
   OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
@@ -489,6 +490,29 @@ sequenceDiagram
 
 The header `X-SnapLLM-Local-Only: 1` keeps a single request away from cloud providers.
 
+### A renewed certificate
+
+```mermaid
+sequenceDiagram
+    participant Tool as certbot or another program
+    participant Files as Certificate and key
+    participant Snap as SnapLLM
+    participant App
+
+    loop Every 5 seconds
+        Snap->>Files: Have they changed?
+    end
+    Tool->>Files: Write the new ones
+    Snap->>Files: Read and check them
+    alt They fit together
+        App->>Snap: New connection
+        Snap-->>App: The new certificate
+        Note over App,Snap: Running replies go on undisturbed
+    else They do not
+        Snap->>Snap: Keep the earlier certificate, and show the problem in Settings
+    end
+```
+
 ### Signing in with a company account
 
 ```mermaid
@@ -790,8 +814,8 @@ Graviton2 or later, or Raspberry Pi 5. The `-cuda` image is `amd64` only.
 The container runs as an unprivileged user with a read-only root filesystem,
 dropped Linux capabilities, a read-only model mount, and a writable workspace
 mount. Changing the host port mapping to a public interface is a deployment
-decision: keep the API key enabled and put TLS plus network access controls in
-front of SnapLLM.
+decision: keep the API key enabled, encrypt connections with [a certificate](DEVELOPER_GUIDE.md#https)
+or a reverse proxy, and limit who can connect with a firewall.
 
 ### Optional launch overrides (scripts)
 
@@ -802,6 +826,7 @@ front of SnapLLM.
 - `SNAPLLM_API_KEY`: Runtime-only API key; required when binding beyond loopback
 - `SNAPLLM_CORS_ORIGINS`: Comma-separated exact browser origins to allow
 - `SNAPLLM_TRUSTED_PROXIES`: Comma-separated addresses of your reverse proxies, whose `X-Forwarded-For` is believed
+- `SNAPLLM_TLS_CERT` and `SNAPLLM_TLS_KEY`: Files with a certificate and its private key, to answer `https://`
 
 ---
 
@@ -897,7 +922,7 @@ http://localhost:6930
 
 The default loopback listener can be used without an API key. For any
 non-loopback bind, set `SNAPLLM_API_KEY` to 32–4096 visible ASCII characters
-before starting the process. Send that value as either
+before starting the process, and use [a certificate](DEVELOPER_GUIDE.md#https) or a reverse proxy. Send that value as either
 `Authorization: Bearer <key>` or `X-API-Key: <key>`. The key is read from the
 environment only and is not persisted or returned by the API.
 
@@ -1425,6 +1450,8 @@ Options:
   --host HOST              Bind address (default: 127.0.0.1)
   --cors-origin ORIGIN     Allow an exact browser origin (repeatable)
   --trusted-proxy ADDRESS  Believe X-Forwarded-For of this proxy (repeatable)
+  --tls-cert FILE          Answer https:// with this certificate and its chain (PEM)
+  --tls-key FILE           Its private key, without a passphrase
   --workspace-root PATH    Workspace directory
   --ui-dir PATH            Web UI directory (auto-detected)
   --load-model NAME PATH   Pre-load a model
@@ -1485,6 +1512,7 @@ Options:
 | `SNAPLLM_API_KEY` | Runtime-only API key (required off loopback) | Unset |
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
 | `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies | Unset |
+| `SNAPLLM_TLS_CERT`, `SNAPLLM_TLS_KEY` | Certificate and private key, to answer `https://` | Unset |
 | `SNAPLLM_ENCRYPTION_KEY_FILE` | File with the key that encrypts the keys of other servers, documents and contexts | `encryption_key` in the config folder |
 | `SNAPLLM_MAX_ACTIVE_INFERENCES` | Optional concurrent inference slots for images, contexts and different models; bounded by HTTP workers and defaults to 1 for GPU safety. Chats with one model share a slot | `1` |
 

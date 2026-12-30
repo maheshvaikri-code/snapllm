@@ -296,6 +296,35 @@ export const buildConfigUpdatePayload = (
   };
 };
 
+const isThisComputer = (host?: string) => !host || /^(localhost|127\.|::1$|\[::1\]$)/i.test(host);
+
+/** Whether connections to the server are encrypted, and how long its certificate is valid. */
+function Encryption({ https, host }: { https: ConfigResponse['https']; host?: string }) {
+  if (!https) {
+    return (
+      <p className="text-sm text-surface-500">
+        <span className="font-medium text-surface-700 dark:text-surface-300">Encryption (HTTPS): off.</span>{' '}
+        {isThisComputer(host)
+          ? 'Not needed, because only this computer can connect.'
+          : 'If others connect over a network, start the server with a certificate (--tls-cert and --tls-key) or use a reverse proxy with HTTPS.'}
+      </p>
+    );
+  }
+  const ends = new Date(https.ends_at * 1000);
+  const expired = ends.getTime() <= Date.now();
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-surface-500">
+        <span className="font-medium text-surface-700 dark:text-surface-300">Encryption (HTTPS): on.</span>{' '}
+        The certificate {https.names.length > 0 && `for ${https.names.join(', ')} `}
+        {expired ? 'expired' : 'is valid until'} {expired && 'on '}{ends.toLocaleDateString()}. Replace its files to renew it; no restart is needed.
+      </p>
+      {expired && <Alert variant="error" title="The certificate has expired">Browsers and programs refuse to connect.</Alert>}
+      {https.problem && <Alert variant="warning" title="The new certificate is not used">{https.problem}</Alert>}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const queryClient = useQueryClient();
   const { data: config, error: configError, refetch: refetchConfig } = useQuery({
@@ -828,6 +857,7 @@ export default function SettingsPage() {
               label="Allow Web Pages (CORS)"
               description="Lets approved web pages on other addresses use this server from a browser."
             />
+            {config && <Encryption https={config.https} host={config.host} />}
           </Card>
 
           <Card className="space-y-5">

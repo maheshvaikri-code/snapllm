@@ -447,7 +447,10 @@ void print_usage() {
     std::cout << "  --port PORT               Server port (default: 6930)\n";
     std::cout << "  --ui-dir PATH             Web UI files directory (default: auto-detect)\n";
     std::cout << "  SNAPLLM_API_KEY           Optional stable API key (generated automatically off loopback)\n";
-    std::cout << "  SNAPLLM_NETWORK_GUARD       reverse-proxy or loopback-port-publish (required off loopback)\n";
+    std::cout << "  --tls-cert FILE           Answer https:// with this certificate and its chain, in PEM format\n";
+    std::cout << "  --tls-key FILE            Its private key, without a passphrase\n";
+    std::cout << "  SNAPLLM_TLS_CERT, SNAPLLM_TLS_KEY   The same\n";
+    std::cout << "  SNAPLLM_NETWORK_GUARD     reverse-proxy or loopback-port-publish (required off loopback without a certificate)\n";
     std::cout << "  --cors-origin ORIGIN      Allow an exact browser origin (repeatable)\n";
     std::cout << "  --trusted-proxy ADDRESS   Believe X-Forwarded-For of this proxy, e.g. 127.0.0.1 or 10.0.0.0/8 (repeatable)\n";
     std::cout << "  SNAPLLM_TRUSTED_PROXIES   The same as a list with commas\n";
@@ -644,6 +647,10 @@ int main(int argc, char** argv) {
     std::string server_api_key;
     std::vector<std::string> allowed_origins;
     std::vector<std::string> trusted_proxies;
+    std::string tls_cert;
+    std::string tls_key;
+    if (const char* file = std::getenv("SNAPLLM_TLS_CERT")) tls_cert = file;
+    if (const char* file = std::getenv("SNAPLLM_TLS_KEY")) tls_key = file;
     std::string deployment_workspace_root;
     std::string deployment_models_path;
     if (const char* env_workspace = std::getenv("SNAPLLM_WORKSPACE_ROOT");
@@ -969,6 +976,14 @@ int main(int argc, char** argv) {
         else if (arg == "--cors-origin" && i + 1 < argc) {
             allowed_origins.push_back(argv[++i]);
         }
+        else if (arg == "--tls-cert" || arg == "--tls-key") {
+            // Must not be ignored: the server would then answer without encryption
+            if (i + 1 >= argc) {
+                std::cerr << arg << " needs a file name\n";
+                return 1;
+            }
+            (arg == "--tls-cert" ? tls_cert : tls_key) = argv[++i];
+        }
         else if (arg == "--trusted-proxy" && i + 1 < argc) {
             trusted_proxies.push_back(argv[++i]);
         }
@@ -1170,6 +1185,8 @@ int main(int argc, char** argv) {
         config.api_key = server_api_key;
         config.allowed_origins = allowed_origins;
         config.trusted_proxies = trusted_proxies;
+        config.tls_cert = tls_cert;
+        config.tls_key = tls_key;
         config.cache_precision = cache_precision;
         config.chat_context_size = chat_context_size;
         config.parallel_chats = parallel_chats;

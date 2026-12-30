@@ -29,7 +29,9 @@ SnapLLM is local-first and listens on loopback by default.
 
 - A non-loopback bind requires `SNAPLLM_API_KEY` with 32–4096 visible ASCII
   characters. Supply it only through the process environment.
-- Non-loopback binds also require `SNAPLLM_NETWORK_GUARD=reverse-proxy`, which
+- Connections are not encrypted unless you give SnapLLM a certificate with `--tls-cert` and `--tls-key`
+  (TLS 1.2 or later), or use a reverse proxy with HTTPS. Only its owner should be able to read the key file.
+- Non-loopback binds without a certificate also require `SNAPLLM_NETWORK_GUARD=reverse-proxy`, which
   asserts that a proxy enforces connection, request-rate, and per-client
   limits. Containers published exclusively on host loopback may instead use
   `loopback-port-publish`; this value is not valid for a public host mapping.

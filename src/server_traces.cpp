@@ -93,7 +93,7 @@ void SnapLLMServer::begin_trace(const httplib::Request& req, const httplib::Resp
     span.name = req.method + " " + route;
     span.kind = traces::Kind::Server;
     span.start = req.start_time_;
-    span.attributes = {{"http.request.method", req.method}, {"http.route", route}, {"url.path", route}, {"url.scheme", "http"},
+    span.attributes = {{"http.request.method", req.method}, {"http.route", route}, {"url.path", route}, {"url.scheme", certificate_ ? "https" : "http"},
                        {"snapllm.request.id", res.get_header_value("X-Request-Id")}, {"snapllm.api_key.id", caller.key_id}};
     if (!caller.limits.team.empty()) span.attributes["snapllm.team.id"] = caller.limits.team;
 }

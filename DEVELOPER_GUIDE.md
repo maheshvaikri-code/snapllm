@@ -287,7 +287,61 @@ These attempts are in the audit log, at most once an hour for each key and reaso
 Requests that are running when a key ends are finished, except adding a long document, which stops. [Batches](#batches) of an expired key wait until it is renewed or
 they run out of time. Addresses are checked when a batch is created, not for each of its requests.
 
+#### HTTPS
+
+Without encryption, everybody on the way can read chats and API keys. With a certificate, SnapLLM answers `https://` itself:
+
+```bash
+export SNAPLLM_API_KEY=...   # needed as soon as others can connect
+snapllm --server --host 0.0.0.0 --tls-cert /tls/fullchain.pem --tls-key /tls/privkey.pem
+# or
+SNAPLLM_TLS_CERT=/tls/fullchain.pem
+SNAPLLM_TLS_KEY=/tls/privkey.pem
+```
+
+Both files are in PEM format. The first has the certificate and, below it, those of the authorities in between; the key has no passphrase.
+The Docker images can do this. Other builds need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`; without it, SnapLLM does not start with
+these options, so it never answers unencrypted by mistake.
+
+**Where to get a certificate**
+
+- **For a name on the internet:** Let's Encrypt, for example with certbot. It writes `fullchain.pem` and `privkey.pem`. SnapLLM must be allowed
+  to read them, and should not run as root for this. Let a deploy hook of certbot copy them.
+- **In a company:** from its own authority. Its computers trust it already.
+- **To try it, or at home:** [mkcert](https://github.com/FiloSottile/mkcert) makes one that your computer trusts:
+  `mkcert -cert-file cert.pem -key-file key.pem localhost 192.168.1.20`
+
+**In Docker**, mount the folder and set both variables, for example in a `docker-compose.override.yml`:
+
+```yaml
+services:
+  snapllm:
+    environment:
+      SNAPLLM_TLS_CERT: /tls/fullchain.pem
+      SNAPLLM_TLS_KEY: /tls/privkey.pem
+    volumes:
+      - ./tls:/tls:ro
+```
+
+Mount the folder, not the single files: Docker does not notice when a mounted file is replaced. The separate `snapllm-ui` container calls
+`http://localhost:6930`, so use the web UI of the server itself, at `https://localhost:6930`.
+
+- **Renewing:** replace the files. SnapLLM looks every 5 seconds, and new connections use the new certificate. Running replies are not
+  interrupted. If the new files do not fit together, the earlier certificate stays, and Settings shows why.
+- **Expiry:** [alerts](#alerts) come 14 and 2 days before, and when it has expired. Prometheus gets `snapllm_certificate_ends_timestamp_seconds`,
+  and `GET /api/v1/config` has `https` with `ends_at`, `names` and `problem`.
+- **Only `https://`:** the port does not answer `http://` any more, also not on the same computer. Change the address in your apps. The desktop
+  app connects to `http://127.0.0.1:6930`, so it cannot use a server with a certificate.
+- **TLS 1.2 or 1.3** is needed.
+- **Web pages:** the web UI works under all names in the certificate. If Docker publishes another port than SnapLLM listens on, allow the address
+  with `--cors-origin https://ai.example.com`.
+- **On the internet**, a firewall or a reverse proxy is still a good idea. SnapLLM slows down wrong keys and limits each key, but does not limit
+  how many connections one address opens.
+
 #### Behind a Reverse Proxy
+
+A proxy can also have the certificate. SnapLLM then listens on `127.0.0.1`, or needs `SNAPLLM_NETWORK_GUARD=reverse-proxy` to be reachable without one.
+
 
 SnapLLM then sees only the address of the proxy. Name the proxy, so that SnapLLM believes the address in its
 `X-Forwarded-For` header:
@@ -383,7 +437,7 @@ with providers that support OpenID Connect, such as Google, Microsoft Entra, Okt
 Keycloak. Apps keep using API keys.
 
 **You need** an admin API key for the server, and an `https://` address under which people
-reach SnapLLM, usually from a reverse proxy. `http://` works only on the same computer. To
+reach SnapLLM, from [a certificate](#https) or a reverse proxy. `http://` works only on the same computer. To
 reach the provider, SnapLLM needs `https://` support: the Docker images have it, other builds
 need OpenSSL 3 and `-DSNAPLLM_HTTPS=ON`.
 
@@ -674,6 +728,7 @@ curl -X POST http://localhost:6930/api/v1/alerts/webhooks \
 | `servers` | `server.offline`, `server.online` | A connected server has not answered for a minute, or answers again |
 | `errors` | `requests.failing` | 10 requests to models failed within 10 minutes. Refused requests and full queues do not count. At most once per hour |
 | `security` | `access.many_wrong_keys` | An address sent more than 20 wrong API keys in a minute. At most once in 10 minutes |
+| `servers` | `certificate.expiring`, `certificate.expired` | The [certificate](#https) of SnapLLM expires within 14 or 2 days, or has expired |
 | `security` | `audit.not_forwarded`, `audit.forwarded` | [Copies of the audit log](#copies-in-another-place) could not be sent for 5 minutes, or are sent again |
 | `security` | `access.key_from_wrong_address` | An API key was used from an address where it is not allowed. At most once an hour for each key |
 

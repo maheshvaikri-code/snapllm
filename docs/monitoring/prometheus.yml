@@ -11,5 +11,6 @@ scrape_configs:
     metrics_path: /api/v1/metrics
     authorization:
       credentials_file: snapllm_viewer_key
+    # scheme: https  # If SnapLLM has a certificate. Use a name from it as target
     static_configs:
       - targets: ["127.0.0.1:6930"]

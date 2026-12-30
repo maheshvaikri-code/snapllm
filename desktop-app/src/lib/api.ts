@@ -1353,6 +1353,8 @@ export interface ConfigResponse extends ConfigValues {
   /** Settings fixed by command-line options of the running server. */
   launch_managed_fields?: string[];
   auth?: { required: boolean; source: 'none' | 'environment' | 'generated' };
+  /** The certificate of the server, or null if it answers http:// */
+  https?: { ends_at: number; names: string[]; problem: string | null } | null;
 }
 
 export interface ServerRestartResponse {

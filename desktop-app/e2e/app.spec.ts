@@ -991,6 +991,28 @@ test('servers page connects, edits and deletes a server', async ({ page }) => {
   await expect(page.getByText('No servers yet')).toBeVisible();
 });
 
+test('settings show whether connections are encrypted', async ({ page }) => {
+  let config: Record<string, unknown> = { host: '127.0.0.1', https: null };
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', port: 6930, ...config } }));
+  await page.goto('/settings');
+  await expect(page.getByText(/Encryption \(HTTPS\): off.*only this computer can connect/)).toBeVisible();
+
+  config = { host: '0.0.0.0', https: null };
+  await page.reload();
+  await expect(page.getByText(/Encryption \(HTTPS\): off.*reverse proxy with HTTPS/)).toBeVisible();
+
+  const ends = Math.floor(Date.now() / 1000) + 40 * 86400;
+  config = { host: '0.0.0.0', https: { ends_at: ends, names: ['ai.example.com'], problem: 'The private key /tls/key.pem does not belong to the certificate' } };
+  await page.reload();
+  await expect(page.getByText(/Encryption \(HTTPS\): on.*for ai\.example\.com is valid until/)).toBeVisible();
+  await expect(page.getByText('The private key /tls/key.pem does not belong to the certificate')).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/https.png`, fullPage: true });
+
+  config = { host: '0.0.0.0', https: { ends_at: ends - 50 * 86400, names: [], problem: null } };
+  await page.reload();
+  await expect(page.getByText('The certificate has expired')).toBeVisible();
+});
+
 test('settings create and restore a backup', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

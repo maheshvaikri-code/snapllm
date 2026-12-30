@@ -38,6 +38,10 @@ groups:
         expr: snapllm_team_month_tokens / snapllm_team_month_token_limit > 0.8
         annotations:
           summary: The team {{ $labels.team }} used more than 80% of this month's tokens
+      - alert: SnapLLMCertificateExpires
+        expr: snapllm_certificate_ends_timestamp_seconds - time() < 7 * 86400
+        annotations:
+          summary: The certificate of SnapLLM on {{ $labels.instance }} expires within a week
       - alert: SnapLLMWrongKeys
         expr: sum by (instance) (increase(snapllm_http_requests_total{status=~"401|429"}[10m])) > 50
         annotations:
