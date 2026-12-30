@@ -3929,7 +3929,8 @@ class Issuer:
         self.folder = folder
         (folder / "settings").write_text(
             "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\n"
-            "[leaf]\nsubjectAltName=DNS:localhost,DNS:SnapLLM.test,DNS:*.many.test,IP:127.0.0.1,IP:::1\n")
+            "keyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"  # Python 3.13 insists on these
+            "[leaf]\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nsubjectAltName=DNS:localhost,DNS:SnapLLM.test,DNS:*.many.test,IP:127.0.0.1,IP:::1\n")
         self.run("req", "-x509", *self.new_key("root"), "-subj", "/CN=Test root", "-days", "30", "-extensions", "ca", "-out", "root.pem")
 
     def run(self, *command):
