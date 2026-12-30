@@ -90,14 +90,15 @@ bool somebody_answers(const std::string& host, int port) {
 }  // namespace
 
 std::string take_port(httplib::Server& server, const std::string& host, int port) {
-#ifndef _WIN32
-    // Without any option macOS refuses each overlap, also with a server that starts at the same moment.
-    // It also refuses a port with old connections, so there is a second attempt.
+#ifdef __APPLE__
+    // Without any option macOS refuses each overlap, also with a server that starts at the same moment. It also
+    // refuses a port with old connections, so there is a second attempt. Not on Linux: it refuses overlaps
+    // anyway, and connections of a server without the option keep the port for a minute.
     server.set_socket_options([](socket_t) {});
     if (!somebody_answers(host, port) && server.bind_to_port(host, port)) return {};
+    server.stop();  // After a failed attempt it refuses all others until then
 #endif
     if (auto problem = port_problem(host, port); !problem.empty()) return problem;
-    server.stop();  // After a failed attempt it refuses all others until then
     server.set_socket_options(use_alone);
     if (server.bind_to_port(host, port)) return {};
     return "SnapLLM cannot listen on " + host + ":" + std::to_string(port) + ". Somebody else has just taken this port.";
