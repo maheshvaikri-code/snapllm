@@ -1,6 +1,6 @@
 /**
  * @file gpu_offload.h
- * @brief Chooses how much of a model to place on a GPU of Apple, or on one that is used through Vulkan
+ * @brief Chooses how much of a model to place on a GPU of Apple, or on one that is used through Vulkan or ROCm
  */
 
 #pragma once
@@ -37,7 +37,7 @@ struct GpuMemory {
 };
 
 /**
- * GPU memory as reported by Metal or Vulkan, of the GPUs that llama.cpp uses: all dedicated ones, or
+ * GPU memory as reported by Metal, Vulkan or ROCm, of the GPUs that llama.cpp uses: all dedicated ones, or
  * else the integrated ones. For GPUs that share the memory of the computer, the total is what the
  * system recommends, not the size of installed RAM.
  * Always empty with CUDA, which keeps its existing defaults.

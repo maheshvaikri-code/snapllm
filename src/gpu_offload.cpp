@@ -12,7 +12,7 @@ namespace snapllm {
 
 GpuMemory detect_gpu_memory() {
     GpuMemory memory;
-#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN)
+#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN) || defined(SNAPLLM_HAS_ROCM)
     constexpr std::size_t bytes_per_mb = 1024U * 1024U;
     const auto add = [&](ggml_backend_dev_t device) {
         std::size_t free_bytes = 0;

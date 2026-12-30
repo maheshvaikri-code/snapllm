@@ -39,6 +39,7 @@ endif()
 # =============================================================================
 option(SNAPLLM_CUDA "Enable CUDA/GPU support" ON)
 option(SNAPLLM_VULKAN "Use GPUs from AMD, Intel and NVIDIA through Vulkan; needs the Vulkan headers and loader, and CUDA switched off" OFF)
+option(SNAPLLM_ROCM "Use GPUs from AMD through ROCm (Linux); needs ROCm 6.3 or later, and CUDA switched off" OFF)
 option(SNAPLLM_AVX2 "Enable AVX2 optimizations" ON)
 option(SNAPLLM_OPENMP "Enable OpenMP for parallel processing" ON)
 option(SNAPLLM_ENABLE_DIFFUSION "Enable image generation support" ON)
@@ -68,6 +69,7 @@ message(STATUS "========================================")
 message(STATUS "  Build Type:    ${CMAKE_BUILD_TYPE}")
 message(STATUS "  CUDA/GPU:      ${SNAPLLM_CUDA}")
 message(STATUS "  Vulkan:        ${SNAPLLM_VULKAN}")
+message(STATUS "  ROCm:          ${SNAPLLM_ROCM}")
 message(STATUS "  AVX2:          ${SNAPLLM_AVX2}")
 message(STATUS "  OpenMP:        ${SNAPLLM_OPENMP}")
 message(STATUS "  Diffusion:     ${SNAPLLM_ENABLE_DIFFUSION}")
@@ -79,8 +81,11 @@ message(STATUS "")
 # =============================================================================
 # CUDA Configuration
 # =============================================================================
-if(SNAPLLM_CUDA AND SNAPLLM_VULKAN)
-    message(FATAL_ERROR "Choose one: -DSNAPLLM_VULKAN=ON needs -DSNAPLLM_CUDA=OFF")
+if(SNAPLLM_CUDA AND (SNAPLLM_VULKAN OR SNAPLLM_ROCM))
+    message(FATAL_ERROR "Choose one: Vulkan and ROCm need -DSNAPLLM_CUDA=OFF")
+endif()
+if(SNAPLLM_VULKAN AND SNAPLLM_ROCM)
+    message(FATAL_ERROR "Choose one: SNAPLLM_VULKAN or SNAPLLM_ROCM")
 endif()
 if(SNAPLLM_CUDA)
     enable_language(CUDA)
@@ -113,6 +118,21 @@ if(SNAPLLM_VULKAN)
     endif()
 else()
     set(GGML_VULKAN OFF CACHE BOOL "Enable Vulkan" FORCE)
+endif()
+
+# =============================================================================
+# ROCm Configuration
+# =============================================================================
+if(SNAPLLM_ROCM AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "SNAPLLM_ROCM works on Linux. On Windows, use SNAPLLM_VULKAN for GPUs of AMD")
+endif()
+set(GGML_HIP ${SNAPLLM_ROCM} CACHE BOOL "Enable ROCm" FORCE)
+if(SNAPLLM_ROCM)
+    # Here and not only in ggml, because the program is linked in another folder. CMake reads the kinds of GPU now.
+    if(GPU_TARGETS AND NOT CMAKE_HIP_ARCHITECTURES)
+        set(CMAKE_HIP_ARCHITECTURES ${GPU_TARGETS})
+    endif()
+    enable_language(HIP)
 endif()
 
 # =============================================================================

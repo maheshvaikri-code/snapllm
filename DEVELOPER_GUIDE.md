@@ -46,6 +46,7 @@ Complete API reference and integration guide for developers.
 - [Error Handling](#error-handling)
 - [SDK Integration](#sdk-integration)
 - [Build with Vulkan](#build-with-vulkan)
+- [Build with ROCm](#build-with-rocm)
 - [Best Practices](#best-practices)
 
 ---
@@ -2965,6 +2966,24 @@ cmake --build build_vulkan -j
 - **macOS:** only for tests, with the Vulkan SDK. This switches Metal off, which is faster.
 - The build loads the source code of the shader compiler from GitHub and checks its checksums.
 - To see which GPU is used, look for `ggml_vulkan` and `[GPU]` in the output of the server.
+
+## Build with ROCm
+
+For GPUs of AMD on Linux, with ROCm 6.3 or later and CMake 3.21. It cannot be combined with CUDA or Vulkan in one program.
+
+```bash
+rocminfo | grep gfx   # The kind of your GPU, such as gfx1100
+export HIPCXX="$(hipconfig -l)/clang" HIP_PATH="$(hipconfig -R)"
+cmake -S . -B build_rocm -DSNAPLLM_CUDA=OFF -DSNAPLLM_ROCM=ON -DGPU_TARGETS=gfx1100 -DCMAKE_BUILD_TYPE=Release
+cmake --build build_rocm -j
+```
+
+- The packages `hipblas-dev` and `rocblas-dev` are needed too.
+- Your account must be in the group `render` to use the GPU.
+- `HIP_VISIBLE_DEVICES=0` chooses one GPU.
+- Some GPUs that ROCm does not know work with the program for a similar one, for example `HSA_OVERRIDE_GFX_VERSION=10.3.0` for a gfx1031.
+- `Dockerfile.rocm` builds for eight kinds of GPU. `--build-arg GPU_TARGETS=gfx1100` builds for one, which is much faster.
+- With Docker, set `SNAPLLM_RENDER_GROUP` as shown in `docker-compose.rocm.yml`.
 
 ## Best Practices
 

@@ -78,7 +78,7 @@ flowchart LR
     records -. "audit log, if on" .-> siem["Splunk, Elasticsearch,<br/>Grafana Loki"]
     records -. "traces, if on" .-> tools["Jaeger, Grafana,<br/>OpenTelemetry"]
     toolgate --> mcp["MCP servers<br/>files, calendars, databases"]
-    engine --> hw["Your GPU or CPU<br/>CUDA, Metal, Vulkan"]
+    engine --> hw["Your GPU or CPU<br/>CUDA, Metal, Vulkan, ROCm"]
     connect --> net["Your network<br/>vLLM, SGLang, Ollama, SnapLLM"]
     connect -. "only if allowed" .-> cloud["Cloud providers<br/>OpenAI, OpenRouter, Mistral, Groq"]
 ```
@@ -104,7 +104,7 @@ until an admin allows them.
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
 | **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba (new) |
-| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new), Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
+| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new) or ROCm (new, AMD on Linux), Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
 | **Pictures in chats** (new) | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
@@ -658,6 +658,7 @@ programs yourself: `python3 scripts/compare_speed.py old/snapllm new/snapllm mod
 - **macOS**: Xcode command line tools, on Apple Silicon
 - **CUDA**: 12.x (for NVIDIA GPUs)
 - **Vulkan**: headers 1.4.357 or later, a loader with Vulkan 1.2, and Python 3 (for GPUs of AMD and Intel)
+- **ROCm**: 6.3 or later, on Linux (for GPUs of AMD, instead of Vulkan)
 - **CMake**: 3.18+
 - **Node.js**: 20.19+ (for the web UI)
 
@@ -777,6 +778,18 @@ compared with 63 with Metal, including the time to read the question. A 512x512 
 On a Mac, Metal is the better choice.
 
 To build it, see [Build with Vulkan](DEVELOPER_GUIDE.md#build-with-vulkan).
+
+### ROCm for GPUs of AMD
+
+On Linux, SnapLLM can use ROCm instead of Vulkan. **Start with Vulkan:** it needs only the graphics driver and works on more GPUs. ROCm is for
+computers that already use it, or to compare both. There is no download with ROCm; build it yourself or use Docker:
+
+```bash
+export SNAPLLM_RENDER_GROUP=$(getent group render | cut -d: -f3)
+docker compose -f docker-compose.yml -f docker-compose.rocm.yml up --build
+```
+
+**Not yet run on a real GPU of AMD.** Reports are welcome. More in [Build with ROCm](DEVELOPER_GUIDE.md#build-with-rocm).
 
 ### Verify a download
 
