@@ -27,7 +27,7 @@ const MODES: Array<{ value: RouteMode; title: string; text: string }> = [
   { value: 'overflow', title: 'Overflow', text: 'The first model answers until it is full, then the next one.' },
   { value: 'share', title: 'Share', text: 'Chats are spread over all models. A conversation stays with the one that knows it.' },
   { value: 'cheapest', title: 'Cheapest', text: 'The model with the lowest price answers. Your own models cost nothing.' },
-  { value: 'fastest', title: 'Fastest', text: 'The model with the quickest replies lately answers. SnapLLM measures each reply.' },
+  { value: 'fastest', title: 'Fastest', text: 'The model with the quickest replies lately answers. SnapLLM measures them while you chat.' },
 ];
 
 const MODE_SUMMARY: Record<RouteMode, string> = {
@@ -40,7 +40,8 @@ const MODE_SUMMARY: Record<RouteMode, string> = {
 
 /** Why a route with this mode chooses a model or not */
 const reasonFor = (mode: RouteMode, { usual_cost: cost, usual_seconds: seconds }: ModelRoute['models'][number]): string | null => {
-  if (mode === 'cheapest' && cost !== undefined) {
+  if (mode === 'cheapest') {
+    if (cost == null) return 'Price not known';
     if (cost === 0) return 'No cost';
     return cost < 0.0001 ? 'Less than $0.0001 per chat' : `About $${cost.toFixed(4)} per chat`;
   }

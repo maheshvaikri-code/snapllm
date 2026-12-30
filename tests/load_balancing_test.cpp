@@ -49,14 +49,24 @@ ModelState with_speed(double seconds, size_t chats = 0, double ago = 1.0) {
     state.chats = chats;
     state.parallel = 4;
     state.seconds = seconds;
-    state.measured_ago = ago;
+    state.tried_ago = ago;
     return state;
+}
+
+/// How often each model comes first in many new conversations.
+std::map<std::string, int> firsts(const States& states, uint64_t step = 1, bool explore = true) {
+    std::map<std::string, int> count;
+    for (uint64_t i = 0; i < 2000; ++i) {
+        ++count[arrange_models({"a", "b", "c"}, RouteMode::Fastest, [&](const std::string& name) { return states.at(name); }, "", i * step, explore).front()];
+    }
+    return count;
 }
 
 void check_fastest() {
     const auto mode = RouteMode::Fastest;
+    constexpr double kNever = 1e9;
     States states{{"a", with_speed(5)}, {"b", with_speed(2)}, {"c", with_speed(2.5)}};
-    for (uint64_t turn = 0; turn < 40; ++turn) check(arrange(states, mode, "", turn) == Models{"b", "c", "a"}, "fastest: by time");
+    check(arrange(states, mode) == Models{"b", "c", "a"} && firsts(states)["b"] == 2000, "fastest: by time");
     check(arrange(states, mode, "c") == Models{"c", "b", "a"}, "fastest: a conversation stays if that is nearly as fast");
     check(arrange(states, mode, "a") == Models{"b", "c", "a"}, "fastest: but not on a slow one");
     states["b"].chats = 4;
@@ -64,42 +74,60 @@ void check_fastest() {
     states["c"].paused = true;
     check(arrange(states, mode) == Models{"a", "b", "c"}, "fastest: paused last");
 
-    // Each is measured once
-    states = {{"a", with_speed(5)}, {"b", with_speed(0)}, {"c", with_speed(2)}};
-    check(arrange(states, mode) == Models{"b", "c", "a"}, "fastest: measure an unknown one");
+    // A new model gets one try, also on a computer that does something else
+    states = {{"a", with_speed(5)}, {"b", with_speed(0, 1, kNever)}, {"c", with_speed(2)}};
+    check(arrange(states, mode) == Models{"b", "c", "a"}, "fastest: try a new one");
     check(arrange(states, mode, "c").front() == "c", "fastest: not with a conversation that is somewhere");
-    states["b"].chats = 1;
-    check(arrange(states, mode) == Models{"c", "a", "b"}, "fastest: do not wait for the measurement");
+    check(firsts(states, 1, false)["c"] == 2000, "fastest: not if nobody measures it");
+    states["b"].being_tried = true;
+    check(firsts(states)["c"] == 2000, "fastest: do not wait for the result");
+    states["b"] = with_speed(0, 0, 5);
+    check(firsts(states)["c"] == 2000, "fastest: once, also if the try gave no time");
 
-    // An old measurement is repeated now and then
+    // Others get a chance now and then, whatever the pattern of the turns
     states = {{"a", with_speed(5, 0, 5000)}, {"b", with_speed(2)}, {"c", with_speed(3, 0, 700)}};
-    int tried = 0;
-    for (uint64_t turn = 0; turn < 200; ++turn) {
-        const auto first = arrange(states, mode, "", turn).front();
-        check(first != "c", "fastest: the oldest measurement comes first");
-        tried += first == "a";
+    for (uint64_t step = 1; step <= 5; ++step) {
+        auto count = firsts(states, step);
+        check(count["a"] > 50 && count["a"] < 150 && count["c"] == 0, "fastest: about one of twenty tries another");
     }
-    check(tried == 10, "fastest: one of twenty tries another");
-    check(arrange(states, mode, "b", kTryOthers - 1).front() == "b", "fastest: but no known conversation");
+    check(firsts(states, 1, false)["b"] == 2000, "fastest: only if somebody measures it");
+    states["b"].failing = true;
+    check(arrange(states, mode) == Models{"c", "a", "b"} && firsts(states)["b"] == 0, "fastest: failing last");
+    states["b"].tried_ago = 9000;
+    check(firsts(states)["b"] > 50, "fastest: but they get another chance too");
 }
 
 void check_speeds() {
     const auto near = [](double a, double b) { return a > b - 0.001 && a < b + 0.001; };
-    const ModelSpeeds::Clock::time_point now{std::chrono::hours(1)};
+    using Clock = ModelSpeeds::Clock;
+    const Clock::time_point now{std::chrono::hours(1)};
     ModelSpeeds speeds;
+    const auto seconds = [&](const char* model) { return speeds.find(model) ? speeds.find(model)->seconds : -1.0; };
     speeds.add("a", 0.5, 2.5, 100, now);  // 20 ms per token
-    check(speeds.find("a") && near(speeds.find("a")->seconds, 4.5) && speeds.find("a")->measured == now, "speed");
-    speeds.add("b", 1.0, 1.0, 100, now);
-    check(near(speeds.find("b")->seconds, 2.0), "a reply in one piece");
-    speeds.add("c", 0.5, 0.6, 3, now);
-    check(!speeds.find("c") && !speeds.find("d"), "too short to know");
-    speeds.add("c", 0.5, 2.5, 100, now);
-    check(near(speeds.find("c")->seconds, 4.5), "then measured");
+    check(near(seconds("a"), 4.5) && speeds.find("a")->exact && speeds.find("a")->tried == now, "speed");
+    speeds.add("one", 5.0, 5.0, 100, now);
+    speeds.add("pieces", 5.0, 5.002, 100, now);
+    check(near(seconds("one"), 10.0) && near(seconds("pieces"), 10.004), "a reply that came all at once");
+    speeds.add("short", 0.5, 0.6, 3, now);
+    check(near(seconds("short"), 0.6) && !speeds.find("short")->exact && !speeds.find("none"), "only a short reply");
+    speeds.add("short", 0.5, 2.5, 100, now);
+    speeds.add("short", 0.1, 0.1, 1, now);
+    check(near(seconds("short"), 4.5) && speeds.find("short")->exact, "a longer one says more");
     for (int i = 0; i < 30; ++i) speeds.add("a", 0.1, 1.1, 100, now);
-    check(near(speeds.find("a")->seconds, 2.1), "follows changes");
-    speeds.add("x", 2.0, 1.0, 10, now);
-    speeds.add("x", 0.0, 1.0, 0, now);
-    check(!speeds.find("x"), "wrong times");
+    check(near(seconds("a"), 2.1), "follows changes");
+    speeds.add("a", 30.0, 32.0, 100, now + std::chrono::seconds(1));
+    check(seconds("a") > 10.0, "one bad time");
+    speeds.add("a", 0.1, 1.1, 100, now + std::chrono::minutes(11));
+    check(near(seconds("a"), 2.1), "is replaced later");
+
+    speeds.add_failure("bad", false, now);
+    check(seconds("bad") == 0.0 && speeds.find("bad")->tried == now, "a try without a time");
+    for (int i = 0; i < 9; ++i) speeds.add_failure("bad", false, now);
+    check(!speeds.find("bad")->failing, "clients that leave are no errors");
+    for (int i = 0; i < ModelSpeeds::kFailures; ++i) speeds.add_failure("bad", true, now);
+    check(speeds.find("bad")->failing, "failing");
+    speeds.add("bad", 0.1, 0.1, 2, now);
+    check(!speeds.find("bad")->failing, "until it works");
     for (size_t i = 0; i < 3 * ModelSpeeds::kMaxModels; ++i) speeds.add("m" + std::to_string(i), 0.1, 1.0, 10, now);
     check(speeds.find("m" + std::to_string(3 * ModelSpeeds::kMaxModels - 1)).has_value(), "many models");
 }

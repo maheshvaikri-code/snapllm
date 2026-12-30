@@ -496,7 +496,7 @@ def check_routes(server):
     status, reply, _ = call("POST", "/api/v1/routes", {"name": "team/fast*", "models": ["m1", "m2"]}, ADMIN)
     check(status == 200, "add route", reply)
     routes = call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]
-    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False, "usual_cost": 0.0, "usual_seconds": None}, {"name": "m2", "loaded": False, "usual_cost": 0.0, "usual_seconds": None}],
+    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False, "usual_cost": None, "usual_seconds": None}, {"name": "m2", "loaded": False, "usual_cost": None, "usual_seconds": None}],
                       "mode": "order", "active_model": None}], "list routes", routes)
     status, reply, _ = call("POST", "/api/v1/generate", {"model": "team/fast-1", "prompt": "x"}, ADMIN)
     check(status == 422 and "m1, m2" in reply["error"]["message"], "no model of the route is loaded", reply)
@@ -1323,7 +1323,8 @@ def check_sharing(server):
 def check_price_and_speed(server):
     """Routes that choose by price or by speed. The cheap model is slow."""
     call = server.call
-    waits = {"cheap": 0.4, "quick": 0.0, "own": 0.1}
+    waits = {"cheap": 0.4, "quick": 0.0, "own": 0.1, "short": 0.6, "refuses": 0.0}
+    asked = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -1338,12 +1339,15 @@ def check_price_and_speed(server):
 
         def do_POST(self):
             model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
-            self.send_response(200)
+            asked.append(model)
+            self.send_response(403 if model == "refuses" else 200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if model == "refuses":
+                return
             time.sleep(waits[model])
             for event in ({"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]},
-                          {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}):
+                          {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 3 if model == "short" else 20}}):
                 self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
 
@@ -1386,6 +1390,22 @@ def check_price_and_speed(server):
         if shown()["active_model"] == "paid/cheap":
             break
     check(chat("And now") == "paid/cheap", "a model that gets slow is left", shown())
+
+    # Models that never get a full measurement are not tried by each chat
+    route("fastest", "mine/short", "mine/refuses", "mine/own")
+    asked.clear()
+    check(all(chat(f"Which {i}") in ("mine/own", "mine/short") for i in range(12)), "always an answer")
+    check(asked.count("refuses") <= 1, "a model that refuses is tried once", asked)
+
+    # Reading costs a quarter of a token for each byte, and what counts is the whole price
+    prices = [{"name": "cheap", "input_price": 5, "cached_price": 5, "output_price": 1},
+              {"name": "quick", "input_price": 0.5, "cached_price": 0.5, "output_price": 25}]
+    call("POST", "/api/v1/servers", {"name": "paid", "url": url, "cloud": True, "cloud_models": prices}, ADMIN)
+    route("cheapest", "paid/quick", "paid/cheap")
+
+    def ask(text, most):
+        return call("POST", "/v1/chat/completions", {"model": "pick", "max_tokens": most, "messages": [{"role": "user", "content": text}]}, ADMIN)[1]["model"]
+    check(ask("word " * 1600, 500) == "paid/cheap" and ask("word " * 1600, 50) == "paid/quick", "the price of the whole request")
 
     # What a key may not use is not chosen, however cheap or fast
     made = call("POST", "/api/v1/keys", {"name": "Own only", "allowed_models": ["pick"]}, ADMIN)[1]

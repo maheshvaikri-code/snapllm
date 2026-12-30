@@ -1913,8 +1913,8 @@ export interface ModelRoute {
   models: Array<{
     name: string;
     loaded: boolean;
-    /** US dollars for a usual chat; 0 for models of your own */
-    usual_cost?: number;
+    /** US dollars for a usual chat; 0 for models of your own, null if not known */
+    usual_cost?: number | null;
     /** For a reply of 200 tokens, null until it was measured */
     usual_seconds?: number | null;
   }>;

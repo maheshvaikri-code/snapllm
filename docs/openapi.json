@@ -7228,7 +7228,7 @@
                     "properties": {
                       "name": {"type": "string"},
                       "loaded": {"type": "boolean"},
-                      "usual_cost": {"type": "number", "description": "About what a usual chat costs in US dollars. 0 for models of your own"},
+                      "usual_cost": {"type": ["number", "null"], "description": "About what a usual chat costs in US dollars. 0 for models of your own, null if the price is not known"},
                       "usual_seconds": {
                         "type": ["number", "null"],
                         "description": "How long a reply of 200 tokens took lately, with the wait for its first word. Null until it was measured"

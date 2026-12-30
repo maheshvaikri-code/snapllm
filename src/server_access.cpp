@@ -956,9 +956,10 @@ void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Res
         for (const auto& model : route.models) {
             models.push_back({{"name", model},
                               {"loaded", std::find(loaded.begin(), loaded.end(), model) != loaded.end()},
-                              {"usual_cost", usual_price(model)},
+                              {"usual_cost", nullptr},
                               {"usual_seconds", nullptr}});
-            if (const auto speed = speeds_.find(model)) models.back()["usual_seconds"] = std::round(speed->seconds * 1000.0) / 1000.0;
+            if (const auto price = usual_price(model)) models.back()["usual_cost"] = *price;
+            if (const auto speed = speeds_.find(model); speed && speed->exact) models.back()["usual_seconds"] = std::round(speed->seconds * 1000.0) / 1000.0;
         }
         const auto choice = resolve_model(route.name, loaded, caller);
         routes.push_back({{"name", route.name},

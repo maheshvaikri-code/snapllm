@@ -49,41 +49,58 @@ std::optional<RouteMode> parse_route_mode(const std::string& name) {
     return std::nullopt;
 }
 
-void ModelSpeeds::add(const std::string& model, double first, double total, size_t tokens, Clock::time_point now) {
-    constexpr double kWeight = 0.3;      // Of the newest reply
-    constexpr size_t kEnoughTokens = 8;  // Fewer say nothing about the writing speed
-    if (tokens == 0 || first < 0.0 || total < first) return;
-    double per_token = (total - first) / static_cast<double>(tokens);
-    if (tokens >= kEnoughTokens && total - first < 0.001) {  // It came in one piece
-        first = 0.0;
-        per_token = total / static_cast<double>(tokens);
-    }
+ModelSpeeds::Entry& ModelSpeeds::entry_of(const std::string& model) {
+    if (entries_.size() >= kMaxModels && entries_.count(model) == 0) entries_.clear();
+    return entries_[model];
+}
+
+void ModelSpeeds::add(const std::string& model, double first, double last, size_t tokens, Clock::time_point now) {
+    constexpr double kWeight = 0.3;        // Of the newest reply
+    constexpr size_t kEnoughTokens = 8;    // Fewer say nothing about the writing speed
+    constexpr double kNoModelWrites = 1e-4;  // Seconds for a token. So it came all at once, for example from a proxy
+    if (tokens == 0 || first < 0.0 || last < first) return add_failure(model, false, now);
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto known = entries_.find(model);
-    if (known == entries_.end() && entries_.size() >= kMaxModels) entries_.clear();
-    Entry& entry = entries_[model];
-    const bool is_new = entry.measured == Clock::time_point{};
-    entry.first = is_new ? first : entry.first + kWeight * (first - entry.first);
-    if (tokens >= kEnoughTokens) {
-        entry.per_token = !entry.has_rate ? per_token : entry.per_token + kWeight * (per_token - entry.per_token);
-        entry.has_rate = true;
+    Entry& entry = entry_of(model);
+    entry.tried = now;
+    entry.failures = 0;
+    if (tokens < kEnoughTokens) {
+        entry.short_reply = last;
+        return;
     }
+    double per_token = (last - first) / static_cast<double>(tokens);
+    if (per_token < kNoModelWrites) {
+        first = 0.0;
+        per_token = last / static_cast<double>(tokens);
+    }
+    // An old time says little, for example if the model was being loaded then
+    const bool replace = !entry.measured || std::chrono::duration<double>(now - *entry.measured).count() >= kOldSeconds;
+    const double weight = replace ? 1.0 : kWeight;
+    entry.first += weight * (first - entry.first);
+    entry.per_token += weight * (per_token - entry.per_token);
     entry.measured = now;
+}
+
+void ModelSpeeds::add_failure(const std::string& model, bool error, Clock::time_point now) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Entry& entry = entry_of(model);
+    entry.tried = now;
+    if (error && entry.failures < kFailures) ++entry.failures;
 }
 
 std::optional<ModelSpeeds::Speed> ModelSpeeds::find(const std::string& model) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto known = entries_.find(model);
-    if (known == entries_.end() || !known->second.has_rate) return std::nullopt;
-    return Speed{known->second.first + kUsualTokens * known->second.per_token, known->second.measured};
+    if (known == entries_.end()) return std::nullopt;
+    const Entry& entry = known->second;
+    const double seconds = entry.measured ? entry.first + kUsualTokens * entry.per_token : entry.short_reply;
+    return Speed{seconds, entry.measured.has_value(), entry.failures >= kFailures, entry.tried};
 }
 
 std::vector<std::string> arrange_models(
     std::vector<std::string> models, RouteMode mode,
     const std::function<ModelState(const std::string&)>& state_of,
-    const std::string& preferred, uint64_t turn) {
-    constexpr double kOldMeasurement = 600.0;  // Seconds
-    constexpr double kWorthStaying = 1.5;      // Reading a conversation again takes time, too
+    const std::string& preferred, uint64_t turn, bool explore) {
+    constexpr double kWorthStaying = 1.5;  // Reading a conversation again takes time, too
     constexpr double kUnknown = 1e9;
     if (models.size() < 2) return models;
     if (keeps_conversations(mode)) {
@@ -102,32 +119,38 @@ std::vector<std::string> arrange_models(
     for (auto& model : models) {
         const ModelState state = state_of(model);
         const bool full = state.chats >= std::max<size_t>(state.parallel, 1);
-        if (!state.paused && !full && state.seconds > 0.0) best_time = std::min(best_time, state.seconds);
+        if (!state.paused && !state.failing && !full && state.seconds > 0.0) best_time = std::min(best_time, state.seconds);
         ranked.push_back({{}, std::move(model), state, full});
     }
-    // The one whose measurement is the oldest gets another chance now and then
-    const Ranked* another = nullptr;
-    if (mode == RouteMode::Fastest && preferred.empty() && turn % kTryOthers == kTryOthers - 1) {
+    const Ranked* another = nullptr;  // The one without a try for the longest time
+    // Mixed, so that no regular pattern of requests always misses it or always hits it
+    const uint64_t mixed = (turn + 1) * 0x9E3779B97F4A7C15ULL;
+    if (mode == RouteMode::Fastest && explore && preferred.empty() && (mixed >> 32) % kTryOthers == 0) {
         for (const auto& entry : ranked) {
-            if (entry.state.paused || entry.full || entry.state.seconds <= best_time || entry.state.measured_ago < kOldMeasurement) continue;
-            if (!another || entry.state.measured_ago > another->state.measured_ago) another = &entry;
+            const auto& state = entry.state;
+            const bool best = state.seconds > 0.0 && state.seconds <= best_time && !state.failing;
+            if (state.paused || entry.full || state.being_tried || best || state.tried_ago < kOldSeconds) continue;
+            if (!another || state.tried_ago > another->state.tried_ago) another = &entry;
         }
     }
     for (auto& entry : ranked) {
-        const auto& [chats, parallel, paused, price, seconds, measured_ago] = entry.state;
+        const auto& state = entry.state;
         // With this chat, so that a large server gets more than a small one
-        const double load = static_cast<double>(chats + 1) / static_cast<double>(std::max<size_t>(parallel, 1));
+        const double load = static_cast<double>(state.chats + 1) / static_cast<double>(std::max<size_t>(state.parallel, 1));
         const bool stays = entry.model == preferred && !entry.full;
-        entry.rank = {paused, 0.0, false, 0.0};
+        entry.rank = {state.paused, 0.0, false, 0.0};
         if (mode == RouteMode::Overflow) {
-            entry.rank = {paused, 0.0, entry.full, entry.full ? load : 0.0};
+            entry.rank = {state.paused, 0.0, entry.full, entry.full ? load : 0.0};
         } else if (mode == RouteMode::Share || mode == RouteMode::Cheapest) {
-            entry.rank = {paused, mode == RouteMode::Cheapest ? price : 0.0, entry.full, stays ? 0.0 : load};
+            entry.rank = {state.paused, mode == RouteMode::Cheapest ? state.price : 0.0, entry.full, stays ? 0.0 : load};
         } else if (mode == RouteMode::Fastest) {
-            // Each is measured once, by one chat. The others do not wait for the result
-            double time = seconds > 0.0 ? seconds : chats == 0 ? 0.0 : kUnknown + load;
-            if ((stays && seconds <= best_time * kWorthStaying) || &entry == another) time = -1.0;
-            entry.rank = {paused, 0.0, entry.full, time};
+            // A new model gets one try. The other chats do not wait for the result
+            const bool is_new = explore && !state.being_tried && state.tried_ago >= kOldSeconds;
+            double time = state.seconds > 0.0 ? state.seconds : is_new ? 0.0 : kUnknown + load;
+            if (state.failing) time = 2 * kUnknown;
+            else if (stays && state.seconds <= best_time * kWorthStaying) time = -2.0;
+            if (&entry == another) time = -1.0;
+            entry.rank = {state.paused, 0.0, entry.full, time};
         }
     }
     std::stable_sort(ranked.begin(), ranked.end(),

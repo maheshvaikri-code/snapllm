@@ -308,6 +308,7 @@ private:
     std::mutex model_metrics_mutex_;
     metrics::Recorder recorder_;
     std::atomic<uint64_t> routing_cursor_{0};
+    std::atomic<uint64_t> route_turn_{0};
     ModelSpeeds speeds_;
 
     void record_chat_metrics(const Caller& caller, const std::string& model_id,
@@ -360,9 +361,10 @@ private:
     /// Chats in progress by server name; those on this computer under "".
     std::map<std::string, size_t> chats_in_progress();
     struct Attempt;
-    /// About what a request costs in US dollars. Without one, a usual chat.
-    double usual_price(const std::string& model, const Attempt* attempt = nullptr) const;
-    /// The models of a choice, best first at this moment.
+    /// About what a usual chat costs in US dollars. Nothing if that is not known.
+    std::optional<double> usual_price(const std::string& model) const;
+    /// The models of a choice, best first at this moment. Without `attempt` no model gets a try
+    /// because its speed is not known, since nobody would measure it.
     std::vector<std::string> arrange(const ModelChoice& choice, const std::string& preferred = {},
                                      uint64_t turn = 0, const Attempt* attempt = nullptr);
     /// Different each time if equal models of this choice take turns.
@@ -381,6 +383,7 @@ private:
         size_t pictures = 0;
         int max_tokens = 0;
         const char* operation = "chat";  ///< For traces
+        bool timed = false;        ///< `run` measures the speed. Others are not compared by it
         /// Whether the client still waits. Asked before another model is tried. Empty: always
         std::function<bool()> wanted;
     };

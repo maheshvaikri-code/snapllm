@@ -826,12 +826,13 @@ curl -X POST http://localhost:6930/api/v1/routes \
 
 - **Put only models into a `cheapest` or `fastest` route that are good enough for the task.** SnapLLM does not judge
   how good an answer is.
-- **`cheapest`** expects a reply of up to 500 tokens, and chooses the lowest price also when that server is full. The bill of the
-  provider decides. Prices of an own computer, such as electricity, are not known.
+- **`cheapest`** estimates the price from the length of the request and a reply of up to 500 tokens, and chooses the lowest one
+  also when that server is full. If a model answered the conversation before, its price for cached input counts. This is an
+  estimate, and the bill of the provider can differ. Prices of an own computer, such as electricity, are not known.
 - **`fastest`** compares how long a reply of 200 tokens takes, with the wait for its first word. SnapLLM measures each chat
-  and forgets the times at a restart. A model without a measurement is tried once. One of about 20 new conversations goes to a
-  model that was not measured for ten minutes, because it may be faster now. A conversation stays where it is if that is at most
-  half as slow again. Embeddings, ranking and speech are not compared by speed, and go to the least busy one.
+  and forgets the times at a restart. A new model gets one try. One of about 20 new conversations goes to a model that was not
+  used for ten minutes, because it may be faster now. After three errors in a row a model comes last until it works again. A conversation stays where it is if that is at most
+  half as slow again. Embeddings, ranking and speech are not compared by speed, and go where `share` would send them.
 - Routes do not load models. Models that are not loaded are skipped.
 - A server is full when it answers as many chats as its `parallel` setting says. For
   models on this computer that is Max Active Inferences in Settings, which they share.

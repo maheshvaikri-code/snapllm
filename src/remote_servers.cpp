@@ -971,6 +971,20 @@ void RemoteServers::speak(const std::string& model, const SpeechRequest& request
         }, options, stats);
 }
 
+std::optional<double> RemoteServers::likely_cost(const RemoteServer& server, const std::string& model, size_t bytes,
+                                                 bool cached, size_t reply_tokens, size_t pictures) {
+    constexpr size_t kBytesPerToken = 4, kTokensPerPicture = 1000;
+    if (!server.cloud) return 0.0;
+    if (model.size() <= server.name.size()) return std::nullopt;
+    const std::string name = model.substr(server.name.size() + 1);
+    for (const auto& priced : server.cloud_models) {
+        if (priced.name != name) continue;
+        const size_t tokens = bytes / kBytesPerToken + 1 + pictures * kTokensPerPicture;
+        return priced.cost(tokens, cached ? tokens : 0, reply_tokens);
+    }
+    return std::nullopt;
+}
+
 std::optional<double> RemoteServers::highest_cost(const std::string& model, size_t texts, size_t bytes,
                                                   int max_tokens, size_t pictures) const {
     const auto entry = server_of(model);

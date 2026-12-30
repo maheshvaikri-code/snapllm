@@ -1067,20 +1067,18 @@ std::map<std::string, size_t> SnapLLMServer::chats_in_progress() {
     return chats;
 }
 
-double SnapLLMServer::usual_price(const std::string& model, const Attempt* attempt) const {
-    constexpr int kUsualTokens = 500;  // Few replies are as long as they may be
+constexpr size_t kUsualReplyTokens = 500;  // Few replies are as long as they may be
+
+std::optional<double> SnapLLMServer::usual_price(const std::string& model) const {
     if (manager_->is_loaded(model)) return 0.0;
     const auto server = remote_->server_of(model);
-    if (!server || !server->server.cloud) return 0.0;
-    const auto price = attempt ? remote_->highest_cost(model, attempt->texts, attempt->bytes ? attempt->bytes() : 0,
-                                                       (std::min)(attempt->max_tokens, kUsualTokens), attempt->pictures)
-                               : remote_->highest_cost(model, 1, 2000, kUsualTokens);
-    return price.value_or(0.0);
+    if (!server) return std::nullopt;
+    return RemoteServers::likely_cost(server->server, model, 4000, false, kUsualReplyTokens, 0);
 }
 
 uint64_t SnapLLMServer::next_turn(const ModelChoice& choice) {
     const bool turns = keeps_conversations(choice.mode) && choice.models.size() > 1;
-    return turns ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0;
+    return turns ? route_turn_.fetch_add(1, std::memory_order_relaxed) : 0;
 }
 
 std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const std::string& preferred,
@@ -1096,7 +1094,10 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
         const auto found = chats.find(server);
         return found == chats.end() ? size_t{0} : found->second;
     };
-    return arrange_models(choice.models, choice.mode, [&](const std::string& model) {
+    // Embeddings and so on have no comparable times
+    const RouteMode mode = choice.mode == RouteMode::Fastest && attempt && !attempt->timed ? RouteMode::Share : choice.mode;
+    const size_t bytes = mode == RouteMode::Cheapest && attempt && attempt->bytes ? attempt->bytes() : 0;
+    return arrange_models(choice.models, mode, [&](const std::string& model) {
         ModelState state;
         const auto server = manager_->is_loaded(model) ? std::nullopt : remote_->server_of(model);
         if (server) {
@@ -1107,15 +1108,25 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
             state.chats = chats_on("");
             state.parallel = static_cast<size_t>(parallel_chats);
         }
-        if (choice.mode == RouteMode::Cheapest) state.price = usual_price(model, attempt);
-        if (choice.mode == RouteMode::Fastest) {
+        if (mode == RouteMode::Cheapest && server) {
+            // The provider probably still has a conversation that it answered, and takes less for reading it
+            const size_t reply = attempt && attempt->max_tokens > 0 ? (std::min)(static_cast<size_t>(attempt->max_tokens), kUsualReplyTokens)
+                               : attempt ? 0 : kUsualReplyTokens;
+            state.price = RemoteServers::likely_cost(server->server, model, bytes, model == preferred, reply,
+                                                     attempt ? attempt->pictures : 0).value_or(1e9);
+        }
+        if (mode == RouteMode::Fastest) {
             if (const auto speed = speeds_.find(model)) {
                 state.seconds = speed->seconds;
-                state.measured_ago = std::chrono::duration<double>(ModelSpeeds::Clock::now() - speed->measured).count();
+                state.failing = speed->failing;
+                state.tried_ago = std::chrono::duration<double>(ModelSpeeds::Clock::now() - speed->tried).count();
             }
+            std::lock_guard<std::mutex> lock(model_metrics_mutex_);
+            const auto metrics = model_metrics_.find(model);
+            state.being_tried = metrics != model_metrics_.end() && metrics->second.in_flight > 0;
         }
         return state;
-    }, preferred, turn);
+    }, preferred, turn, attempt != nullptr);
 }
 
 void SnapLLMServer::send_choice_error(const ModelChoice& choice, httplib::Response& res) {
@@ -1314,10 +1325,6 @@ void SnapLLMServer::run_with_fallback(
             attempt.run(model, false, mark);
         }
         trace_model_ended(span, attempt, model, remote, began, first_word, stats);
-        if (stats.error.empty() && !stats.from_cache && !stats.client_left && first_word) {
-            const std::chrono::duration<double> first = *first_word - began, total = std::chrono::steady_clock::now() - began;
-            speeds_.add(model, first.count(), total.count(), stats.generated_tokens);
-        }
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
@@ -1383,6 +1390,7 @@ void SnapLLMServer::chat_with_fallback(
     const bool caching = replies_.on();
     Attempt attempt;
     attempt.texts = messages.size();
+    attempt.timed = true;
     if (options.plain) attempt.operation = "text_completion";
     attempt.max_tokens = options.max_tokens;
     std::vector<std::string_view> texts;
@@ -1450,7 +1458,16 @@ void SnapLLMServer::chat_with_fallback(
         const size_t most = caching && options.save_reply ? replies_.max_reply_bytes() : 0;
         std::string reply;
         bool started = false;
+        // Without the wait for a free place on this computer
+        const auto began = std::chrono::steady_clock::now();
+        const auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
+        std::optional<double> first_piece;
+        double last_piece = 0.0;
         const auto guarded = [&](const std::string& token, int token_id, bool is_done) {
+            if (!token.empty()) {
+                last_piece = since();
+                if (!first_piece) first_piece = last_piece;
+            }
             // Errors are handled by the caller
             if (is_done && !started && !stats.error.empty()) return true;
             if (!std::exchange(started, true)) wrote();
@@ -1462,6 +1479,11 @@ void SnapLLMServer::chat_with_fallback(
             see(name, *usable, guarded, checked, stats, [&] { return callback("", -1, false); });
         }
         else manager_->chat(name, *usable, guarded, checked, stats);
+        const bool left = stats.client_left || stats.error_status == 499;
+        // A wrong request says nothing about the model
+        const bool wrong_request = stats.error_status == 400 || stats.error_status == 413 || stats.error_status == 422;
+        if (!stats.error.empty() || left) speeds_.add_failure(name, !left && !wrong_request);
+        else speeds_.add(name, first_piece.value_or(since()), first_piece ? last_piece : since(), stats.generated_tokens);
         if (!stats.error.empty()) return;
         if (share) placement_.remember(place, name);
         if (caching) replies_.count_miss();

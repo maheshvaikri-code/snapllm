@@ -35,14 +35,21 @@ inline bool keeps_conversations(RouteMode mode) { return mode != RouteMode::Orde
 const char* route_mode_name(RouteMode mode);
 std::optional<RouteMode> parse_route_mode(const std::string& name);
 
-/// The state of the computer that runs a model.
+/// Without a try for so long, a model may have become faster, or work again.
+inline constexpr double kOldSeconds = 600.0;
+/// With Fastest, about one of so many new conversations goes to a model that was not tried for kOldSeconds.
+inline constexpr uint64_t kTryOthers = 20;
+
+/// The state of a model and the computer that runs it.
 struct ModelState {
-    size_t chats = 0;          ///< In progress
+    size_t chats = 0;          ///< In progress on that computer
     size_t parallel = 1;       ///< Chats it can answer at the same time
     bool paused = false;       ///< It failed recently
     double price = 0.0;        ///< Of this request, about. Models of one's own cost nothing
-    double seconds = 0.0;      ///< For a usual reply; 0 if it was not measured yet
-    double measured_ago = 0.0; ///< Seconds
+    double seconds = 0.0;      ///< For a usual reply; 0 if it is not known
+    double tried_ago = 1e9;    ///< Seconds since the end of the latest try
+    bool being_tried = false;  ///< This model has a chat in progress
+    bool failing = false;      ///< Its latest replies were all errors
 };
 
 /// How long models take, from their latest replies. Only in memory.
@@ -51,38 +58,44 @@ public:
     using Clock = std::chrono::steady_clock;
     static constexpr size_t kMaxModels = 2000;
     static constexpr double kUsualTokens = 200.0;
+    static constexpr int kFailures = 3;  ///< In a row
 
     struct Speed {
         double seconds = 0.0;  ///< For a reply of kUsualTokens, with the wait for its first word
-        Clock::time_point measured{};
+        bool exact = false;    ///< Otherwise there were only very short replies, and this is how long they took
+        bool failing = false;
+        Clock::time_point tried{};
     };
 
-    /// `first` and `total` are the seconds until the first word and the end.
-    void add(const std::string& model, double first, double total, size_t tokens, Clock::time_point now = Clock::now());
+    /// `first` and `last` are the seconds until the first and the last piece of the reply.
+    void add(const std::string& model, double first, double last, size_t tokens, Clock::time_point now = Clock::now());
+    /// It ended without a time: with an error, or because the client left.
+    void add_failure(const std::string& model, bool error, Clock::time_point now = Clock::now());
     std::optional<Speed> find(const std::string& model) const;
 
 private:
     struct Entry {
         double first = 0.0;
         double per_token = 0.0;
-        bool has_rate = false;
-        Clock::time_point measured{};
+        double short_reply = 0.0;
+        int failures = 0;
+        std::optional<Clock::time_point> measured;  ///< With `per_token`
+        Clock::time_point tried{};
     };
+    Entry& entry_of(const std::string& model);
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, Entry> entries_;
 };
 
-inline constexpr uint64_t kTryOthers = 20;
-
 /// Sorts the models of a route, best first. None is left out: a paused or full one is
 /// better than none. `preferred` already has the conversation in memory, or is empty.
-/// `turn` should be different each time, so that equal models take turns. With Fastest, one of
-/// kTryOthers new conversations goes to a model that was not measured lately: it may be faster now.
+/// `turn` should be different each time, so that equal models take turns. With `explore`, models whose
+/// speed is not known get a try.
 std::vector<std::string> arrange_models(
     std::vector<std::string> models, RouteMode mode,
     const std::function<ModelState(const std::string&)>& state_of,
-    const std::string& preferred = {}, uint64_t turn = 0);
+    const std::string& preferred = {}, uint64_t turn = 0, bool explore = true);
 
 /// A text that grows while someone types, in pieces for ChatPlacement: the same ones for the next
 /// letter. Empty if the text is so short that it does not matter who has it in memory.

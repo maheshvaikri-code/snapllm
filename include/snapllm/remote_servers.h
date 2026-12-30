@@ -88,6 +88,10 @@ public:
     std::optional<double> highest_cost(const std::string& model, size_t texts, size_t bytes, int max_tokens,
                                        size_t pictures = 0) const;
 
+    /// What a request will probably cost, to compare models. Nothing if the price is not known.
+    static std::optional<double> likely_cost(const RemoteServer& server, const std::string& model, size_t bytes,
+                                             bool cached, size_t reply_tokens, size_t pictures);
+
     /// Asks the server for its models now. Returns false if there is no such server.
     bool check(const std::string& name);
 
