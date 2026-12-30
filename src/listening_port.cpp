@@ -97,6 +97,7 @@ std::string take_port(httplib::Server& server, const std::string& host, int port
     if (!somebody_answers(host, port) && server.bind_to_port(host, port)) return {};
 #endif
     if (auto problem = port_problem(host, port); !problem.empty()) return problem;
+    server.stop();  // After a failed attempt it refuses all others until then
     server.set_socket_options(use_alone);
     if (server.bind_to_port(host, port)) return {};
     return "SnapLLM cannot listen on " + host + ":" + std::to_string(port) + ". Somebody else has just taken this port.";

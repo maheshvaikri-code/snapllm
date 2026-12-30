@@ -4079,6 +4079,17 @@ def check_start_and_stop(binary, home):
         check(code == 1 and (waiting / "plan.json").exists() and "estore" not in said, "no restore under a running server", (code, said[-300:]))
         (waiting / "plan.json").unlink()
         waiting.rmdir()
+        before = server.call("GET", "/api/v1/config", key=ADMIN)[1]
+        if before["restart_supported"]:     # Its own old connections do not keep it from its port
+            check(server.call("POST", "/api/v1/server/restart", key=ADMIN)[0] == 202, "restart")
+            after, deadline = before, time.time() + 30
+            while after["instance_id"] == before["instance_id"] and time.time() < deadline:
+                time.sleep(0.1)
+                try:
+                    after = server.call("GET", "/api/v1/config", key=ADMIN)[1]
+                except OSError:
+                    pass                    # Between the two servers
+            check(after["instance_id"] != before["instance_id"], "back on the same port")
     finally:
         server.stop()
 
