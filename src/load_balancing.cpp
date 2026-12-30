@@ -32,44 +32,103 @@ std::vector<uint64_t> beginnings(const std::vector<ChatMessageData>& messages) {
 }  // namespace
 
 const char* route_mode_name(RouteMode mode) {
-    return mode == RouteMode::Share ? "share" : mode == RouteMode::Overflow ? "overflow" : "order";
+    switch (mode) {
+        case RouteMode::Order: break;
+        case RouteMode::Overflow: return "overflow";
+        case RouteMode::Share: return "share";
+        case RouteMode::Cheapest: return "cheapest";
+        case RouteMode::Fastest: return "fastest";
+    }
+    return "order";
 }
 
 std::optional<RouteMode> parse_route_mode(const std::string& name) {
-    for (const RouteMode mode : {RouteMode::Order, RouteMode::Overflow, RouteMode::Share}) {
+    for (const RouteMode mode : kRouteModes) {
         if (name == route_mode_name(mode)) return mode;
     }
     return std::nullopt;
+}
+
+void ModelSpeeds::add(const std::string& model, double first, double total, size_t tokens, Clock::time_point now) {
+    constexpr double kWeight = 0.3;      // Of the newest reply
+    constexpr size_t kEnoughTokens = 8;  // Fewer say nothing about the writing speed
+    if (tokens == 0 || first < 0.0 || total < first) return;
+    double per_token = (total - first) / static_cast<double>(tokens);
+    if (tokens >= kEnoughTokens && total - first < 0.001) {  // It came in one piece
+        first = 0.0;
+        per_token = total / static_cast<double>(tokens);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto known = entries_.find(model);
+    if (known == entries_.end() && entries_.size() >= kMaxModels) entries_.clear();
+    Entry& entry = entries_[model];
+    const bool is_new = entry.measured == Clock::time_point{};
+    entry.first = is_new ? first : entry.first + kWeight * (first - entry.first);
+    if (tokens >= kEnoughTokens) {
+        entry.per_token = !entry.has_rate ? per_token : entry.per_token + kWeight * (per_token - entry.per_token);
+        entry.has_rate = true;
+    }
+    entry.measured = now;
+}
+
+std::optional<ModelSpeeds::Speed> ModelSpeeds::find(const std::string& model) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto known = entries_.find(model);
+    if (known == entries_.end() || !known->second.has_rate) return std::nullopt;
+    return Speed{known->second.first + kUsualTokens * known->second.per_token, known->second.measured};
 }
 
 std::vector<std::string> arrange_models(
     std::vector<std::string> models, RouteMode mode,
     const std::function<ModelState(const std::string&)>& state_of,
     const std::string& preferred, uint64_t turn) {
+    constexpr double kOldMeasurement = 600.0;  // Seconds
+    constexpr double kWorthStaying = 1.5;      // Reading a conversation again takes time, too
+    constexpr double kUnknown = 1e9;
     if (models.size() < 2) return models;
-    if (mode == RouteMode::Share) {
+    if (keeps_conversations(mode)) {
         std::rotate(models.begin(), models.begin() + static_cast<std::ptrdiff_t>(turn % models.size()),
                     models.end());
     }
     struct Ranked {
-        std::tuple<bool, bool, double> rank;  ///< Lowest first
+        std::tuple<bool, double, bool, double> rank;  ///< Lowest first
         std::string model;
+        ModelState state;
+        bool full;
     };
     std::vector<Ranked> ranked;
     ranked.reserve(models.size());
+    double best_time = kUnknown;
     for (auto& model : models) {
         const ModelState state = state_of(model);
-        const size_t parallel = std::max<size_t>(state.parallel, 1);
-        const bool full = state.chats >= parallel;
-        // With this chat, so that a large server gets more than a small one
-        const double load = static_cast<double>(state.chats + 1) / static_cast<double>(parallel);
-        std::tuple<bool, bool, double> rank{state.paused, false, 0.0};
-        if (mode == RouteMode::Overflow) {
-            rank = {state.paused, full, full ? load : 0.0};
-        } else if (mode == RouteMode::Share) {
-            rank = {state.paused, full, model == preferred && !full ? 0.0 : load};
+        const bool full = state.chats >= std::max<size_t>(state.parallel, 1);
+        if (!state.paused && !full && state.seconds > 0.0) best_time = std::min(best_time, state.seconds);
+        ranked.push_back({{}, std::move(model), state, full});
+    }
+    // The one whose measurement is the oldest gets another chance now and then
+    const Ranked* another = nullptr;
+    if (mode == RouteMode::Fastest && preferred.empty() && turn % kTryOthers == kTryOthers - 1) {
+        for (const auto& entry : ranked) {
+            if (entry.state.paused || entry.full || entry.state.seconds <= best_time || entry.state.measured_ago < kOldMeasurement) continue;
+            if (!another || entry.state.measured_ago > another->state.measured_ago) another = &entry;
         }
-        ranked.push_back({rank, std::move(model)});
+    }
+    for (auto& entry : ranked) {
+        const auto& [chats, parallel, paused, price, seconds, measured_ago] = entry.state;
+        // With this chat, so that a large server gets more than a small one
+        const double load = static_cast<double>(chats + 1) / static_cast<double>(std::max<size_t>(parallel, 1));
+        const bool stays = entry.model == preferred && !entry.full;
+        entry.rank = {paused, 0.0, false, 0.0};
+        if (mode == RouteMode::Overflow) {
+            entry.rank = {paused, 0.0, entry.full, entry.full ? load : 0.0};
+        } else if (mode == RouteMode::Share || mode == RouteMode::Cheapest) {
+            entry.rank = {paused, mode == RouteMode::Cheapest ? price : 0.0, entry.full, stays ? 0.0 : load};
+        } else if (mode == RouteMode::Fastest) {
+            // Each is measured once, by one chat. The others do not wait for the result
+            double time = seconds > 0.0 ? seconds : chats == 0 ? 0.0 : kUnknown + load;
+            if ((stays && seconds <= best_time * kWorthStaying) || &entry == another) time = -1.0;
+            entry.rank = {paused, 0.0, entry.full, time};
+        }
     }
     std::stable_sort(ranked.begin(), ranked.end(),
                      [](const Ranked& a, const Ranked& b) { return a.rank < b.rank; });

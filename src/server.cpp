@@ -1067,8 +1067,24 @@ std::map<std::string, size_t> SnapLLMServer::chats_in_progress() {
     return chats;
 }
 
+double SnapLLMServer::usual_price(const std::string& model, const Attempt* attempt) const {
+    constexpr int kUsualTokens = 500;  // Few replies are as long as they may be
+    if (manager_->is_loaded(model)) return 0.0;
+    const auto server = remote_->server_of(model);
+    if (!server || !server->server.cloud) return 0.0;
+    const auto price = attempt ? remote_->highest_cost(model, attempt->texts, attempt->bytes ? attempt->bytes() : 0,
+                                                       (std::min)(attempt->max_tokens, kUsualTokens), attempt->pictures)
+                               : remote_->highest_cost(model, 1, 2000, kUsualTokens);
+    return price.value_or(0.0);
+}
+
+uint64_t SnapLLMServer::next_turn(const ModelChoice& choice) {
+    const bool turns = keeps_conversations(choice.mode) && choice.models.size() > 1;
+    return turns ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0;
+}
+
 std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const std::string& preferred,
-                                                uint64_t turn) {
+                                                uint64_t turn, const Attempt* attempt) {
     if (choice.models.size() < 2) return choice.models;
     const auto chats = chats_in_progress();
     int parallel_chats = 1;
@@ -1081,13 +1097,24 @@ std::vector<std::string> SnapLLMServer::arrange(const ModelChoice& choice, const
         return found == chats.end() ? size_t{0} : found->second;
     };
     return arrange_models(choice.models, choice.mode, [&](const std::string& model) {
+        ModelState state;
         const auto server = manager_->is_loaded(model) ? std::nullopt : remote_->server_of(model);
         if (server) {
-            return ModelState{chats_on(server->server.name), static_cast<size_t>(server->server.parallel),
-                              server->status.paused_seconds > 0};
+            state.chats = chats_on(server->server.name);
+            state.parallel = static_cast<size_t>(server->server.parallel);
+            state.paused = server->status.paused_seconds > 0;
+        } else {
+            state.chats = chats_on("");
+            state.parallel = static_cast<size_t>(parallel_chats);
         }
-        const auto chats_here = static_cast<size_t>(parallel_chats);
-        return ModelState{chats_on(""), chats_here, false};
+        if (choice.mode == RouteMode::Cheapest) state.price = usual_price(model, attempt);
+        if (choice.mode == RouteMode::Fastest) {
+            if (const auto speed = speeds_.find(model)) {
+                state.seconds = speed->seconds;
+                state.measured_ago = std::chrono::duration<double>(ModelSpeeds::Clock::now() - speed->measured).count();
+            }
+        }
+        return state;
     }, preferred, turn);
 }
 
@@ -1287,6 +1314,10 @@ void SnapLLMServer::run_with_fallback(
             attempt.run(model, false, mark);
         }
         trace_model_ended(span, attempt, model, remote, began, first_word, stats);
+        if (stats.error.empty() && !stats.from_cache && !stats.client_left && first_word) {
+            const std::chrono::duration<double> first = *first_word - began, total = std::chrono::steady_clock::now() - began;
+            speeds_.add(model, first.count(), total.count(), stats.generated_tokens);
+        }
         if (stats.error.empty() || wrote) return true;
         if (stats.cost > 0.0) {  // Only the attempt that answers is recorded by the caller
             UsageAmount lost;
@@ -1314,7 +1345,7 @@ void SnapLLMServer::run_with_fallback(
     std::vector<std::string> models;
     {
         std::lock_guard<std::mutex> lock(arrange_mutex_);
-        models = arrange(choice, preferred, turn);
+        models = arrange(choice, preferred, turn, &attempt);
         model = models.front();
         model_request_started(model);
     }
@@ -1347,7 +1378,7 @@ void SnapLLMServer::chat_with_fallback(
     const ModelChoice& choice, const std::vector<ChatMessageData>& messages,
     const TokenCallback& callback, const ChatOptions& options, ChatStats& stats,
     std::string& model) {
-    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
+    const bool share = keeps_conversations(choice.mode) && choice.models.size() > 1;
     const auto place = share && options.plain ? pieces_of_text(options.owner, messages.front().content) : messages;
     const bool caching = replies_.on();
     Attempt attempt;
@@ -1455,8 +1486,7 @@ void SnapLLMServer::chat_with_fallback(
         stats = {};
     }
     run_with_fallback(choice, share ? placement_.find(place) : std::string(),
-                      share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
-                      attempt, options, stats, model);
+                      next_turn(choice), attempt, options, stats, model);
 }
 
 // ============================================================================
@@ -4072,8 +4102,7 @@ void SnapLLMServer::embed_texts(const httplib::Request& req, const Caller& calle
             manager_->embed(name, usable, dimensions, [&req] { return !req.is_connection_closed(); }, vectors, stats);
         }
     };
-    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-    run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+    run_with_fallback(choice, {}, next_turn(choice),
                       attempt, options, stats, model);
 }
 
@@ -4168,8 +4197,7 @@ void SnapLLMServer::rank_texts(const httplib::Request& req, const Caller& caller
                            [&req] { return !req.is_connection_closed(); }, scores, stats);
         }
     };
-    const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-    run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+    run_with_fallback(choice, {}, next_turn(choice),
                       attempt, options, stats, model);
 }
 

@@ -496,7 +496,7 @@ def check_routes(server):
     status, reply, _ = call("POST", "/api/v1/routes", {"name": "team/fast*", "models": ["m1", "m2"]}, ADMIN)
     check(status == 200, "add route", reply)
     routes = call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"]
-    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False}, {"name": "m2", "loaded": False}],
+    check(routes == [{"name": "team/fast*", "models": [{"name": "m1", "loaded": False, "usual_cost": 0.0, "usual_seconds": None}, {"name": "m2", "loaded": False, "usual_cost": 0.0, "usual_seconds": None}],
                       "mode": "order", "active_model": None}], "list routes", routes)
     status, reply, _ = call("POST", "/api/v1/generate", {"model": "team/fast-1", "prompt": "x"}, ADMIN)
     check(status == 422 and "m1, m2" in reply["error"]["message"], "no model of the route is loaded", reply)
@@ -1255,7 +1255,7 @@ def check_sharing(server):
         check(active == split, "chats in progress", (active, split))
         return split
 
-    for bad in ("fastest", 5, None):
+    for bad in ("quickest", 5, None):
         check(call("POST", "/api/v1/routes", {"name": "r", "models": ["m"], "mode": bad}, ADMIN)[0] == 400, "bad mode", bad)
     route("share", "slow")
     check(together(40) == (30, 10), "chats are shared by size")
@@ -1318,6 +1318,86 @@ def check_sharing(server):
     small.stop()
     for target in ("routes/r", "servers/big", "servers/small"):
         check(call("DELETE", "/api/v1/" + target, key=ADMIN)[0] == 200, "clean up " + target)
+
+
+def check_price_and_speed(server):
+    """Routes that choose by price or by speed. The cheap model is slow."""
+    call = server.call
+    waits = {"cheap": 0.4, "quick": 0.0, "own": 0.1}
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            data = json.dumps({"data": [{"id": name} for name in waits]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            time.sleep(waits[model])
+            for event in ({"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]},
+                          {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}):
+                self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            self.wfile.write(b"data: [DONE]\n\n")
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    web.daemon_threads = True
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{web.server_address[1]}"
+    call("POST", "/api/v1/config", {"cloud_providers": True}, ADMIN)
+    priced = [{"name": name, "input_price": price, "cached_price": price, "output_price": price} for name, price in (("cheap", 1), ("quick", 9))]
+    for body in ({"name": "paid", "url": url, "api_key": "x", "cloud": True, "cloud_models": priced}, {"name": "mine", "url": url}):
+        status, reply, _ = call("POST", "/api/v1/servers", body, ADMIN)
+        check(status == 200, "connect", reply)
+
+    def route(mode, *models):
+        status, reply, _ = call("POST", "/api/v1/routes", {"name": "pick", "models": list(models), "mode": mode}, ADMIN)
+        check(status == 200, "save route", reply)
+
+    def shown():
+        return next(r for r in call("GET", "/api/v1/routes", key=ADMIN)[1]["routes"] if r["name"] == "pick")
+
+    def chat(text="Say hello.", key=ADMIN):
+        reply = call("POST", "/v1/chat/completions", {"model": "pick", "max_tokens": 50, "messages": [{"role": "user", "content": text}]}, key)[1]
+        return reply.get("model", reply)
+
+    route("cheapest", "paid/quick", "paid/cheap")
+    costs = {m["name"]: m["usual_cost"] for m in shown()["models"]}
+    check(0 < costs["paid/cheap"] < costs["paid/quick"] and shown()["active_model"] == "paid/cheap", "prices are shown", costs)
+    check([chat(f"Cheap {i}") for i in range(3)] == ["paid/cheap"] * 3, "the cheapest answers")
+    route("cheapest", "paid/quick", "paid/cheap", "mine/own")
+    check(shown()["models"][2]["usual_cost"] == 0 and chat() == "mine/own", "your own costs nothing")
+
+    route("fastest", "paid/cheap", "paid/quick")
+    check({chat("One"), chat("Two")} == {"paid/cheap", "paid/quick"} or chat("Three") == "paid/quick", "unknown models are measured")
+    check([chat(f"Fast {i}") for i in range(4)] == ["paid/quick"] * 4, "the fastest answers")
+    seconds = {m["name"]: m["usual_seconds"] for m in shown()["models"]}
+    check(0 <= seconds["paid/quick"] < 1 < seconds["paid/cheap"] and shown()["active_model"] == "paid/quick", "times are shown", seconds)
+    waits.update(cheap=0.0, quick=0.8)
+    for number in range(20):
+        chat(f"Now slow {number}")
+        if shown()["active_model"] == "paid/cheap":
+            break
+    check(chat("And now") == "paid/cheap", "a model that gets slow is left", shown())
+
+    # What a key may not use is not chosen, however cheap or fast
+    made = call("POST", "/api/v1/keys", {"name": "Own only", "allowed_models": ["pick"]}, ADMIN)[1]
+    route("cheapest", "paid/cheap", "mine/own")
+    check(chat(key=made["api_key"]) == "mine/own", "no provider without permission")
+    route("fastest", "paid/cheap", "mine/own")
+    check(chat(key=made["api_key"]) == "mine/own", "also not if it is faster")
+
+    web.shutdown()
+    for target in ("routes/pick", "servers/paid", "servers/mine", "keys/" + made["key"]["id"]):
+        check(call("DELETE", "/api/v1/" + target, key=ADMIN)[0] == 200, "clean up " + target)
+    call("POST", "/api/v1/config", {"cloud_providers": False}, ADMIN)
 
 
 def check_connected_snapllm(server, binary, home):
@@ -4799,6 +4879,7 @@ def main():
             check_servers(server)
             check_remote_embeddings(server)
             check_sharing(server)
+            check_price_and_speed(server)
             check_cloud(server)
             check_sign_on(server)
             check_backup(server, other_home)

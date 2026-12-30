@@ -64,7 +64,7 @@ flowchart LR
     subgraph snap["SnapLLM"]
         batch["Batches<br/>large files, chats go first"] --> routes
         access --> batch
-        access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share"]
+        access["Access<br/>keys, teams, roles, limits, budgets"] --> routes["Routes<br/>in order, overflow, share,<br/>cheapest, fastest"]
         access --> records["Usage, audit log, metrics"]
         routes --> guard["Guardrails<br/>mask or refuse secrets"]
         records --> alerts["Alerts<br/>limits, servers, errors, wrong keys"]
@@ -130,6 +130,7 @@ until an admin allows them.
 | **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
 | **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
 | **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
+| **Cheapest or fastest** (new) | A route picks the model with the lowest price, or the one with the quickest replies lately. SnapLLM measures them itself. [Details](DEVELOPER_GUIDE.md#model-routes) |
 | **Sharing load** (new) | A route spreads chats over several servers and keeps each conversation where it is in memory |
 | **Other servers** (new) | Models of vLLM, SGLang, Ollama or another SnapLLM as `server/model` |
 | **Cloud providers** (new) | Paid models with prices, monthly budgets, and a permission for each key |
@@ -940,7 +941,7 @@ npx openapi-typescript http://localhost:6930/api/v1/openapi.json -o snapllm.ts
 
 A route is a name such as `fast` that apps can use in place of a model. If its first
 model is not loaded or fails, the next one answers. A route can also share chats
-between several servers. Set them up on the **Routes** page;
+between several servers, or choose the cheapest or fastest model. Set them up on the **Routes** page;
 see [Model Routes](DEVELOPER_GUIDE.md#model-routes).
 
 | Method | Endpoint | Description |

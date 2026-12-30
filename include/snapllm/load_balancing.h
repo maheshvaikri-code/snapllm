@@ -23,8 +23,14 @@ namespace snapllm {
 enum class RouteMode {
     Order,                     ///< The first model that works
     Overflow,                  ///< In order, but full servers come last
-    Share                      ///< Where the conversation is, or else the least busy one
+    Share,                     ///< Where the conversation is, or else the least busy one
+    Cheapest,                  ///< The lowest price; of equal ones as with Share
+    Fastest                    ///< The quickest replies lately
 };
+inline constexpr RouteMode kRouteModes[] = {RouteMode::Order, RouteMode::Overflow, RouteMode::Share, RouteMode::Cheapest, RouteMode::Fastest};
+
+/// Whether it matters who has a conversation in memory, and equal models take turns.
+inline bool keeps_conversations(RouteMode mode) { return mode != RouteMode::Order && mode != RouteMode::Overflow; }
 
 const char* route_mode_name(RouteMode mode);
 std::optional<RouteMode> parse_route_mode(const std::string& name);
@@ -34,11 +40,45 @@ struct ModelState {
     size_t chats = 0;          ///< In progress
     size_t parallel = 1;       ///< Chats it can answer at the same time
     bool paused = false;       ///< It failed recently
+    double price = 0.0;        ///< Of this request, about. Models of one's own cost nothing
+    double seconds = 0.0;      ///< For a usual reply; 0 if it was not measured yet
+    double measured_ago = 0.0; ///< Seconds
 };
+
+/// How long models take, from their latest replies. Only in memory.
+class ModelSpeeds {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr size_t kMaxModels = 2000;
+    static constexpr double kUsualTokens = 200.0;
+
+    struct Speed {
+        double seconds = 0.0;  ///< For a reply of kUsualTokens, with the wait for its first word
+        Clock::time_point measured{};
+    };
+
+    /// `first` and `total` are the seconds until the first word and the end.
+    void add(const std::string& model, double first, double total, size_t tokens, Clock::time_point now = Clock::now());
+    std::optional<Speed> find(const std::string& model) const;
+
+private:
+    struct Entry {
+        double first = 0.0;
+        double per_token = 0.0;
+        bool has_rate = false;
+        Clock::time_point measured{};
+    };
+
+    mutable std::mutex mutex_;
+    std::unordered_map<std::string, Entry> entries_;
+};
+
+inline constexpr uint64_t kTryOthers = 20;
 
 /// Sorts the models of a route, best first. None is left out: a paused or full one is
 /// better than none. `preferred` already has the conversation in memory, or is empty.
-/// `turn` should be different each time, so that equal models take turns.
+/// `turn` should be different each time, so that equal models take turns. With Fastest, one of
+/// kTryOthers new conversations goes to a model that was not measured lately: it may be faster now.
 std::vector<std::string> arrange_models(
     std::vector<std::string> models, RouteMode mode,
     const std::function<ModelState(const std::string&)>& state_of,

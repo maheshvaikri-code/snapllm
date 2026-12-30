@@ -7201,8 +7201,8 @@
           },
           "mode": {
             "type": "string",
-            "description": "`order`: the first model that works. `overflow`: skip servers that are full. `share`: spread chats over all.",
-            "enum": ["order", "overflow", "share"],
+            "description": "`order`: the first model that works. `overflow`: skip servers that are full. `share`: spread chats over all. `cheapest`: the lowest price. `fastest`: the quickest replies lately.",
+            "enum": ["order", "overflow", "share", "cheapest", "fastest"],
             "default": "order"
           },
           "previous_name": {"type": "string", "description": "Set it to rename a route"}
@@ -7224,11 +7224,19 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["name", "loaded"],
-                    "properties": {"name": {"type": "string"}, "loaded": {"type": "boolean"}}
+                    "required": ["name", "loaded", "usual_cost", "usual_seconds"],
+                    "properties": {
+                      "name": {"type": "string"},
+                      "loaded": {"type": "boolean"},
+                      "usual_cost": {"type": "number", "description": "About what a usual chat costs in US dollars. 0 for models of your own"},
+                      "usual_seconds": {
+                        "type": ["number", "null"],
+                        "description": "How long a reply of 200 tokens took lately, with the wait for its first word. Null until it was measured"
+                      }
+                    }
                   }
                 },
-                "mode": {"type": "string", "enum": ["order", "overflow", "share"]},
+                "mode": {"type": "string", "enum": ["order", "overflow", "share", "cheapest", "fastest"]},
                 "active_model": {
                   "type": ["string", "null"],
                   "description": "The model that would answer now"

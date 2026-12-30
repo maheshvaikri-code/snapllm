@@ -308,6 +308,7 @@ private:
     std::mutex model_metrics_mutex_;
     metrics::Recorder recorder_;
     std::atomic<uint64_t> routing_cursor_{0};
+    ModelSpeeds speeds_;
 
     void record_chat_metrics(const Caller& caller, const std::string& model_id,
                              const ChatStats& stats);
@@ -358,9 +359,14 @@ private:
                     const ChatOptions& options, ChatStats& stats, const std::function<bool()>& wanted);
     /// Chats in progress by server name; those on this computer under "".
     std::map<std::string, size_t> chats_in_progress();
+    struct Attempt;
+    /// About what a request costs in US dollars. Without one, a usual chat.
+    double usual_price(const std::string& model, const Attempt* attempt = nullptr) const;
     /// The models of a choice, best first at this moment.
     std::vector<std::string> arrange(const ModelChoice& choice, const std::string& preferred = {},
-                                     uint64_t turn = 0);
+                                     uint64_t turn = 0, const Attempt* attempt = nullptr);
+    /// Different each time if equal models of this choice take turns.
+    uint64_t next_turn(const ModelChoice& choice);
     /// Sends the error of a choice that found no model.
     void send_choice_error(const ModelChoice& choice, httplib::Response& res);
     /// Calls `attempt` for the models of a choice, best first, until one works or wrote

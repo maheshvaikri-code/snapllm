@@ -143,8 +143,7 @@ void SnapLLMServer::handle_transcription(const httplib::Request& req, httplib::R
                     add_result(stats, speech_->transcribe(name, file->content, checked, pass_on, wanted, transcript));
                 }
             };
-            const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-            run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+            run_with_fallback(choice, {}, next_turn(choice),
                               attempt, options, stats, model);
             finish_audio(caller, model, stats);
         };
@@ -248,8 +247,7 @@ void SnapLLMServer::handle_speech(const httplib::Request& req, httplib::Response
             sound = plain ? pcm_bytes(samples) : wav_file(samples, rate);
             type = plain ? "audio/pcm;rate=" + std::to_string(rate) : "audio/wav";
         };
-        const bool share = choice.mode == RouteMode::Share && choice.models.size() > 1;
-        run_with_fallback(choice, {}, share ? routing_cursor_.fetch_add(1, std::memory_order_relaxed) : 0,
+        run_with_fallback(choice, {}, next_turn(choice),
                           attempt, options, stats, model);
         finish_audio(caller, model, stats);
         if (!stats.error.empty()) return send_error(res, stats.error, error_type(stats.error_status), stats.error_status);
