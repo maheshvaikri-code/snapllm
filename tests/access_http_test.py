@@ -2896,8 +2896,7 @@ def check_audit_forwarding(binary, home):
 
         # Somebody changes the files to hide something
         log = folder / "audit.log"
-        changed = log.read_text().replace("Away one", "Away xxx")
-        log.write_text(changed)
+        log.write_bytes(log.read_bytes().replace(b"Away one", b"Away xxx"))  # As text, Windows would change every line
         positions = folder / "audit_forwarding.state"
         kept = json.loads(positions.read_text())
         kept["state"]["positions"]["changes"]["number"] += 1000
