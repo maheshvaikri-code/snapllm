@@ -833,13 +833,15 @@ sequenceDiagram
 - **An entry can arrive twice,** for example after a broken connection. `log` (`changes` or `tools`), `series` and `number` are then the same. Elasticsearch
   stores it once. **A gap in the numbers** means that entries were changed or removed before they were sent; they count as `lost`.
 - **It begins with the next entry** after the setup. For older ones, use `format=csv`. While it is off, entries wait too, and are sent when it is on again.
-- **When it is turned off or goes to another address,** the old place gets the entry `audit_forwarding.end` first, with who did it.
+- **When it is turned off, goes to another address or gets other headers,** the old place gets the entry `audit_forwarding.end` first, with who did it. If the settings were
+  changed in the file or restored from a backup, the log has `audit_forwarding.changed_outside` after the next start.
 - **Refused:** SnapLLM tries again also after a wrong token (401, 403) or address (404), until the settings are right. Only if the other place accepts some entries
-  and refuses others are the refused ones given up, and count as `lost`.
+  and refuses others are the refused ones given up, and count as `lost`. Loki, for example, refuses entries that are older than its limit. To find out, SnapLLM may send
+  `audit_forwarding.probe`.
 - **What is sent:** the same as in the log, with the name of the person or key, the name of this computer, and the version of SnapLLM. No keys, prompts or
   replies. In Elasticsearch, fields have the names of the Elastic Common Schema, such as `event.action` and `user.name`.
 - **Headers** are stored encrypted and only their names are shown. They are needed again when the address changes to another server. **Use a token
-  that can only add entries,** such as one with the privilege `create_doc` in Elasticsearch: with more rights, somebody on this computer could delete the copies.
+  that can only add entries,** in Elasticsearch one with the privileges `create_doc` and `auto_configure` for the index: with more rights, somebody on this computer could delete the copies.
 - **`GET /api/v1/audit/forwarding`** shows how many were `sent`, are `waiting` or `lost`, and the last `problem`. Prometheus gets the same as
   `snapllm_audit_entries_...`. **`POST /api/v1/audit/forwarding/test`** sends a test.
 - **Let the other place notice silence.** Somebody who controls this computer can stop SnapLLM or cut the connection.

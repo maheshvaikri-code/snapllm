@@ -50,7 +50,7 @@ std::string body_of(Format format, const std::vector<Item>& items, const Source&
 
 struct Verdict {
     bool delivered = false;                     ///< Otherwise all entries have to be sent again
-    bool too_large = false;                     ///< Fewer entries at once may work
+    bool fewer = false;                         ///< It could be about one of the entries, or there are too many
     size_t refused = 0;                         ///< Of the delivered ones. Sending them again would not help
     std::string problem;                        ///< Without the name of the server at the beginning
 };
@@ -92,8 +92,15 @@ std::string write_plain(const Settings& settings);
 /// The last entry of each log that arrived.
 using Positions = std::map<std::string, AuditLog::Position>;
 
+struct State {
+    Positions positions;
+    std::string place;                          ///< See place_of
+};
+/// Whether and where entries are sent, to notice when somebody changes the file with the settings.
+std::string place_of(const Settings& settings);
+
 /// With a checksum, so that nobody can hold entries back by changing the file.
-std::string write_positions(const Positions& positions, const encryption::Key& key);
-std::optional<Positions> read_positions(const std::string& text, const encryption::Key& key);
+std::string write_state(const State& state, const encryption::Key& key);
+std::optional<State> read_state(const std::string& text, const encryption::Key& key);
 
 }  // namespace snapllm::audit_forward

@@ -42,24 +42,31 @@ Forwarder::Forwarder(std::filesystem::path path, std::filesystem::path positions
             wake_.notify_all();
         });
     }
+    std::string ignored;
+    const auto key = secrets_.derive(kPurpose, false, ignored);
+    // Without it, it begins with the oldest entry. Twice is better than never
+    auto state = key ? read_state(read_file(positions_path_), *key) : std::nullopt;
+    if (state) positions_ = std::move(state->positions);
     std::error_code missing;
-    if (!std::filesystem::exists(path_, missing) && !missing) return;
     try {
-        settings_ = read(read_file(path_), secrets_);
+        if (std::filesystem::exists(path_, missing) || missing) settings_ = read(read_file(path_), secrets_);
     } catch (const std::exception&) {
         problem_ = saved_file::problem(path_, kVersion);
         LogLine(std::cerr) << "[Audit] " << path_.string() << " could not be read, so no entries are sent. " << problem_ << std::endl;
         return;
     }
-    std::string ignored;
-    const auto key = secrets_.derive(kPurpose, false, ignored);
-    // Without them it begins with the oldest entry. Twice is better than never
-    if (auto known = key ? read_positions(read_file(positions_path_), *key) : std::nullopt) positions_ = std::move(*known);
+    if (const std::string place = place_of(settings_); state && state->place != place) changed_outside_ = place.empty() ? "nothing is set" : place;
 }
 
 Forwarder::~Forwarder() { stop(); }
 
 void Forwarder::start() {
+    if (!changed_outside_.empty()) {
+        // Also after restoring a backup. Otherwise somebody could end it by changing the file, and nobody would know
+        LogLine(std::cerr) << "[Audit] The settings for copies of the audit log were changed while SnapLLM did not run" << std::endl;
+        logs_.front().log->add({{}, "audit_forwarding.changed_outside", changed_outside_, {}, {}, {}, 200});
+        save_state();
+    }
     thread_ = std::thread([this] {
         loop();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -95,15 +102,16 @@ bool Forwarder::save(const Settings& settings, std::string& error) {
     std::string text;
     if (const auto written = write(settings, secrets_, error)) text = *written;
     else return false;
-    const bool first = this->settings().url.empty() && !settings.url.empty();
-    if (first) {
+    bool first = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        first = settings_.url.empty() && positions_.empty();
+    }
+    if (first && !settings.url.empty()) {
         Positions ends;
         for (const auto& log : logs_) ends[log.name] = log.log->end();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            positions_ = std::move(ends);
-        }
-        save_positions();  // Before the settings: these begin to count when there is an address
+        std::lock_guard<std::mutex> lock(mutex_);
+        positions_ = std::move(ends);
     }
     {
         std::lock_guard<std::mutex> saving(saving_);
@@ -112,28 +120,31 @@ bool Forwarder::save(const Settings& settings, std::string& error) {
             return false;
         }
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    settings_ = settings;
-    ++changes_;
-    status_.problem.clear();
-    status_.failing_since.reset();
-    status_.last_success = 0;  // Nobody knows whether the new ones work
-    at_once_ = kMaxInOnePost;
-    more_ = now_ = true;
-    wake_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        settings_ = settings;
+        ++changes_;
+        status_.problem.clear();
+        status_.failing_since.reset();
+        status_.last_success = 0;  // Nobody knows whether the new ones work
+        at_once_ = kMaxInOnePost;
+        more_ = now_ = true;
+        wake_.notify_all();
+    }
+    save_state();
     return true;
 }
 
-void Forwarder::save_positions() {
+void Forwarder::save_state() {
     std::string error;
     const auto key = secrets_.derive(kPurpose, true, error);
     std::lock_guard<std::mutex> saving(saving_);
-    Positions positions;
+    State state;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        positions = positions_;
+        state = {positions_, place_of(settings_)};
     }
-    if (key && security::write_private_file(positions_path_, write_positions(positions, *key))) return;
+    if (key && security::write_private_file(positions_path_, write_state(state, *key))) return;
     LogLine(std::cerr) << "[Audit] Could not write to " << positions_path_.string() << ". After a restart, entries are sent again." << std::endl;
 }
 
@@ -202,9 +213,16 @@ std::string Forwarder::test(AuditEntry entry) {
     return outcome.verdict.problem;
 }
 
+bool Forwarder::accepts_others(const Settings& settings, bool last) {
+    const Item item{"test", {{audit_time(), "audit_forwarding.probe", "", "", "", "", 200}, "test", 0}, ""};
+    const auto verdict = send(settings, {item}, posts_, std::chrono::seconds(last ? 2 : 10)).verdict;
+    return verdict.delivered && verdict.refused == 0;
+}
+
 bool Forwarder::send_waiting(bool last, int& retry_after) {
     const auto began = Clock::now();
     bool some = true;
+    bool accepts = false;  // Known since it accepted something
     while (some) {
         some = false;
         for (const auto& log : logs_) {  // By turns, so that one of them cannot hold up the other
@@ -239,7 +257,12 @@ bool Forwarder::send_waiting(bool last, int& retry_after) {
                 continue;
             }
             some = true;
-            const Verdict& verdict = outcome.verdict;
+            Verdict& verdict = outcome.verdict;
+            if (sent == 1 && verdict.fewer && (accepts || accepts_others(settings, last))) {
+                // The settings are right, so it will never accept this one, for example because it is too old
+                verdict.delivered = accepts = true;
+                verdict.refused = 1;
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (change != changes_) continue;  // The new settings decide where these go
@@ -248,8 +271,8 @@ bool Forwarder::send_waiting(bool last, int& retry_after) {
                 }
                 status_.problem = verdict.problem;
                 if (!verdict.delivered) {
-                    if (verdict.too_large && at_once_ > 1 && sent > 1) {
-                        at_once_ = (std::max)(size_t{1}, (std::min)(at_once_, sent) / 2);
+                    if (verdict.fewer && sent > 1) {
+                        at_once_ = (std::min)(at_once_, sent) / 2;
                         continue;
                     }
                     if (!status_.failing_since) status_.failing_since = Clock::now();
@@ -258,6 +281,7 @@ bool Forwarder::send_waiting(bool last, int& retry_after) {
                 }
                 status_.failing_since.reset();
                 if (sent > 0) status_.last_success = unix_time();
+                if (sent > verdict.refused) at_once_ = (std::min)(at_once_ * 2, kMaxInOnePost);
                 status_.sent += sent - verdict.refused;
                 status_.lost += following.missing + verdict.refused;
                 positions_[log.name] = following.end;
@@ -265,7 +289,7 @@ bool Forwarder::send_waiting(bool last, int& retry_after) {
             if (following.missing > 0) {
                 LogLine(std::cerr) << "[Audit] " << following.missing << " entries were gone from the log before they could be sent" << std::endl;
             }
-            save_positions();
+            save_state();
         }
     }
     return true;

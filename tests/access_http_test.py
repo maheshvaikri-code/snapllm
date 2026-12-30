@@ -2853,6 +2853,38 @@ def check_audit_forwarding(binary, home):
         call(path + "/test")
         check(second.until(lambda: state()["waiting"] == 0), "sent after all", state())
 
+        # One that it never accepts does not hold up the others
+        class Picky(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                bad = b"Too old" in body
+                if not bad:
+                    second.got.append((self.path, self.headers, body))
+                self.send_response(400 if bad else 200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        call(path, {"enabled": False})
+        for name in ("Good a", "Too old", "Good b"):
+            make(name)
+        answer, second.http.RequestHandlerClass = second.http.RequestHandlerClass, Picky
+        lost = state()["lost"]
+        call(path, {"enabled": True})
+        check(arrived("Good b", second) and second.until(lambda: state()["waiting"] == 0) and state()["lost"] == lost + 1, "one is refused", state())
+        second.http.RequestHandlerClass = answer
+
+        # Other headers can mean another place too
+        call(path, {"headers": {"Authorization": "tool-secret-2"}})
+        ends = [headers["Authorization"] for _, headers, body in second.got if b"headers changed" in body]
+        check(ends[:1] == ["Splunk tool-secret"], "sent with the old headers", ends)
+        # Without an address and back again, it goes on where it was
+        call(path, {"enabled": False, "url": "", "headers": {}})
+        make("Without a place")
+        call(path, {"enabled": True, "url": second.base, "headers": {"Authorization": "Splunk tool-secret"}})
+        check(arrived("Without a place", second), "goes on", state())
+
         # The last ones are sent at the end
         make("The last")
         server.stop()
@@ -2865,7 +2897,7 @@ def check_audit_forwarding(binary, home):
         log.write_text(changed)
         positions = folder / "audit_forwarding.state"
         kept = json.loads(positions.read_text())
-        kept["positions"]["changes"]["number"] += 1000
+        kept["state"]["positions"]["changes"]["number"] += 1000
         positions.write_text(json.dumps(kept))
         second.got.clear()
         server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
@@ -2879,6 +2911,18 @@ def check_audit_forwarding(binary, home):
         check("tool-secret" not in saved and "Authorization" not in saved, "headers are encrypted", saved)
         check("tool-secret" not in json.dumps(call("/api/v1/audit", method="GET")[1]), "no keys in the log itself")
         check(call("/api/v1/audit/check", method="GET")[1]["logs"][1]["problems"] == [], "the log of tools has not begun")
+
+        # Somebody sends it elsewhere in the file: that is written down, and the token does not go there
+        server.stop()
+        moved = json.loads((folder / "audit_forwarding.json").read_text())
+        stranger = LogStore()
+        moved["url"] = stranger.base
+        (folder / "audit_forwarding.json").write_text(json.dumps(moved))
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        entries = call("/api/v1/audit", method="GET")[1]["entries"]
+        check(any(e["action"] == "audit_forwarding.changed_outside" and stranger.base in e["target"] for e in entries), "changed in the file", entries[:3])
+        check(state()["headers_unreadable"] and stranger.got == [] and call(path + "/test")[1]["problem"] and stranger.got == [], "the token stays", state())
+        stranger.stop()
 
         second.stop()
         call("/api/v1/keys", {"name": "Nobody listens"})

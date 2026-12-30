@@ -98,9 +98,11 @@ void SnapLLMServer::handle_audit_forwarding_save(const httplib::Request& req, ht
     std::string error = read_settings(json::parse(req.body, nullptr, false), settings);
     if (error.empty()) error = audit_forwarder_->problem().empty() ? audit_forward::check(settings) : audit_forwarder_->problem();
     if (!error.empty()) return send_error(res, error);
-    if (before.enabled && (!settings.enabled || !settings.same_place(before))) {
+    // Other headers can be another tenant, or a token that does not work
+    const bool same_headers = settings.headers == before.headers && settings.unreadable_headers == before.unreadable_headers;
+    if (before.enabled && (!settings.enabled || !settings.same_place(before) || !same_headers)) {
         // The old place must get to know that nothing more comes, also from somebody who wants to hide something
-        audit_log_->add({{}, "audit_forwarding.end", settings.enabled ? "now to " + alerts::shown_address(settings.url) : "turned off",
+        audit_log_->add({{}, "audit_forwarding.end", !settings.enabled ? "turned off" : same_headers || !settings.same_place(before) ? "now to " + alerts::shown_address(settings.url) : "headers changed",
                          caller_id(), client_of(req).text, res.get_header_value("X-Request-Id"), 200});
         audit_forwarder_->flush(kLongestFlush);
     }

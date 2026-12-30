@@ -144,11 +144,12 @@ Verdict judge_bulk(const json& answer, size_t count) {
         }
         if (status == 0 || status == 401 || status == 403 || status == 429 || status >= 500) ++later;
         else ++verdict.refused;
-        if (reason.empty()) reason = error_name(result.value("error", json()));
+        if (reason.empty() && result.is_object()) reason = error_name(result.value("error", json()));
     }
     // If it refuses all, the reason is probably not in the entries
     verdict.delivered = items.size() == count && later == 0 && known > 0;
     const size_t bad = verdict.delivered ? verdict.refused : count - (std::min)(known, count);
+    verdict.fewer = !verdict.delivered && items.size() == count && later == 0;
     if (!verdict.delivered) verdict.refused = 0;
     if (bad > 0) verdict.problem = " did not accept " + entries(bad) + reason;
     return verdict;
@@ -173,7 +174,7 @@ std::string body_of(Format format, const std::vector<Item>& items, const Source&
 Verdict judge(Format format, int status, const std::string& body, size_t count) {
     Verdict verdict;
     if (status < 200 || status >= 300) {
-        verdict.too_large = status == 413;
+        verdict.fewer = status == 400 || status == 413 || status == 422;
         verdict.problem = " answered with status " + std::to_string(status);
         if (status == 401 || status == 403) verdict.problem += ". Check the key in the headers";
         if (status == 404) verdict.problem += ". Check the address";
@@ -276,24 +277,30 @@ std::string write_plain(const Settings& settings) {
 // Positions
 // ============================================================================
 
-std::string write_positions(const Positions& positions, const encryption::Key& key) {
-    json list = json::object();
-    for (const auto& [log, position] : positions) list[log] = {{"series", position.series}, {"number", position.number}};
-    const std::string check = encryption::to_base64(encryption::checksum(key, dump(list)));
-    return dump({{"positions", std::move(list)}, {"check", check}}) + "\n";
+std::string place_of(const Settings& settings) {
+    return settings.url.empty() ? "" : (settings.enabled ? "on, " : "off, ") + format_name(settings.format) + ", " + settings.url;
 }
 
-std::optional<Positions> read_positions(const std::string& text, const encryption::Key& key) {
+std::string write_state(const State& state, const encryption::Key& key) {
+    json list = json::object();
+    for (const auto& [log, position] : state.positions) list[log] = {{"series", position.series}, {"number", position.number}};
+    const json content = {{"positions", std::move(list)}, {"place", state.place}};
+    const std::string check = encryption::to_base64(encryption::checksum(key, dump(content)));
+    return dump({{"state", content}, {"check", check}}) + "\n";
+}
+
+std::optional<State> read_state(const std::string& text, const encryption::Key& key) {
     const json file = json::parse(text, nullptr, false);
     try {
-        const json& list = file.at("positions");
+        const json& content = file.at("state");
         // Only the owner of the file sees how long this takes
-        if (file.at("check").get<std::string>() != encryption::to_base64(encryption::checksum(key, dump(list)))) return std::nullopt;
-        Positions positions;
-        for (const auto& [log, position] : list.items()) {
-            positions[log] = {position.at("series").get<std::string>(), position.at("number").get<uint64_t>()};
+        if (file.at("check").get<std::string>() != encryption::to_base64(encryption::checksum(key, dump(content)))) return std::nullopt;
+        State state;
+        state.place = content.at("place").get<std::string>();
+        for (const auto& [log, position] : content.at("positions").items()) {
+            state.positions[log] = {position.at("series").get<std::string>(), position.at("number").get<uint64_t>()};
         }
-        return positions;
+        return state;
     } catch (const json::exception&) {
         return std::nullopt;
     }

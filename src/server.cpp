@@ -2442,6 +2442,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
     }
     if (action == "traces.save" || action == "audit_forwarding.save") {  // Never the headers, which can have an API key
         std::string changes = body.contains("enabled") && body["enabled"].is_boolean() ? (body["enabled"].get<bool>() ? "on" : "off") : "changed";
+        if (body.contains("headers")) changes += ", headers";
         if (body.contains("url") && body["url"].is_string()) changes += ", to " + alerts::shown_address(body["url"].get<std::string>());
         return changes;
     }

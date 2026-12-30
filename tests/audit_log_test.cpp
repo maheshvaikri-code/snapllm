@@ -98,6 +98,28 @@ void check_following(const fs::path& folder) {
         log.add(entry("new"));
         check(targets(log.after(middle, 10)) == "new" && log.after(middle, 10).entries[0].series != middle.series, "another log");
     }
+    const fs::path copied = folder / "copied.log";
+    {
+        AuditLog log(copied, key);
+        for (int i = 0; i < 50; ++i) log.add(entry("many"));
+    }
+    auto all = read_lines(copied);
+    all.push_back(all.front());  // Copied to the end, and the file that says where it ended is gone
+    write_lines(copied, all);
+    fs::remove(fs::path(copied) += ".state");
+    {
+        AuditLog log(copied, key);
+        AuditLog::Position position;
+        size_t sent = 0;
+        for (int i = 0; i < 20; ++i) {
+            const auto found = log.after(position, 20);
+            sent += found.entries.size();
+            position = found.end;
+        }
+        check(sent == 50 && position == log.end() && position.number == 50, "a copy at the end does not begin all over again");
+        log.add(entry("next"));
+        check(log.end().number == 51, "numbers are not used twice");
+    }
     const fs::path small = folder / "small.log";  // Files are full at once, and memory too
     AuditLog log(small, key, 20000);
     log.add(entry("first"));

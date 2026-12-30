@@ -2936,7 +2936,7 @@
         "tags": ["Monitoring"],
         "operationId": "saveAuditForwarding",
         "summary": "Choose where new entries of the audit log are sent",
-        "description": "Changes only the fields that are sent. The first time, it begins with the next entry; later it goes on where it was, also after a time when it was off. When it is turned off or the address changes, the old place gets an entry `audit_forwarding.end` first, for which this waits up to 5 seconds. If the address changes to another server, `headers` are needed again.",
+        "description": "Changes only the fields that are sent. The first time, it begins with the next entry; later it goes on where it was, also after a time when it was off. When it is turned off, or the address or headers change, the old place gets an entry `audit_forwarding.end` first, for which this waits up to 5 seconds. If the address changes to another server, `headers` are needed again.",
         "x-roles": ["admin"],
         "requestBody": {
           "required": true,

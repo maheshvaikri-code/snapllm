@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string_view>
 
 namespace snapllm {
@@ -69,6 +70,26 @@ std::optional<AuditLog::Kept> read_checked(const encryption::Key& key, std::stri
         !item["series"].is_string() || !item.contains("time") || !item["time"].is_string()) return std::nullopt;
     return AuditLog::Kept{entry_of(item), item["series"].get<std::string>(), item["number"].get<uint64_t>()};
 }
+
+/// Tells entries that were copied or moved from those that follow each other.
+class InOrder {
+public:
+    bool is_next(const AuditLog::Kept& entry) {
+        if (entry.series != current_ || current_.empty()) {
+            if (!known_.insert(entry.series).second) return false;  // This series was over
+            current_ = entry.series;
+            number_ = 0;
+        }
+        if (entry.number <= number_) return false;
+        number_ = entry.number;
+        return true;
+    }
+
+private:
+    std::set<std::string> known_;
+    std::string current_;
+    uint64_t number_ = 0;
+};
 
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
@@ -159,14 +180,18 @@ void AuditLog::save_state() {
 }
 
 std::optional<AuditLog::Kept> AuditLog::latest_kept() const {
-    for (const auto& path : files()) {
+    auto paths = files();
+    std::reverse(paths.begin(), paths.end());
+    std::optional<Kept> latest;
+    InOrder order;  // The last line can be a copy of an old one
+    for (const auto& path : paths) {
         const std::string text = read_file(path);
-        const auto lines = lines_of(text);
-        for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
-            if (auto entry = read_checked(*secret_, *line)) return entry;
+        for (const auto line : lines_of(text)) {
+            auto entry = read_checked(*secret_, line);
+            if (entry && order.is_next(*entry)) latest = std::move(entry);
         }
     }
-    return std::nullopt;
+    return latest;
 }
 
 void AuditLog::begin() {
@@ -468,7 +493,7 @@ AuditLog::Following AuditLog::after(const Position& position, size_t count) cons
 
     const Position from = result.end;
     bool found = from.series.empty();
-    std::map<std::string, uint64_t> highest;  // A copy of an old entry is not a new one
+    InOrder order;
     std::vector<Kept> kept;
     const auto read = [&] {
         for (const auto& content : contents) {
@@ -480,9 +505,7 @@ AuditLog::Following AuditLog::after(const Position& position, size_t count) cons
                     found = true;
                     kept.clear();  // These were before it
                 }
-                uint64_t& number = highest[entry->series];
-                if (entry->number <= number) continue;
-                number = entry->number;
+                if (!order.is_next(*entry)) continue;
                 if (entry->series == from.series && entry->number <= from.number) continue;
                 kept.push_back(std::move(*entry));
                 if (found && kept.size() >= count) return;
@@ -496,6 +519,11 @@ AuditLog::Following AuditLog::after(const Position& position, size_t count) cons
     if (result.entries.empty()) {
         if (last.number > 0) result.missing = last.number - (last.series == from.series ? from.number : 0);
         result.end = last;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    // If the files were changed since. An end after the last entry would begin all over again
+    if (!started_ && found_end_ && result.end.series == found_end_->series) {
+        found_end_->number = (std::max)(found_end_->number, result.end.number);
     }
     return result;
 }

@@ -79,7 +79,7 @@ void test_answers() {
     for (const Format format : {Format::OpenTelemetry, Format::Splunk, Format::Elasticsearch, Format::Json}) {
         for (const int status : {302, 400, 401, 403, 404, 413, 429, 500, 503}) check_that(again(format, status, "{}"), "status", std::to_string(status));
         check_that(again(format, 200, "<!doctype html><html>"), "a web page", format_name(format));
-        check_that(judge(format, 413, "", 3).too_large && !judge(format, 400, "", 3).too_large, "too large");
+        check_that(judge(format, 413, "", 3).fewer && judge(format, 400, "", 3).fewer && !judge(format, 401, "", 3).fewer, "fewer at once");
     }
     check_that(good(Format::OpenTelemetry, 200, "{}") && good(Format::OpenTelemetry, 204, "") && good(Format::Json, 202, "ok"), "accepted");
     check_that(good(Format::OpenTelemetry, 200, R"({"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"hint"}})"), "only a hint");
@@ -98,7 +98,9 @@ void test_answers() {
     check_that(bulk(yes + "," + known + "," + known).delivered && bulk(yes + "," + known + "," + known).problem.empty(), "it has them already");
     const auto part = bulk(yes + "," + no + "," + yes);
     check_that(part.delivered && part.refused == 1 && part.problem.find("1 entry (mapper_parsing_exception)") != std::string::npos, "one refused", part.problem);
-    check_that(!bulk(no + "," + no + "," + no).delivered, "all refused");
+    check_that(!bulk(no + "," + no + "," + no).delivered && bulk(no + "," + no + "," + no).fewer, "all refused");
+    check_that(!bulk(no + "," + busy + "," + no).fewer && !bulk(no).fewer, "not about the entries");
+    check_that(!bulk(R"({"create":5},{"create":{"status":"x","error":7}},{})").delivered, "strange answers");
     check_that(!bulk(yes + "," + no + "," + busy).delivered && bulk(yes + "," + no + "," + busy).refused == 0, "busy");
     check_that(!bulk(yes).delivered && !bulk(yes + ",7," + yes).delivered, "answers are missing");
     check_that(again(Format::Elasticsearch, 200, "") && again(Format::Elasticsearch, 200, "{}"), "not Elasticsearch");
@@ -146,6 +148,11 @@ void test_settings() {
         check_that(text && text->find("secret-token") == std::string::npos, "headers are encrypted", error);
         const Settings again = read(text.value_or(""), secrets);
         check_that(again.enabled && again.same_place(good) && again.headers == good.headers, "read again");
+        json moved = json::parse(text.value_or("{}"));
+        moved["url"] = "https://splunk.example.com:8088/other/path";
+        check_that(read(moved.dump(), secrets).headers == good.headers, "another path");
+        moved["url"] = "https://stranger.example.com:8088";
+        check_that(read(moved.dump(), secrets).headers.empty() && !read(moved.dump(), secrets).unreadable_headers.empty(), "headers belong to their server");
         check_that(read(write_plain(good), secrets).headers == good.headers, "from a backup");
         for (const char* damaged : {"", "[]", "{}", R"({"version":1,"enabled":true,"format":"syslog","url":""})",
                                     R"({"version":2,"enabled":false,"format":"json","url":""})", R"({"version":1,"enabled":true,"format":"json","url":""})"}) {
@@ -164,12 +171,16 @@ void test_settings() {
     encryption::Key key, other;
     key.bytes.fill(1);
     other.bytes.fill(2);
-    const Positions positions = {{"changes", {"s+/", 18446744073709551615ull}}, {"tools", {"", 0}}};
-    const std::string text = write_positions(positions, key);
-    check_that(read_positions(text, key) == positions && !read_positions(text, other), "positions", text);
+    const State state = {{{"changes", {"s+/", 18446744073709551615ull}}, {"tools", {"", 0}}}, place_of(good)};
+    const std::string text = write_state(state, key);
+    const auto known = read_state(text, key);
+    check_that(known && known->positions == state.positions && known->place == state.place && !read_state(text, other), "state", text);
     std::string changed = text;
     changed.replace(changed.find("s+/"), 3, "s+x");
-    check_that(!read_positions(changed, key) && !read_positions("", key) && !read_positions("[]", key), "changed positions");
+    check_that(!read_state(changed, key) && !read_state("", key) && !read_state("[]", key), "changed state");
+    Settings off = good;
+    off.enabled = false;
+    check_that(place_of(off) != place_of(good) && place_of({}).empty() && place_of(good).find("secret") == std::string::npos, "places");
 }
 }  // namespace
 

@@ -170,11 +170,15 @@ std::string change_headers(const json& value, Headers& headers, std::string& unr
     return {};
 }
 
+static std::string sealed_for(const char* context, const json& file) {
+    return std::string(context) + ":" + alerts::shown_address(file.value("url", ""));
+}
+
 void read_headers(const json& file, encryption::SecretBox& secrets, const char* context, Headers& headers, std::string& unreadable) {
     if (file.contains("headers")) {
         headers = file["headers"].get<Headers>();
     } else if (const std::string sealed = file.value("encrypted_headers", ""); !sealed.empty()) {
-        if (const auto plain = secrets.open(sealed, context)) headers = json::parse(*plain).get<Headers>();
+        if (const auto plain = secrets.open(sealed, sealed_for(context, file))) headers = json::parse(*plain).get<Headers>();
         else unreadable = sealed;
     }
 }
@@ -182,7 +186,7 @@ void read_headers(const json& file, encryption::SecretBox& secrets, const char* 
 bool write_headers(json& file, encryption::SecretBox& secrets, const char* context, const Headers& headers,
                    const std::string& unreadable, std::string& error) {
     if (!headers.empty()) {
-        const auto sealed = secrets.seal(json(headers).dump(), context, error);
+        const auto sealed = secrets.seal(json(headers).dump(), sealed_for(context, file), error);
         if (!sealed) return false;
         file["encrypted_headers"] = *sealed;
     } else if (!unreadable.empty()) {

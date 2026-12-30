@@ -74,7 +74,9 @@ private:
     Outcome send(const Settings& settings, const std::vector<Item>& items, OutgoingPosts& posts, std::chrono::seconds longest) const;
     /// Sends until nothing waits. Returns false if it has to try again later.
     bool send_waiting(bool last, int& retry_after);
-    void save_positions();
+    void save_state();
+    /// Whether it accepts an entry that is surely good.
+    bool accepts_others(const Settings& settings, bool last);
     void loop();
 
     std::filesystem::path path_;
@@ -83,6 +85,7 @@ private:
     encryption::SecretBox& secrets_;
     std::vector<Log> logs_;
     NameOf name_of_;
+    std::string changed_outside_;               ///< What the settings are now, if somebody changed the file
     std::string problem_;                       ///< The file is then not overwritten
     std::mutex saving_;                         ///< Of files
     mutable std::mutex mutex_;                  ///< Never held while a log is asked

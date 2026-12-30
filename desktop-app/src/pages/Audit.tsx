@@ -29,6 +29,7 @@ const ACTIONS: Record<string, string> = {
   'traces.save': 'Changed where traces are sent',
   'audit_forwarding.save': 'Changed where the audit log is copied to',
   'audit_forwarding.end': 'Ended copying the audit log to a place',
+  'audit_forwarding.changed_outside': 'Settings for copies of the audit log were changed in the file or restored',
   'webhook.create': 'Added a webhook',
   'webhook.update': 'Changed a webhook',
   'webhook.delete': 'Deleted a webhook',

@@ -80,7 +80,8 @@ using Headers = std::map<std::string, std::string>;
 std::string check_destination(const std::string& url, const Headers& headers, const std::string& example);
 /// "headers" in a request to change them. Returns what is wrong, or an empty text.
 std::string change_headers(const nlohmann::json& value, Headers& headers, std::string& unreadable);
-/// Readable or encrypted, from a file. Keeps the encrypted text in `unreadable` if it cannot be decrypted.
+/// Readable or encrypted, from a file with their "url". Encrypted ones only open with the same server, so that nobody
+/// can send them elsewhere by changing the file. Keeps the encrypted text in `unreadable` if it cannot be decrypted.
 void read_headers(const nlohmann::json& file, encryption::SecretBox& secrets, const char* context, Headers& headers, std::string& unreadable);
 bool write_headers(nlohmann::json& file, encryption::SecretBox& secrets, const char* context, const Headers& headers,
                    const std::string& unreadable, std::string& error);
