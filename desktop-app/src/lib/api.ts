@@ -1898,7 +1898,7 @@ export const getUsageCsv = async (days: number, keyId?: string, teamId?: string)
 // ============================================================================
 
 /** order: the first that works; overflow: skip full servers; share: spread the chats */
-export type RouteMode = 'order' | 'overflow' | 'share';
+export type RouteMode = 'order' | 'overflow' | 'share' | 'cheapest' | 'fastest';
 
 export interface ModelRouteSettings {
   /** May end in "*" to match any ending */
@@ -1910,7 +1910,14 @@ export interface ModelRouteSettings {
 
 export interface ModelRoute {
   name: string;
-  models: Array<{ name: string; loaded: boolean }>;
+  models: Array<{
+    name: string;
+    loaded: boolean;
+    /** US dollars for a usual chat; 0 for models of your own, null if not known */
+    usual_cost?: number | null;
+    /** For a reply of 200 tokens, null until it was measured */
+    usual_seconds?: number | null;
+  }>;
   mode: RouteMode;
   /** The model that would answer a new chat now */
   active_model: string | null;

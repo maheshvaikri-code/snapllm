@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -954,7 +955,11 @@ void SnapLLMServer::handle_routes_list(const httplib::Request& req, httplib::Res
         json models = json::array();
         for (const auto& model : route.models) {
             models.push_back({{"name", model},
-                              {"loaded", std::find(loaded.begin(), loaded.end(), model) != loaded.end()}});
+                              {"loaded", std::find(loaded.begin(), loaded.end(), model) != loaded.end()},
+                              {"usual_cost", nullptr},
+                              {"usual_seconds", nullptr}});
+            if (const auto price = usual_price(model)) models.back()["usual_cost"] = *price;
+            if (const auto speed = speeds_.find(model); speed && speed->exact) models.back()["usual_seconds"] = std::round(speed->seconds * 1000.0) / 1000.0;
         }
         const auto choice = resolve_model(route.name, loaded, caller);
         routes.push_back({{"name", route.name},
@@ -982,7 +987,7 @@ void SnapLLMServer::handle_route_save(const httplib::Request& req, httplib::Resp
     const auto mode = !body.contains("mode") ? RouteMode::Order
         : is_text("mode") ? parse_route_mode(body["mode"].get<std::string>()) : std::nullopt;
     if (!mode) {
-        send_error(res, "'mode' must be order, overflow or share");
+        send_error(res, "'mode' must be order, overflow, share, cheapest or fastest");
         return;
     }
     if (body.contains("previous_name") && !is_text("previous_name")) {

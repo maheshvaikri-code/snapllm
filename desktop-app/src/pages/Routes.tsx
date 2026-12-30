@@ -26,12 +26,27 @@ const MODES: Array<{ value: RouteMode; title: string; text: string }> = [
   { value: 'order', title: 'In order', text: 'The first model answers. The others step in if it fails.' },
   { value: 'overflow', title: 'Overflow', text: 'The first model answers until it is full, then the next one.' },
   { value: 'share', title: 'Share', text: 'Chats are spread over all models. A conversation stays with the one that knows it.' },
+  { value: 'cheapest', title: 'Cheapest', text: 'The model with the lowest price answers. Your own models cost nothing.' },
+  { value: 'fastest', title: 'Fastest', text: 'The model with the quickest replies lately answers. SnapLLM measures them while you chat.' },
 ];
 
 const MODE_SUMMARY: Record<RouteMode, string> = {
   order: '',
   overflow: ' · goes to the next one when full',
   share: ' · shares chats between all',
+  cheapest: ' · chooses the lowest price',
+  fastest: ' · chooses the quickest replies',
+};
+
+/** Why a route with this mode chooses a model or not */
+const reasonFor = (mode: RouteMode, { usual_cost: cost, usual_seconds: seconds }: ModelRoute['models'][number]): string | null => {
+  if (mode === 'cheapest') {
+    if (cost == null) return 'Price not known';
+    if (cost === 0) return 'No cost';
+    return cost < 0.0001 ? 'Less than $0.0001 per chat' : `About $${cost.toFixed(4)} per chat`;
+  }
+  if (mode === 'fastest') return seconds == null ? 'Not measured yet' : `About ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s per reply`;
+  return null;
 };
 
 type Editing = { route: ModelRoute | null; name: string; models?: string[]; mode?: RouteMode };
@@ -134,6 +149,7 @@ export default function Routes() {
                 <span className="w-5 text-right text-surface-500">{index + 1}.</span>
                 <span className="min-w-0 break-all text-surface-900 dark:text-surface-100">{model.name}</span>
                 <Badge variant={model.loaded ? 'success' : 'default'}>{model.loaded ? 'Loaded' : 'Not loaded'}</Badge>
+                {reasonFor(route.mode, model) && <span className="text-surface-500">{reasonFor(route.mode, model)}</span>}
               </li>
             ))}
           </ol>
@@ -275,7 +291,7 @@ function RouteForm({ route, name: initialName, models: initialModels, mode: init
         />
 
         <fieldset className="space-y-3">
-          <legend className="label">{mode === 'share' ? 'Models' : 'Models, first choice at the top'}</legend>
+          <legend className="label">{mode === 'order' || mode === 'overflow' ? 'Models, first choice at the top' : 'Models'}</legend>
           {chosen.length === 0 && <p className="text-sm text-surface-500">Add at least one model.</p>}
           <ol className="space-y-2" aria-label="Chosen models">
             {chosen.map((model, index) => (

@@ -813,7 +813,7 @@ curl -X POST http://localhost:6930/api/v1/routes \
 |---------|---------|
 | `name` | The name apps send as `model`. With `*` at the end it matches every name that starts this way, such as `claude-*` |
 | `models` | 1 to 50 model names, first choice first. They need not be loaded yet |
-| `mode` | Who answers: `order` (default), `overflow` or `share`; see below |
+| `mode` | Who answers: `order` (default), `overflow`, `share`, `cheapest` or `fastest`; see below |
 | `previous_name` | The current name of the route, to rename it |
 
 | Mode | Who answers |
@@ -821,7 +821,18 @@ curl -X POST http://localhost:6930/api/v1/routes \
 | `order` | The first model in the list that works |
 | `overflow` | The first model until its server is full, then the next one |
 | `share` | The model that already has the conversation in memory, unless its server is full. Otherwise the least busy one |
+| `cheapest` | The model with the lowest price for this request, from the prices of your [cloud providers](#cloud-providers). Models of your own cost nothing. Of equal ones, as with `share` |
+| `fastest` | The model with the quickest replies lately, unless its server is full |
 
+- **Put only models into a `cheapest` or `fastest` route that are good enough for the task.** SnapLLM does not judge
+  how good an answer is.
+- **`cheapest`** estimates the price from the length of the request and a reply of up to 500 tokens, and chooses the lowest one
+  also when that server is full. If a model answered the conversation before, its price for cached input counts. This is an
+  estimate, and the bill of the provider can differ. Prices of an own computer, such as electricity, are not known.
+- **`fastest`** compares how long a reply of 200 tokens takes, with the wait for its first word. SnapLLM measures each chat
+  and forgets the times at a restart. A new model gets one try. One of about 20 new conversations goes to a model that was not
+  used for ten minutes, because it may be faster now. After three errors in a row a model comes last until it works again. A conversation stays where it is if that is at most
+  half as slow again. Embeddings, ranking and speech are not compared by speed, and go where `share` would send them.
 - Routes do not load models. Models that are not loaded are skipped.
 - A server is full when it answers as many chats as its `parallel` setting says. For
   models on this computer that is Max Active Inferences in Settings, which they share.
@@ -840,7 +851,7 @@ curl -X POST http://localhost:6930/api/v1/routes \
 - `/v1/models` also lists the routes, except the ones with `*` or without a loaded model.
 
 `GET /api/v1/routes` lists the routes with `active_model`, the model that would answer
-a new chat now, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.json`
+a new chat now, and the `usual_cost` and `usual_seconds` of each model, and `DELETE /api/v1/routes/{name}` deletes one. Routes are kept in `routes.json`
 next to the server's config file.
 
 ---

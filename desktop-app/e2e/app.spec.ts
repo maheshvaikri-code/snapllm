@@ -795,7 +795,7 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
     const names = sent.models as string[];
     routes = [{
       name: sent.name, mode: sent.mode, active_model: names.find((name) => name !== 'later'),
-      models: names.map((name) => ({ name, loaded: name !== 'later' })),
+      models: names.map((name) => ({ name, loaded: name !== 'later', usual_cost: name === 'later' ? 0.0123 : 0, usual_seconds: name === 'later' ? null : 2.34 })),
     }];
     return reply(route, { status: 'success', name: sent.name });
   });
@@ -837,6 +837,16 @@ test('routes page creates, reorders, renames and deletes a route', async ({ page
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByTestId('route-fast').getByText(/goes to the next one when full/)).toBeVisible();
   expect(sent).toEqual({ name: 'fast', models: ['later', 'small'], mode: 'overflow', previous_name: 'claude-*' });
+
+  for (const [mode, small, later] of [['Cheapest', 'No cost', 'About $0.0123 per chat'], ['Fastest', 'About 2.3 s per reply', 'Not measured yet']]) {
+    await page.getByRole('button', { name: 'Edit fast' }).click();
+    await page.getByRole('radio', { name: new RegExp(`^${mode}`) }).check();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('route-fast').getByText(small)).toBeVisible();
+    await expect(page.getByTestId('route-fast').getByText(later)).toBeVisible();
+    expect(sent.mode).toBe(mode.toLowerCase());
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/route-${mode}.png` });
+  }
 
   await page.getByRole('button', { name: 'Delete fast' }).click();
   await page.getByRole('button', { name: 'Delete route' }).click();
