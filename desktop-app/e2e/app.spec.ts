@@ -1454,3 +1454,58 @@ test('traces are set up, tested and turned off', async ({ page }) => {
   await page.getByRole('switch', { name: 'Send traces' }).click();
   await expect.poll(() => sent[2]).toEqual({ enabled: false });
 });
+
+test('copies of the audit log are set up, tested and turned off', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = [];
+  let role = 'admin';
+  let state: Record<string, unknown> = {
+    enabled: false, format: 'opentelemetry', url: '', headers: [], headers_unreadable: false, sends_to: null, last_success: null, problem: null,
+    waiting: 0, sent: 0, lost: 0, https_supported: true,
+  };
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/me', (route) => route.fulfill({ json: { id: 'admin', name: 'Admin', role } }));
+  await page.route('**/api/v1/audit?*', (route) => route.fulfill({ json: { entries: [] } }));
+  await page.route('**/api/v1/audit/forwarding', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      sent.push(body);
+      state = { ...state, ...body, headers: Object.keys(body.headers ?? {}), sends_to: `${body.url ?? state.url}/services/collector/event`, waiting: 3 };
+    }
+    return route.fulfill({ json: state });
+  });
+  await page.route('**/api/v1/audit/forwarding/test', (route) => route.fulfill({ json: { problem: 'splunk answered with status 403' } }));
+
+  await page.goto('/audit');
+  await page.getByRole('button', { name: 'Choose a place' }).click();
+  const dialog = page.getByRole('dialog');
+  const save = dialog.getByRole('button', { name: 'Send entries' });
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel('Program').selectOption('splunk');
+  await expect(dialog.getByText(/usually 8088/)).toBeVisible();
+  await dialog.getByLabel('Address').fill('http://splunk:8088');
+  await dialog.getByLabel(/Headers/).fill('no colon');
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel(/Headers/).fill('Authorization: Splunk abc');
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent[0]).toEqual({ format: 'splunk', url: 'http://splunk:8088', enabled: true, headers: { Authorization: 'Splunk abc' } });
+  await expect(page.getByText(/Sent to http:\/\/splunk:8088\/services\/collector\/event\..* 3 waiting\./)).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/forwarding.png` });
+
+  await page.getByRole('button', { name: 'Send test' }).click();
+  await expect(page.getByText('splunk answered with status 403')).toBeVisible();
+  await page.getByRole('button', { name: 'Change place' }).click();
+  await expect(dialog.getByLabel('Address')).toBeVisible();
+  if (process.env.SHOTS) await page.waitForTimeout(500).then(() => page.screenshot({ path: `${process.env.SHOTS}/forwarding-form.png` }));
+  await dialog.getByRole('checkbox', { name: /Delete the saved headers \(Authorization\)/ }).check();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => sent[1]).toEqual({ format: 'splunk', url: 'http://splunk:8088', headers: {} });
+  await page.getByRole('switch', { name: 'Send new entries' }).click();
+  await expect.poll(() => sent[2]).toEqual({ enabled: false });
+  await expect(page.getByText(/3 waiting until you turn it on/)).toBeVisible();
+
+  role = 'viewer';
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Audit Log' })).toBeVisible();
+  await expect(page.getByText('Copy to another place')).toHaveCount(0);
+});

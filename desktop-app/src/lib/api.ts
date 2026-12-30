@@ -1873,6 +1873,44 @@ export const saveTraces = async (settings: TraceSettings): Promise<void> => {
 /** Returns why the test did not arrive, or null. */
 export const testTraces = async (): Promise<string | null> => (await api.post('/traces/test', {}, { timeout: 40000 })).data.problem;
 
+export type AuditForwardingFormat = 'opentelemetry' | 'splunk' | 'elasticsearch' | 'json';
+
+export interface AuditForwardingSettings {
+  enabled?: boolean;
+  format?: AuditForwardingFormat;
+  url?: string;
+  /** Replaces all of them */
+  headers?: Record<string, string>;
+}
+
+export interface AuditForwardingState {
+  enabled: boolean;
+  format: AuditForwardingFormat;
+  url: string;
+  /** Names only */
+  headers: string[];
+  /** They cannot be decrypted, so they are needed again */
+  headers_unreadable: boolean;
+  sends_to: string | null;
+  last_success: number | null;
+  problem: string | null;
+  waiting: number;
+  sent: number;
+  /** Refused, or gone from the log before they were sent */
+  lost: number;
+  https_supported: boolean;
+}
+
+export const getAuditForwarding = async (): Promise<AuditForwardingState> => (await api.get('/audit/forwarding')).data;
+
+export const saveAuditForwarding = async (settings: AuditForwardingSettings): Promise<void> => {
+  await api.post('/audit/forwarding', settings);
+};
+
+/** Returns why the test did not arrive, or null. */
+export const testAuditForwarding = async (): Promise<string | null> =>
+  (await api.post('/audit/forwarding/test', {}, { timeout: 40000 })).data.problem;
+
 export const listTeams = async (): Promise<Team[]> => (await api.get('/teams')).data.teams;
 
 export const createTeam = async (settings: TeamSettings): Promise<Team> => (await api.post('/teams', settings)).data.team;
@@ -2200,7 +2238,7 @@ export const deleteToolServer = async (name: string): Promise<void> => {
 // Backup
 // ============================================================================
 
-export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces' | 'tool_servers';
+export type BackupPart = 'settings' | 'keys' | 'sign_on' | 'routes' | 'servers' | 'usage' | 'document_keys' | 'alerts' | 'guardrails' | 'traces' | 'audit_forwarding' | 'tool_servers';
 
 export interface BackupContent {
   created_at: number;

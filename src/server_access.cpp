@@ -639,6 +639,16 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
         text.sample(count(found.blocked.load()), {{"rule", rule}, {"action", "block"}});
     }
 
+    if (audit_forwarder_->settings().enabled) {
+        const auto forwarding = audit_forwarder_->status();
+        text.family("snapllm_audit_entries_waiting", "gauge", "Entries of the audit log that have not been sent yet");
+        text.sample(count(forwarding.waiting));
+        text.family("snapllm_audit_entries_sent_total", "counter", "Entries of the audit log that arrived elsewhere");
+        text.sample(count(forwarding.sent));
+        text.family("snapllm_audit_entries_lost_total", "counter", "Entries that were refused, or gone before they could be sent");
+        text.sample(count(forwarding.lost));
+    }
+
     const auto saved = replies_.numbers();
     text.family("snapllm_saved_reply_requests_total", "counter", "Chats that got a saved reply (hit) or a new one (miss)");
     text.sample(count(saved.hits), {{"result", "hit"}});

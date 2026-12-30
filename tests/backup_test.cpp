@@ -2,6 +2,7 @@
 #include "snapllm/backup.h"
 #include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
+#include "snapllm/audit_format.h"
 #include "snapllm/guardrails.h"
 #include "snapllm/encryption.h"
 #include "snapllm/model_routes.h"
@@ -198,7 +199,7 @@ void check_servers_file(const fs::path& folder) {
 void check_backup(const fs::path& from, const fs::path& to) {
     const std::string passphrase = "correct horse battery";
     const fs::path config = from / "config.json";
-    const std::vector<std::string> all = {"alerts", "document_keys", "guardrails", "keys", "routes", "servers", "settings", "sign_on", "tool_servers", "usage"};
+    const std::vector<std::string> all = {"alerts", "audit_forwarding", "document_keys", "guardrails", "keys", "routes", "servers", "settings", "sign_on", "tool_servers", "usage"};
     std::string error, secret;
     encryption::SecretBox secrets(from), target_secrets(to);
     const auto document = DocumentKeys(from / "document_keys.json", secrets).seal("a contract", "x", error);
@@ -230,6 +231,12 @@ void check_backup(const fs::path& from, const fs::path& to) {
         webhook.secret = alerts::new_signing_secret();
         write(from / "guardrails.json", guardrails::write({guardrails::Reach::All, {guardrails::Action::Block}, {"Falcon", "Eagle"}}));
         write(from / "alerts.json", *alerts::write({70, {webhook}}, secrets, error));
+        audit_forward::Settings forwarding;
+        forwarding.enabled = true;
+        forwarding.format = audit_forward::Format::Splunk;
+        forwarding.url = "https://splunk.example.com:8088";
+        forwarding.headers = {{"Authorization", "Splunk hec-secret"}};
+        write(from / "audit_forwarding.json", *audit_forward::write(forwarding, secrets, error));
         ToolServer tools;
         tools.name = "files";
         tools.url = "http://127.0.0.1:9/mcp";
@@ -241,7 +248,7 @@ void check_backup(const fs::path& from, const fs::path& to) {
     const std::string text = backup::create(config, secrets, passphrase, error).value_or("");
     check(!text.empty(), "create " + error);
     // Only texts with characters that base64 does not have: others can be in it by chance.
-    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "tools-secret", "schema_version", "token-in-path", "us_ssn"}) {
+    for (const char* content : {"eve@example.com", "server-secret", "client-secret", "tools-secret", "hec-secret", "schema_version", "token-in-path", "us_ssn"}) {
         check(text.find(content) == std::string::npos, std::string("encrypted ") + content);
     }
     check(!backup::open(text, "wrong passphrase", error) && error.find("wrong") != std::string::npos, "wrong passphrase");
@@ -305,6 +312,8 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(read(to / "sign_on.json").find("client-secret") == std::string::npos &&
           sign_on.settings.client_secret == "client-secret" && sign_on.people.at(0).blocked, "sign-on works");
 
+    check(read(to / "audit_forwarding.json").find("hec-secret") == std::string::npos &&
+          audit_forward::read(read(to / "audit_forwarding.json"), target_secrets).headers.at("Authorization") == "Splunk hec-secret", "audit forwarding works");
     const auto rules = guardrails::read(read(to / "guardrails.json"));
     check(rules.applies_to == guardrails::Reach::All && rules.actions[0] == guardrails::Action::Block && rules.words.size() == 2, "guardrails work");
     const std::string stored_alerts = read(to / "alerts.json");

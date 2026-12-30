@@ -168,6 +168,21 @@ std::vector<Alert> Watch::look(const Situation& now, int warn_at_percent, Moment
         }
     }
     offline_since_ = std::move(offline);
+
+    if (now.audit_forwarded) {
+        const std::string key = "audit";
+        const bool reported = lasting_.count(key) != 0;
+        if (reported && now.audit_failing == 0) {
+            alerts.push_back(make("audit.forwarded", "security", time, "The audit log is sent again.", json::object()));
+        } else if (!reported && now.audit_failing >= kSecondsNotForwarded) {
+            alerts.push_back(make("audit.not_forwarded", "security", time,
+                                  "The audit log could not be sent for " + std::to_string(kSecondsNotForwarded / 60) + " minutes. See Audit Log.",
+                                  json::object()));
+            lasting.insert(key);
+        } else if (reported) {
+            lasting.insert(key);
+        }
+    }
     lasting_ = std::move(lasting);
 
     while (!failed_.empty() && moment.steady - failed_.front().first > kErrorWindow) failed_.pop_front();

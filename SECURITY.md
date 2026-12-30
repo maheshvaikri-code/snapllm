@@ -70,7 +70,10 @@ SnapLLM is local-first and listens on loopback by default.
 - Changes to the server and wrong API keys are recorded in `audit.log` next to the
   config file, readable by the owner only. Read it with `GET /api/v1/audit`.
 - `GET /api/v1/audit/check` finds entries that were changed, removed or added by somebody without the encryption key. A log
-  that was replaced as a whole looks new, and after a crash the end can be cut off unnoticed. So export it to another computer too.
+  that was replaced as a whole looks new, and after a crash the end can be cut off unnoticed. So send
+  copies to [another place](DEVELOPER_GUIDE.md#copies-in-another-place), or export it regularly.
+- Copies of the audit log have names of people and keys, and addresses of clients. The headers with the token of the other place are
+  stored encrypted, are not shown, and are never sent to another address. Give that token only the right to add entries.
 - The web UI cannot be embedded in other sites and loads nothing from outside servers.
 - Chats go to another server only if the request names one of its models, or a route
   with one. `http://` is allowed only for this computer and private networks; the

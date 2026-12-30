@@ -2891,6 +2891,130 @@
         }
       }
     },
+    "/api/v1/audit/forwarding": {
+      "get": {
+        "tags": ["Monitoring"],
+        "operationId": "getAuditForwarding",
+        "summary": "Where new entries of the audit log are sent",
+        "description": "With a copy in another place, changes of the log on this computer can be noticed. Entries have no keys, prompts or replies.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "format", "headers", "headers_unreadable", "sends_to", "last_success", "problem", "waiting", "sent", "lost", "https_supported"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "format": {"type": "string", "enum": ["opentelemetry", "splunk", "elasticsearch", "json"]},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"},
+                    "sends_to": {"type": ["string", "null"], "description": "The complete address"},
+                    "last_success": {"type": ["integer", "null"], "description": "Unix time, or null if nothing arrived since the start or the last change"},
+                    "problem": {"type": ["string", "null"], "description": "Why the last try did not work"},
+                    "waiting": {"type": "integer", "description": "Entries that have not arrived yet, also while it is off"},
+                    "sent": {"type": "integer", "description": "Entries since the start"},
+                    "lost": {"type": "integer", "description": "Entries since the start that were refused, or changed or removed before they could be sent"},
+                    "https_supported": {"type": "boolean", "description": "False if this build cannot use https:// addresses"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Monitoring"],
+        "operationId": "saveAuditForwarding",
+        "summary": "Choose where new entries of the audit log are sent",
+        "description": "Changes only the fields that are sent. The first time, it begins with the next entry; later it goes on where it was, also after a time when it was off. When it is turned off, or the address or headers change, the old place gets an entry `audit_forwarding.end` first, for which this waits up to 5 seconds. If the address changes to another server, `headers` are needed again.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "url": {"type": "string", "description": "Without a path, the usual one of the format is added: `/v1/logs`, `/services/collector/event` or `/logs-snapllm-default/_bulk`", "maxLength": 2000},
+                  "format": {"type": "string", "enum": ["opentelemetry", "splunk", "elasticsearch", "json"], "default": "opentelemetry", "description": "`elasticsearch` is also for OpenSearch. `json` is a list, for example for Vector or Logstash"},
+                  "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "For example `Authorization` with the token of that place. Replaces all of them. They are stored encrypted", "maxProperties": 10}
+                }
+              },
+              "example": {"enabled": true, "format": "splunk", "url": "https://splunk.example.com:8088", "headers": {"Authorization": "Splunk token-of-the-collector"}}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "enabled", "url", "format", "headers", "headers_unreadable", "sends_to"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "enabled": {"type": "boolean"},
+                    "url": {"type": "string", "description": "As it was entered, or empty"},
+                    "format": {"type": "string", "enum": ["opentelemetry", "splunk", "elasticsearch", "json"]},
+                    "headers": {"type": "array", "items": {"type": "string"}, "description": "Names only. The values are not shown"},
+                    "headers_unreadable": {"type": "boolean", "description": "They cannot be decrypted, so they are needed again"},
+                    "sends_to": {"type": ["string", "null"], "description": "The complete address"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/audit/forwarding/test": {
+      "post": {
+        "tags": ["Monitoring"],
+        "operationId": "testAuditForwarding",
+        "summary": "Send a test entry now",
+        "description": "Waits up to 20 seconds for the answer.",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "problem"],
+                  "properties": {
+                    "status": {"const": "success"},
+                    "problem": {"type": ["string", "null"], "description": "Why it did not arrive"}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "tags": ["Access"],
@@ -6920,7 +7044,7 @@
           "id": {"type": "string"},
           "type": {
             "type": "string",
-            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys", "access.key_from_wrong_address", "key.expiring", "key.expired", "key.more"]
+            "enum": ["limit.warning", "limit.refused", "limit.reached", "limit.more", "server.offline", "server.online", "requests.failing", "access.many_wrong_keys", "access.key_from_wrong_address", "key.expiring", "key.expired", "key.more", "audit.not_forwarded", "audit.forwarded"]
           },
           "time": {"type": "integer", "description": "Unix time"},
           "message": {"type": "string"}
@@ -8167,7 +8291,7 @@
           "tools": {"type": "array", "items": {"type": "object", "required": ["name", "shown_name", "description", "parameters", "state", "problem", "fingerprint", "allowed_before"], "properties": {"name": {"type": "string"}, "shown_name": {"type": ["string", "null"], "description": "Name for models"}, "description": {"type": "string"}, "parameters": {"type": ["object", "null"], "additionalProperties": true}, "state": {"type": "string", "enum": ["new", "allowed", "changed", "missing", "unusable"]}, "problem": {"type": ["string", "null"], "description": "Why it cannot be used"}, "fingerprint": {"type": "string"}, "allowed_before": {"description": "What was allowed, if the tool has changed since", "anyOf": [{"type": "null"}, {"type": "object", "required": ["description", "parameters"], "properties": {"description": {"type": "string"}, "parameters": {"type": "object", "additionalProperties": true}}}]}}}}
         }
       },
-      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails", "traces", "tool_servers"]}
+      "BackupPart": {"type": "string", "enum": ["settings", "keys", "sign_on", "routes", "servers", "usage", "document_keys", "alerts", "guardrails", "traces", "audit_forwarding", "tool_servers"]}
     }
   }
 }

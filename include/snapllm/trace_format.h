@@ -67,14 +67,29 @@ std::string body_of(const std::deque<Trace>& traces, const nlohmann::json& resou
 /// "openai" for "api.openai.com", with the names that OpenTelemetry has. Otherwise "other".
 std::string provider_of(std::string_view host);
 
+/// Names and values as the protocol has them.
+nlohmann::json attributes_of(const nlohmann::json& attributes);
+
 // ----------------------------------------------------------------------------
 // Settings
 // ----------------------------------------------------------------------------
 
+/// Often with an API key, so the values are not shown.
+using Headers = std::map<std::string, std::string>;
+/// Explains what is wrong, or returns an empty text. `example` is a good address.
+std::string check_destination(const std::string& url, const Headers& headers, const std::string& example);
+/// "headers" in a request to change them. Returns what is wrong, or an empty text.
+std::string change_headers(const nlohmann::json& value, Headers& headers, std::string& unreadable);
+/// Readable or encrypted, from a file with their "url". Encrypted ones only open with the same server, so that nobody
+/// can send them elsewhere by changing the file. Keeps the encrypted text in `unreadable` if it cannot be decrypted.
+void read_headers(const nlohmann::json& file, encryption::SecretBox& secrets, const char* context, Headers& headers, std::string& unreadable);
+bool write_headers(nlohmann::json& file, encryption::SecretBox& secrets, const char* context, const Headers& headers,
+                   const std::string& unreadable, std::string& error);
+
 struct Settings {
     bool enabled = false;
     std::string url;                            ///< As it was entered
-    std::map<std::string, std::string> headers; ///< Often an API key, so the values are not shown
+    Headers headers;
     std::string unreadable_headers;             ///< The stored ones, if they could not be decrypted
     int percent = 100;                          ///< Of the requests
 };

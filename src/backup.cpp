@@ -4,6 +4,7 @@
 #include "snapllm/alert_rules.h"
 #include "snapllm/document_keys.h"
 #include "snapllm/guardrails.h"
+#include "snapllm/audit_format.h"
 #include "snapllm/trace_format.h"
 #include "snapllm/model_routes.h"
 #include "snapllm/server_security.h"
@@ -157,6 +158,17 @@ std::string checked(const std::string& part, const std::string& content, const f
         if (!stored) throw Failure(problem);
         return *stored;
     }
+    if (part == "audit_forwarding") {
+        std::string problem;
+        std::optional<std::string> stored;
+        try {
+            stored = audit_forward::write(audit_forward::read(content, secrets), secrets, problem);
+        } catch (const std::exception&) {
+            throw invalid;
+        }
+        if (!stored) throw Failure(problem);
+        return *stored;
+    }
     if (part == "tool_servers") {
         std::string problem;
         std::optional<std::string> stored;
@@ -202,7 +214,7 @@ Backup::~Backup() {
 
 std::optional<size_t> Backup::count(const std::string& part) const {
     const auto found = parts.find(part);
-    if (found == parts.end() || part == "settings" || part == "traces") return std::nullopt;
+    if (found == parts.end() || part == "settings" || part == "traces" || part == "audit_forwarding") return std::nullopt;
     const json content = json::parse(found->second, nullptr, false);
     const char* list = part == "usage" ? "rows" : part == "sign_on" ? "people" : part == "document_keys" ? "keys"
                      : part == "alerts" ? "webhooks" : part == "guardrails" ? "words" : part.c_str();
@@ -259,6 +271,13 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
                 }
                 content = traces::write_plain(settings);
             }
+            if (part == "audit_forwarding") {
+                const auto settings = audit_forward::read(content, secrets);
+                if (!settings.unreadable_headers.empty()) {
+                    throw Failure("The headers for the audit log cannot be decrypted. Enter them again first.");
+                }
+                content = audit_forward::write_plain(settings);
+            }
             if (part == "tool_servers") {
                 const auto servers = tool_servers_file::read(content, secrets);
                 for (const auto& server : servers) {
@@ -290,7 +309,7 @@ std::optional<std::string> create(const fs::path& config_file, encryption::Secre
     } catch (const Failure& failure) {
         error = failure.what();
     } catch (const std::exception&) {
-        error = "servers.json, tool_servers.json, sign_on.json, alerts.json, traces.json or document_keys.json is damaged";  // Only reading them throws something else
+        error = "servers.json, tool_servers.json, sign_on.json, alerts.json, traces.json, audit_forwarding.json or document_keys.json is damaged";  // Only reading them throws something else
     }
     return std::nullopt;
 }

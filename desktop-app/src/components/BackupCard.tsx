@@ -21,6 +21,7 @@ const PARTS: Record<BackupPart, { label: string; note: string; unit?: [string, s
   guardrails: { label: 'Guardrails', note: 'Replaces the current rules and words.', unit: ['word', 'words'] },
   alerts: { label: 'Alerts', note: 'Webhooks with their addresses.', unit: ['webhook', 'webhooks'] },
   traces: { label: 'Traces', note: 'Address of the monitoring tool, with its headers.' },
+  audit_forwarding: { label: 'Copies of the audit log', note: 'Where they are sent, with the headers. Not the log itself.' },
   document_keys: { label: 'Key for documents', note: 'Opens copied documents and contexts. Those that are here stay readable.' },
 };
 

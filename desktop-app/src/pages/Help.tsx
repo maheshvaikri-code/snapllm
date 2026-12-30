@@ -149,6 +149,11 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         link: { path: '/metrics', label: 'Open Metrics' },
       },
       {
+        title: 'Keep the audit log safe',
+        lines: ['SnapLLM can copy each new entry of the audit log to Splunk, Elasticsearch, Grafana Loki or another program.'],
+        link: { path: '/audit', label: 'Open Audit Log' },
+      },
+      {
         title: 'Use other servers and the cloud',
         lines: [
           'Connect other SnapLLM, vLLM, SGLang or Ollama servers, or cloud providers.',

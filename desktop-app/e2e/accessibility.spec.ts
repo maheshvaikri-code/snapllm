@@ -69,6 +69,11 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
       enabled: true, url: 'http://localhost:4318', percent: 100, headers: ['X-Key'], headers_unreadable: false, sends_to: 'http://localhost:4318/v1/traces',
       last_success: 1770000000, problem: 'No connection', waiting: 2, sent: 40, dropped: 1, https_supported: false,
     }],
+    [/\/api\/v1\/audit\/forwarding$/, {
+      enabled: true, format: 'splunk', url: 'https://splunk.example.com:8088', headers: ['Authorization'], headers_unreadable: false,
+      sends_to: 'https://splunk.example.com:8088/services/collector/event', last_success: 1770000000, problem: 'No connection', waiting: 2, sent: 40, lost: 1,
+      https_supported: false,
+    }],
     [/\/api\/v1\/teams$/, { teams: [{
       id: 't1', name: 'Support', enabled: false, keys: 1, created_at: 1, allowed_models: [], requests_per_minute: 0, tokens_per_day: 1000,
       tokens_per_month: 0, allow_cloud: true, cost_per_month: 5, today: { ...none, total_tokens: 900 }, this_month: { ...none, cost: 1 },
@@ -118,7 +123,7 @@ for (const theme of ['light', 'dark'] as const) {
 test('dialogs are accessible, keep the keyboard inside and return it', async ({ page }) => {
   await connect(page);
   const dialogs: Array<[string, RegExp]> = [
-    ['/keys', /New key/], ['/keys', /Renew My app/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/routes', /New route/], ['/servers', /Connect server/], ['/tools', /Connect tools/], ['/models', /Load Model/],
+    ['/keys', /New key/], ['/keys', /Renew My app/], ['/teams', /New team/], ['/alerts', /Add webhook/], ['/metrics', /Change traces/], ['/audit', /Change place/], ['/routes', /New route/], ['/servers', /Connect server/], ['/tools', /Connect tools/], ['/models', /Load Model/],
     ['/keys', /Search \(⌘K\)/], ['/keys', /Choose a model|Switch model/],
   ];
   const found: string[] = [];

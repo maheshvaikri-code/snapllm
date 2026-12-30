@@ -674,6 +674,7 @@ curl -X POST http://localhost:6930/api/v1/alerts/webhooks \
 | `servers` | `server.offline`, `server.online` | A connected server has not answered for a minute, or answers again |
 | `errors` | `requests.failing` | 10 requests to models failed within 10 minutes. Refused requests and full queues do not count. At most once per hour |
 | `security` | `access.many_wrong_keys` | An address sent more than 20 wrong API keys in a minute. At most once in 10 minutes |
+| `security` | `audit.not_forwarded`, `audit.forwarded` | [Copies of the audit log](#copies-in-another-place) could not be sent for 5 minutes, or are sent again |
 | `security` | `access.key_from_wrong_address` | An API key was used from an address where it is not allowed. At most once an hour for each key |
 
 ```mermaid
@@ -787,9 +788,64 @@ curl http://localhost:6930/api/v1/audit/check -H "Authorization: Bearer $SNAPLLM
 - **Whoever can read the encryption key can also write entries that look right.** Keep it apart from the log with
   `SNAPLLM_ENCRYPTION_KEY_FILE` if others can open the config folder.
 - **Two things need a second place.** Somebody can replace the log as a whole, state included, and it then looks new. And after a
-  crash of SnapLLM, the end can be cut off unnoticed. So export the log regularly to another computer, or note `protected_since`
+  crash of SnapLLM, the end can be cut off unnoticed. So send [copies](#copies-in-another-place) to another computer, or note `protected_since`
   and `last_number` there: the first must stay the same, and the second must never be smaller. Used tools are a log of their
   own, with their own numbers.
+
+#### Copies in Another Place
+
+SnapLLM can send each new entry to a program that collects logs. Whoever changes the log on this computer then cannot hide it there. Set it up on
+the page **Audit Log**, or:
+
+```bash
+curl -X POST http://localhost:6930/api/v1/audit/forwarding \
+  -H "Authorization: Bearer $SNAPLLM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "format": "splunk", "url": "https://splunk.example.com:8088",
+       "headers": {"Authorization": "Splunk token-of-the-collector"}}'
+```
+
+| `format` | For | Path, if the address has none | Usual header |
+|---|---|---|---|
+| `opentelemetry` | OpenTelemetry Collector and others with OTLP over HTTP and JSON. Grafana Loki 3 with the path `/otlp/v1/logs` | `/v1/logs` | `Authorization: Bearer ...` |
+| `splunk` | HTTP Event Collector of Splunk | `/services/collector/event` | `Authorization: Splunk ...` |
+| `elasticsearch` | Elasticsearch, OpenSearch. The path is the index; `/_bulk` is added | `/logs-snapllm-default` | `Authorization: ApiKey ...` |
+| `json` | Vector, Fluent Bit, Logstash or your own program. A list of entries | | |
+
+```mermaid
+sequenceDiagram
+    participant Admin
+    participant Snap as SnapLLM
+    participant Log as audit.log
+    participant Place as Other place
+    Admin->>Snap: Change a key
+    Snap->>Log: Entry 42, with a checksum
+    Snap-->>Admin: Done
+    Note over Snap: Within about a second
+    Snap->>Place: Entry 42
+    Place-->>Snap: Stored
+    Snap->>Snap: Write down that 42 has arrived
+    Note over Snap,Place: Without an answer: again after 5 seconds,<br/>then less often, up to every 2 minutes
+```
+
+- **Nothing is lost while the other place is away** or SnapLLM restarts: entries wait in the log. It keeps five files of 5 MB, and only what is
+  older than that is gone. An [alert](#alerts) tells after 5 minutes.
+- **An entry can arrive twice,** for example after a broken connection. `log` (`changes` or `tools`), `series` and `number` are then the same. Elasticsearch
+  stores it once. **A gap in the numbers** means that entries were changed or removed before they were sent; they count as `lost`.
+- **It begins with the next entry** after the setup. For older ones, use `format=csv`. While it is off, entries wait too, and are sent when it is on again.
+- **When it is turned off, goes to another address or gets other headers,** the old place gets the entry `audit_forwarding.end` first, with who did it. If the settings were
+  changed in the file or restored from a backup, the log has `audit_forwarding.changed_outside` after the next start.
+- **Refused:** SnapLLM tries again also after a wrong token (401, 403) or address (404), until the settings are right. Only if the other place accepts some entries
+  and refuses others are the refused ones given up, and count as `lost`. Loki, for example, refuses entries that are older than its limit. To find out, SnapLLM may send
+  `audit_forwarding.probe`.
+- **What is sent:** the same as in the log, with the name of the person or key, the name of this computer, and the version of SnapLLM. No keys, prompts or
+  replies. In Elasticsearch, fields have the names of the Elastic Common Schema, such as `event.action` and `user.name`.
+- **Headers** are stored encrypted and only their names are shown. They are needed again when the address changes to another server. **Use a token
+  that can only add entries,** in Elasticsearch one with the privileges `create_doc` and `auto_configure` for the index: with more rights, somebody on this computer could delete the copies.
+- **`GET /api/v1/audit/forwarding`** shows how many were `sent`, are `waiting` or `lost`, and the last `problem`. Prometheus gets the same as
+  `snapllm_audit_entries_...`. **`POST /api/v1/audit/forwarding/test`** sends a test.
+- **Let the other place notice silence.** Somebody who controls this computer can stop SnapLLM or cut the connection.
+- Tested with simulated servers. Reports about real ones are welcome.
 
 After 20 wrong keys in a minute, an address gets status 429 for further wrong keys. A
 correct key always works, so nobody can lock out users who share an address.
@@ -1010,7 +1066,7 @@ the internet, and SnapLLM cannot detect that.
 ## Backup and Restore
 
 A backup is one file with the settings, named API keys, routes, servers and tool servers with their keys,
-single sign-on, webhooks, the address for traces, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
+single sign-on, webhooks, the addresses for traces and copies of the audit log, usage, and the key for documents and contexts. It is encrypted with a passphrase of at least 12 characters. **Without the
 passphrase it cannot be opened by anyone.** Create and restore backups in Settings, or:
 
 ```bash
@@ -1030,7 +1086,7 @@ curl -X POST http://localhost:6930/api/v1/backup \
 
 `POST /api/v1/backup/check` with `backup` (the text of the file) and `passphrase` shows
 what is in a backup. `POST /api/v1/backup/restore` restores it; `parts` can limit it to
-some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts`, `guardrails`, `traces` and `document_keys`.
+some of `settings`, `keys`, `routes`, `servers`, `sign_on`, `usage`, `alerts`, `guardrails`, `traces`, `audit_forwarding` and `document_keys`.
 
 - **Not in a backup:** models, contexts, documents, the audit log, the admin API key and the
   encryption key.

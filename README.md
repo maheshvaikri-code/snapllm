@@ -75,6 +75,7 @@ flowchart LR
     end
 
     alerts -. "signed webhooks" .-> chatapps["Slack, Discord, Teams,<br/>your program"]
+    records -. "audit log, if on" .-> siem["Splunk, Elasticsearch,<br/>Grafana Loki"]
     records -. "traces, if on" .-> tools["Jaeger, Grafana,<br/>OpenTelemetry"]
     toolgate --> mcp["MCP servers<br/>files, calendars, databases"]
     engine --> hw["Your GPU or CPU<br/>CUDA, Metal"]
@@ -151,6 +152,7 @@ until an admin allows them.
 | **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
 | **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
 | **Audit log** (new) | Who changed what, and attempts with wrong keys. Search it, export it as CSV, and check whether somebody changed the log itself. [Details](DEVELOPER_GUIDE.md#audit-log) |
+| **Copies of the audit log** (new) | Each new entry goes to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry or your own program. While that is away, entries wait, also over a restart. [Details](DEVELOPER_GUIDE.md#copies-in-another-place) |
 | **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
 | **Traces** (new) | Jaeger, Grafana and other tools with OpenTelemetry show how long each request took and which models were tried, without prompts and replies. [Details](DEVELOPER_GUIDE.md#traces) |
 | **Encryption** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
@@ -998,6 +1000,7 @@ prices and monthly budgets. They are off by default, and each API key needs perm
 | POST, DELETE | `/api/v1/alerts/webhooks`, `/api/v1/alerts/webhooks/{id}` | Add, change or delete a webhook; `/test` at the end sends a test |
 | GET | `/api/v1/audit` | Who changed what, and wrong API keys, with search and CSV |
 | GET | `/api/v1/audit/check` | Whether [the log itself was changed](DEVELOPER_GUIDE.md#audit-log) |
+| GET, POST | `/api/v1/audit/forwarding` | Where [copies of new entries](DEVELOPER_GUIDE.md#copies-in-another-place) are sent; `/test` at the end sends a test |
 | GET | `/api/v1/metrics` | Counters for Prometheus |
 | POST | `/api/v1/backup`, `/api/v1/backup/check`, `/api/v1/backup/restore` | Make, check or restore an encrypted [backup](DEVELOPER_GUIDE.md#backup-and-restore) |
 

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -31,6 +32,9 @@ struct AuditEntry {
     std::string request_id;
     int status = 0;            ///< HTTP status; 400 and above means nothing was changed
 };
+
+/// Now, as in the entries.
+std::string audit_time();
 
 /// What a check of the log found.
 struct AuditProblem {
@@ -73,6 +77,24 @@ public:
     using KeySource = std::function<std::optional<encryption::Key>(bool create, std::string& error)>;
     using Filter = std::function<bool(const AuditEntry&)>;
 
+    /// The last entry that somebody has.
+    struct Position {
+        std::string series;
+        uint64_t number = 0;
+        bool operator==(const Position& other) const { return series == other.series && number == other.number; }
+    };
+    struct Kept {
+        AuditEntry entry;
+        std::string series;
+        uint64_t number = 0;
+    };
+    struct Following {
+        std::vector<Kept> entries;   ///< The oldest first
+        Position end;                ///< After them
+        uint64_t missing = 0;        ///< Were removed, changed or not written, so nobody can have them any more
+        bool no_key = false;         ///< Nothing can be read
+    };
+
     explicit AuditLog(std::filesystem::path path, KeySource key = {}, uintmax_t max_file_bytes = 5 * 1024 * 1024);
     ~AuditLog();
     AuditLog(const AuditLog&) = delete;
@@ -85,7 +107,17 @@ public:
     static std::vector<AuditEntry> latest_of(const AuditLog& a, const AuditLog& b, size_t count, const Filter& fits = {});
     AuditCheck check() const;
 
+    /// The entries after a position, for a copy elsewhere. Only those with a good checksum. An empty
+    /// position, or one that this log cannot have given, stands for the beginning.
+    Following after(const Position& position, size_t count) const;
+    /// The last entry, or an empty position.
+    Position end() const;
+    /// Called after each new entry. Set it before other threads use the log.
+    void on_add(std::function<void()> listener) { listener_ = std::move(listener); }
+
 private:
+    static constexpr size_t kRecent = 1000;
+
     struct State {
         std::string series;          ///< Entries with the same one are numbered together
         std::string since;
@@ -105,6 +137,9 @@ private:
     void save_state();
     void begin();
     void start_new_file();
+    bool write(AuditEntry entry);
+    std::optional<Kept> latest_kept() const;
+    Position last_position() const;
 
     std::filesystem::path path_;
     KeySource key_;
@@ -116,6 +151,9 @@ private:
     State state_;
     bool state_saved_ = false;
     bool torn_ = true;           ///< The file may end in the middle of a line
+    std::deque<Kept> recent_;    ///< Since the start, also those that could not be written
+    mutable std::optional<Position> found_end_;  ///< Until this log is started
+    std::function<void()> listener_;
 };
 
 /// Counts wrong API keys per client address and minute. A correct key is never held
