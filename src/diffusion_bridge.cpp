@@ -561,6 +561,7 @@ void DiffusionBridge::add(const DiffusionModelInfo& info, sd_ctx_t* context) {
     std::lock_guard<std::mutex> lock(models_mutex_);
     model_contexts_[info.name] = context;
     model_info_[info.name] = info;
+    model_info_[info.name].on_gpu = sd_uses_gpu(context);
 }
 
 void DiffusionBridge::unload_model(const std::string& model_name) {

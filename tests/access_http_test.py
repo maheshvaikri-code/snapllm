@@ -4117,6 +4117,17 @@ def check_gpu_options(binary, home, model):
             status, reply, _ = server.call("POST", "/api/v1/models/load", {
                 "model_id": "small", "file_path": str(models / "small.gguf"), **more}, ADMIN)
             check(status == 201, "load with " + name, reply)
+            gpu = server.call("GET", "/api/v1/server/metrics", key=ADMIN)[1]["gpu"]
+            loaded = server.call("GET", "/api/v1/models", key=ADMIN)[1]["models"][0]
+            layers = loaded["layers"]
+            on_gpu = 0 if not gpu["devices"] else {"layers": 2, "request": 0}.get(name, layers)
+            check((loaded["gpu_layers"], loaded["device"], loaded["in_memory"]) == (on_gpu, "gpu" if on_gpu else "cpu", True),
+                  "says where the model is: " + name, (loaded, gpu))
+            check(layers > 2 and (gpu["support"] or not gpu["devices"]), "layers and support", (loaded, gpu))
+            for device in gpu["devices"]:
+                check(device["name"] and (device["total_mb"] is None or 0 <= device["free_mb"] <= device["total_mb"]), "memory of a GPU", device)
+            text = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
+            check(("snapllm_gpu_memory_bytes{" in text) == any(device["total_mb"] for device in gpu["devices"]), "GPU memory for Prometheus", gpu)
         finally:
             server.stop()
         log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")

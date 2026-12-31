@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "snapllm/gpu_offload.h"
 #include "snapllm/audio_request.h"
 
 #include <functional>
@@ -29,7 +30,7 @@ public:
     struct Model {
         std::string name;
         SpeechKind kind = SpeechKind::Listens;
-        bool on_gpu = false;
+        ModelPlacement placement;
     };
     struct Result {
         std::string error;                              ///< Empty on success

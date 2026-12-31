@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "snapllm/gpu_offload.h"
 #include "vpid_workspace.h"
 #include "cache_precision.h"
 #include "chat_message.h"
@@ -323,6 +324,9 @@ public:
      */
     size_t get_gpu_memory_total() const;
 
+    /// Where a loaded model is, or nothing if it is not known.
+    std::optional<ModelPlacement> placement(const std::string& model_name) const;
+
     /// What the chat models leave of the budget, or nothing without one. 0 stands for the budget of the
     /// models loaded so far. A model that is about to be replaced does not count.
     std::optional<size_t> vram_budget_left_mb(size_t budget_mb = 0, const std::string& replaced = "") const;
@@ -547,6 +551,7 @@ private:
     model_lifecycle::ContextLifetimeTracker context_lifetimes_;
 
     // GPU memory management - Smart VRAM budgeting
+    std::unordered_map<std::string, ModelPlacement> placements_;  // Also of models that made room for others
     std::unordered_map<std::string, size_t> model_vram_usage_;  // model_name -> VRAM in MB
     size_t total_vram_used_ = 0;  // Current total VRAM usage in MB
     std::atomic<CachePrecision> cache_precision_{CachePrecision::FP8};

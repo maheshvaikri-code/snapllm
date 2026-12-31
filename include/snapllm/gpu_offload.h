@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace snapllm {
 
@@ -44,6 +45,19 @@ inline std::size_t layers_mb(std::size_t model_mb, int layers, int layer_count) 
     return (model_mb * used + all - 1) / all;
 }
 
+/// Where a loaded model is. The output counts as one more layer.
+struct ModelPlacement {
+    int gpu_layers = 0;
+    int layers = 0;
+    bool in_memory = true;  // False after it made room for another one, until its next use
+};
+
+struct GpuDevice {
+    std::string name;
+    std::size_t free_mb = 0;
+    std::size_t total_mb = 0;  // 0 if it did not tell
+};
+
 struct GpuMemory {
     std::size_t free_mb = 0;
     std::size_t usable_mb = 0;       // Free, without what each GPU keeps for conversations
@@ -51,6 +65,7 @@ struct GpuMemory {
     std::size_t first_total_mb = 0;  // Of the first GPU, which image models use alone
     bool reported = true;            // False if a GPU did not tell, so its numbers are assumed
     std::string name;
+    std::vector<GpuDevice> devices;
 };
 
 /**
@@ -62,6 +77,15 @@ GpuMemory detect_gpu_memory();
 
 /// The same with at most what is left of a budget. The budget counts alone if a GPU did not tell its memory.
 GpuMemory gpu_memory_within(std::optional<std::size_t> budget_left_mb);
+
+/// The same, asked at most every two seconds, for pages and programs that look often.
+GpuMemory recent_gpu_memory();
+
+/// The kind of GPU that this build is for, such as CUDA, or nothing if it only uses the CPU.
+std::string gpu_support();
+
+/// Where the layers of a model went that was loaded with this number for the GPU.
+ModelPlacement placement_of(int gpu_layers, int layers_without_output);
 
 /// Layers for a model whose second file, for pictures or sound, goes on the GPU as a whole.
 /// All of them without a GPU, where the number means nothing.

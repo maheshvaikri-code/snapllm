@@ -49,6 +49,7 @@ struct DiffusionModelInfo {
     ImageSize default_size;
     size_t vram_usage_mb = 0;
     bool is_loaded = false;
+    bool on_gpu = false;
     bool is_video_model = false;
 };
 

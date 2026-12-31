@@ -622,6 +622,7 @@ and alerts to start from.
 | `snapllm_inferences_active`, `_waiting`, `_limit` | Requests that local models work on, that wait, and the maximum |
 | `snapllm_model_requests_total`, `_input_tokens_total`, `_cached_tokens_total`, `_output_tokens_total`, `_cost_dollars_total` | Use by `model` |
 | `snapllm_model_in_progress`, `snapllm_model_loaded` | Current state by `model` |
+| `snapllm_gpu_memory_bytes` | Memory by `gpu`, `name` and `state` (`free` or `used`). Missing without a GPU |
 | `snapllm_server_up`, `_paused`, `_chats` | Connected servers, by `server` |
 | `snapllm_provider_month_cost_dollars`, `_budget_dollars` | Cloud providers, by `server` |
 | `snapllm_team_month_tokens`, `_token_limit`, `_cost_dollars`, `_budget_dollars` | Use and limits of [teams](#teams) this month, by `team` |

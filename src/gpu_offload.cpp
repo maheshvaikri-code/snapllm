@@ -2,11 +2,14 @@
 
 #include "ggml-backend.h"
 #include "gguf.h"
+#include "llama.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <vector>
 
 namespace snapllm {
@@ -18,6 +21,8 @@ GpuMemory detect_gpu_memory() {
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        const std::string name = ggml_backend_dev_description(device);
+        memory.devices.push_back({name, 0, total_bytes / bytes_per_mb});
         if (total_bytes == 0) {  // The driver did not tell
             free_bytes = total_bytes = kUnknownGpuMb * bytes_per_mb;
             memory.reported = false;
@@ -27,9 +32,10 @@ GpuMemory detect_gpu_memory() {
         free_bytes = free_bytes > SIZE_MAX / 2 ? 0 : std::min(free_bytes, total_bytes);
         memory.total_mb += total_bytes / bytes_per_mb;
         if (memory.first_total_mb == 0) memory.first_total_mb = memory.total_mb;
+        if (memory.devices.back().total_mb > 0) memory.devices.back().free_mb = free_bytes / bytes_per_mb;
         memory.free_mb += free_bytes / bytes_per_mb;
         memory.usable_mb += usable_gpu_mb(free_bytes / bytes_per_mb);
-        memory.name += (memory.name.empty() ? "" : " + ") + std::string(ggml_backend_dev_description(device));
+        memory.name += (memory.name.empty() ? "" : " + ") + name;
     };
     const auto id_of = [](ggml_backend_dev_t device) {
         ggml_backend_dev_props props{};
@@ -57,6 +63,34 @@ GpuMemory detect_gpu_memory() {
     }
     for (const auto device : dedicated.empty() ? integrated : dedicated) add(device);
     return memory;
+}
+
+GpuMemory recent_gpu_memory() {
+    static std::mutex mutex;
+    static GpuMemory memory;
+    static std::chrono::steady_clock::time_point asked;
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (asked == std::chrono::steady_clock::time_point{} || now - asked > std::chrono::seconds(2)) {
+        memory = detect_gpu_memory();
+        asked = now;
+    }
+    return memory;
+}
+
+std::string gpu_support() {
+    for (std::size_t i = 0; i < ggml_backend_reg_count(); ++i) {
+        const std::string name = ggml_backend_reg_name(ggml_backend_reg_get(i));
+        if (name == "MTL" || name == "Metal") return "Metal";
+        if (name == "CUDA" || name == "Vulkan" || name == "ROCm") return name;
+    }
+    return "";
+}
+
+ModelPlacement placement_of(int gpu_layers, int layers_without_output) {
+    const int layers = std::max(layers_without_output, 0) + 1;
+    if (!llama_supports_gpu_offload()) return {0, layers};
+    return {gpu_layers < 0 ? layers : std::min(gpu_layers, layers), layers};
 }
 
 GpuMemory gpu_memory_within(std::optional<std::size_t> budget_left_mb) {
