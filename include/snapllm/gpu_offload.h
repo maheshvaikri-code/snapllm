@@ -37,13 +37,13 @@ inline int layers_that_fit(std::size_t model_mb, std::size_t usable_mb, int laye
         return kAllGpuLayers;
     }
     const double share = static_cast<double>(usable_mb) / static_cast<double>(model_mb);
-    return static_cast<int>(share * std::max(layer_count, 0));
+    return static_cast<int>(share * (std::max)(layer_count, 0));
 }
 
 /// What so many layers of a model take. The output counts as one more layer, as in llama.cpp.
 inline std::size_t layers_mb(std::size_t model_mb, int layers, int layer_count) {
-    const std::size_t all = static_cast<std::size_t>(std::max(layer_count, 0)) + 1;
-    const std::size_t used = std::min(static_cast<std::size_t>(std::max(layers, 0)), all);
+    const std::size_t all = static_cast<std::size_t>((std::max)(layer_count, 0)) + 1;
+    const std::size_t used = (std::min)(static_cast<std::size_t>((std::max)(layers, 0)), all);
     return (model_mb * used + all - 1) / all;
 }
 
