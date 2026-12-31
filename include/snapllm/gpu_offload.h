@@ -1,6 +1,6 @@
 /**
  * @file gpu_offload.h
- * @brief Chooses how much of a model to place on a GPU of Apple, or on one that is used through Vulkan or ROCm
+ * @brief Chooses how much of a model to place on the GPU
  */
 
 #pragma once
@@ -13,6 +13,9 @@ namespace snapllm {
 
 /// Passed to llama.cpp to put every layer, and the output layer, on the GPU.
 constexpr int kAllGpuLayers = 999;
+
+/// Assumed for a GPU that does not report its memory.
+constexpr std::size_t kUnknownGpuMb = 7000;
 
 /**
  * Layers of a model that fit in the GPU memory that is free right now.
@@ -32,21 +35,21 @@ inline int layers_that_fit(std::size_t model_mb, std::size_t free_mb, int layer_
 
 struct GpuMemory {
     std::size_t free_mb = 0;
-    std::size_t total_mb = 0;  // 0 when it could not be detected
+    std::size_t total_mb = 0;        // 0 without a GPU
+    std::size_t first_total_mb = 0;  // Of the first GPU, which image models use alone
     std::string name;
 };
 
 /**
- * GPU memory as reported by Metal, Vulkan or ROCm, of the GPUs that llama.cpp uses: all dedicated ones, or
+ * GPU memory as reported by CUDA, Metal, Vulkan or ROCm, of the GPUs that llama.cpp uses: all dedicated ones, or
  * else the integrated ones. For GPUs that share the memory of the computer, the total is what the
  * system recommends, not the size of installed RAM.
- * Always empty with CUDA, which keeps its existing defaults.
  */
 GpuMemory detect_gpu_memory();
 
 /// Layers for a model whose second file, for pictures or sound, goes on the GPU as a whole.
-/// All of them if the memory of the GPU is not known.
-int automatic_gpu_layers(const std::string& path, const std::string& companion_path);
+/// All of them without a GPU, where the number means nothing. A budget replaces what the GPU says.
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path, std::size_t budget_mb = 0);
 
 /// Number of layers recorded in a GGUF file, or 32 if it cannot be read.
 int gguf_layer_count(const std::string& path);

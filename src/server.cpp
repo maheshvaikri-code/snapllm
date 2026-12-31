@@ -21,6 +21,7 @@
 #endif
 
 #include "snapllm/cpu_threads.h"
+#include "snapllm/gpu_offload.h"
 #include "snapllm/server.h"
 #include "snapllm/conversation.h"
 #include "snapllm/json_input.h"
@@ -898,6 +899,9 @@ SnapLLMServer::~SnapLLMServer() {
     audit_forwarder_->stop();  // After everything that writes to the log
 #ifdef SNAPLLM_HAS_MULTIMODAL
     get_multimodal_bridge()->unload();  // At the end of the program the graphics library may be gone first
+#endif
+#ifdef SNAPLLM_HAS_DIFFUSION
+    get_diffusion_bridge(config_.workspace_root)->unload_all();
 #endif
 }
 
@@ -5342,6 +5346,7 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             send_error(res, validation_error);
             return;
         }
+        if (requested_gpu_layers < 0) requested_gpu_layers = config_.gpu_layers;
         if (!fs::exists(path)) {
             send_error(res, "Model file not found: " + path, "not_found", 404);
             return;
@@ -5523,6 +5528,9 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                     send_error(res, validation_error);
                     return;
                 }
+                if (multimodal_gpu_layers < 0) {
+                    multimodal_gpu_layers = automatic_gpu_layers(path, mmproj_path, config_.vram_budget_mb);
+                }
                 mm_config.n_gpu_layers = multimodal_gpu_layers;
                 mm_config.ctx_size = multimodal_context_size;
                 mm_config.n_threads = multimodal_threads;
@@ -5542,9 +5550,11 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
             {
                 LogLine() << "[Server] Routing to ModelManager (llama.cpp)..." << std::endl;
                 // Regular LLM models go through ModelManager
+                GPUConfig gpu_config = GPUConfig::with_layers(requested_gpu_layers);
+                gpu_config.vram_budget_mb = config_.vram_budget_mb;
                 success = manager_->load_model(
                     name, path, false, DomainType::General,
-                    GPUConfig::with_layers(requested_gpu_layers));
+                    gpu_config);
                 loaded_as_text = success;
             }
         }
@@ -5633,7 +5643,9 @@ void SnapLLMServer::load_speech_model(const SpeechFiles& files, SpeechKind kind,
     const InferenceGateGuard gate_guard(true, [&] { release_inference_gate(files.name); });
     const auto start = std::chrono::steady_clock::now();
     manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
-    error = speech_->load(files.name, files.path, files.projector_path, gpu_layers, inference_threads(threads));
+    const int layers = gpu_layers < 0
+        ? automatic_gpu_layers(files.path, files.projector_path, config_.vram_budget_mb) : gpu_layers;
+    error = speech_->load(files.name, files.path, files.projector_path, layers, inference_threads(threads));
     if (!error.empty()) {
         LogLine(std::cerr) << "[Server] Speech model '" << files.name << "': " << error << std::endl;
         send_error(res, error, "load_failed", 422);

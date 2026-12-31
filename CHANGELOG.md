@@ -33,6 +33,11 @@
 - The desktop app also connects to a server on its computer that uses `https://`.
 - Send new entries of the audit log to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry collectors or other programs. While
   the other place is away, entries wait in the log. Set it up on the Audit Log page.
+- Use all of the memory of NVIDIA GPUs. SnapLLM assumed 7 GB for each of them: large GPUs were partly unused, and small ones could run out
+  of memory. It now asks the GPU, as on a Mac. Image models of more than 6 GB, such as SDXL, can be used on GPUs with enough memory.
+- `--gpu-layers` and `--vram-budget` also count for models that are loaded in the web UI or with the API. They were ignored there.
+  The budget now counts the layers of the model. It assumed 32, and put at least 8 on the GPU even if they did not fit.
+- On a Mac, SnapLLM no longer crashes when it stops after it has made pictures.
 - Use GPUs of AMD and Intel, through Vulkan: with `-DSNAPLLM_VULKAN=ON`, or the new downloads with `vulkan` in their name.
 - Use GPUs of AMD on Linux through ROCm, with `-DSNAPLLM_ROCM=ON` or `docker-compose.rocm.yml`. This has not run on a real GPU yet.
 - Add SCIM: login providers such as Okta and Microsoft Entra report who has left. These people lose their sessions and personal keys

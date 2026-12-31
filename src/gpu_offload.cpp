@@ -12,13 +12,14 @@ namespace snapllm {
 
 GpuMemory detect_gpu_memory() {
     GpuMemory memory;
-#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN) || defined(SNAPLLM_HAS_ROCM)
     constexpr std::size_t bytes_per_mb = 1024U * 1024U;
     const auto add = [&](ggml_backend_dev_t device) {
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        if (total_bytes == 0) free_bytes = total_bytes = kUnknownGpuMb * bytes_per_mb;  // The driver did not tell
         memory.total_mb += total_bytes / bytes_per_mb;
+        if (memory.first_total_mb == 0) memory.first_total_mb = memory.total_mb;
         // ggml subtracts without a check, so the result wraps when over-allocated
         memory.free_mb += free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
         memory.name += (memory.name.empty() ? "" : " + ") + std::string(ggml_backend_dev_description(device));
@@ -48,7 +49,6 @@ GpuMemory detect_gpu_memory() {
         }
     }
     for (const auto device : dedicated.empty() ? integrated : dedicated) add(device);
-#endif
     return memory;
 }
 
@@ -72,8 +72,10 @@ int gguf_layer_count(const std::string& path) {
     return layers;
 }
 
-int automatic_gpu_layers(const std::string& path, const std::string& companion_path) {
-    const GpuMemory gpu = detect_gpu_memory();
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path, std::size_t budget_mb) {
+    GpuMemory gpu;
+    if (budget_mb > 0) gpu.free_mb = gpu.total_mb = budget_mb;
+    else gpu = detect_gpu_memory();
     if (gpu.total_mb == 0) return kAllGpuLayers;
     const auto size_mb = [](const std::string& file) -> std::size_t {
         std::error_code error;

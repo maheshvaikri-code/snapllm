@@ -9,7 +9,7 @@ either CUDA or Vulkan.
 
 - **One way for many GPUs.** ROCm and SYCL each work with the GPUs of one company and need large packages. Vulkan is part of the graphics driver.
 - **A separate download.** The program needs the Vulkan loader of the system to start. The `cpu` download must work on every computer.
-- **The GPU is asked for its memory.** With CUDA, SnapLLM still assumes 7 GB unless a budget is set. That would be wrong for most GPUs here.
+- **The GPU is asked for its memory.** A fixed size would be wrong for most GPUs. Since ADR 030, this is so with CUDA too.
   Graphics cards count together, because llama.cpp divides a model between them. The graphics of the processor count only without a card, as in llama.cpp.
   Vision and speech models are divided in the same way, after their second file, which goes on the GPU as a whole.
 - **Image models use the GPU only if they fit.** Vulkan has no fallback to the memory of the computer. An image model needs its size and 2 GB more; otherwise the CPU is used.

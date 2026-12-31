@@ -104,7 +104,7 @@ until an admin allows them.
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
 | **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba (new) |
-| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new) or ROCm (new, AMD on Linux), Apple Silicon with Metal, or the CPU. A chat model that does not fit into GPU memory runs partly on the CPU |
+| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new) or ROCm (new, AMD on Linux), Apple Silicon with Metal, or the CPU. SnapLLM asks the GPU how much memory is free. A chat model that does not fit runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
 | **Pictures in chats** (new) | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |

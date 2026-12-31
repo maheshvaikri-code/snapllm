@@ -4101,6 +4101,27 @@ def check_start_and_stop(binary, home):
         check(code == 1 and "with --port" in said, "the port of another program", (code, said[-300:]))
 
 
+def check_gpu_options(binary, home, model):
+    """What the command line says about the GPU is also true for models that are loaded later."""
+    for name, options, more, expected in (
+            ("layers", ("--gpu-layers", "2"), {}, "[GPU] Manual config: 2 layers"),
+            ("request", ("--gpu-layers", "2"), {"n_gpu_layers": 0}, "[GPU] Manual config: 0 layers"),
+            ("budget", ("--vram-budget", "4000"), {"strategy": "auto"}, "4000 of 4000 MB free, all layers")):
+        folder = home / ("gpu-" + name)
+        models = folder / "workspace" / "models"
+        models.mkdir(parents=True)
+        shutil.copyfile(model, models / "small.gguf")
+        server = Server(binary, folder, folder / "workspace", ADMIN, options=options)
+        try:
+            status, reply, _ = server.call("POST", "/api/v1/models/load", {
+                "model_id": "small", "file_path": str(models / "small.gguf"), **more}, ADMIN)
+            check(status == 201, "load with " + name, reply)
+        finally:
+            server.stop()
+        log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")
+        check(expected in log, "the GPU follows: " + name, [line for line in log.splitlines() if "[GPU]" in line])
+
+
 def check_https(binary, home):
     """SnapLLM answers https:// itself, and takes over renewed certificates."""
     folder = home / "https"
@@ -5637,6 +5658,8 @@ def main():
         check_speech(binary, home)
         check_tool_servers(binary, home)
         check_saved_replies(binary, home, model)
+        if model:
+            check_gpu_options(binary, home, model)
         check_pictures(binary, home, model)
         check_batches(binary, home, model)
         check_key_access(binary, home)

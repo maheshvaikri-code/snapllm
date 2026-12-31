@@ -93,10 +93,17 @@ int main() {
     check(layers_that_fit(20000, 12500, 40) == 20,
           "a model that does not fit is split in proportion");
     check(layers_that_fit(5000, 0, 36) == 0, "no free memory means no GPU layers");
+    // Before, 7 GB were assumed for each GPU of NVIDIA
+    check(layers_that_fit(4900, 3700, 36) == 21, "an 8B model is divided on a 4 GB GPU");
+    check(layers_that_fit(4900, 7200, 36) == kAllGpuLayers, "and fits on an 8 GB GPU");
+    check(layers_that_fit(18500, 23500, 64) == kAllGpuLayers, "a 32B model fits on a 24 GB GPU");
     check(snapllm::gguf_layer_count("missing.gguf") == 32,
           "an unreadable file uses the fallback layer count");
     const auto gpu = snapllm::detect_gpu_memory();
     check(gpu.free_mb <= gpu.total_mb, "free GPU memory never exceeds the total");
+    check(gpu.first_total_mb <= gpu.total_mb && (gpu.first_total_mb == 0) == (gpu.total_mb == 0) &&
+              gpu.name.empty() == (gpu.total_mb == 0),
+          "a GPU has a name and memory, or there is none");
 
     using snapllm::ChatMessageData;
     namespace chat = snapllm::chat;

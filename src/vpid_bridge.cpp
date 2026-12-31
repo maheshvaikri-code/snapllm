@@ -326,8 +326,7 @@ bool VPIDBridge::load_and_dequantize_model(
     llama_model_params model_params = llama_model_default_params();
     model_params.load_mode = LLAMA_LOAD_MODE_MMAP;  // OS page cache speeds up reloads of evicted models
 
-    // GPU LAYER ALLOCATION: Smart mode based on model size and VRAM
-    // Get model size to determine optimal GPU offload ratio
+    // How many layers go on the GPU: as set by the user, or as many as fit
     std::error_code size_error;
     const auto gguf_file_bytes =
         std::filesystem::file_size(gguf_path, size_error);
@@ -337,46 +336,35 @@ bool VPIDBridge::load_and_dequantize_model(
     }
     size_t model_size_mb = gguf_file_bytes / (1024 * 1024);
     
-    // GPU layer configuration - supports manual override or auto-detect
-    const size_t VRAM_MB = gpu_config.vram_budget_mb > 0 ? gpu_config.vram_budget_mb : 7000;  // Default RTX 4060 Laptop
     int n_gpu_layers;
-    // An explicit VRAM budget still wins over the detected memory
-    const GpuMemory gpu =
-        gpu_config.vram_budget_mb == 0 ? detect_gpu_memory() : GpuMemory{};
-    
     if (gpu_config.n_gpu_layers >= 0) {
-        // Manual override - user specified exact layers
         n_gpu_layers = gpu_config.n_gpu_layers;
         LogLine() << "  [GPU] Manual config: " << n_gpu_layers << " layers on GPU" << std::endl;
         if (n_gpu_layers == 0) {
             LogLine() << "  [GPU] CPU-only mode requested" << std::endl;
         }
-    } else if (gpu.total_mb > 0) {
-        n_gpu_layers = layers_that_fit(
-            model_size_mb, gpu.free_mb, gguf_layer_count(gguf_path));
-        LogLine() << "  [GPU] " << gpu.name << ": model " << model_size_mb << " MB, "
-                  << gpu.free_mb << " of " << gpu.total_mb << " MB free, "
-                  << (n_gpu_layers == kAllGpuLayers
-                          ? std::string("all") : std::to_string(n_gpu_layers))
-                  << " layers on GPU" << std::endl;
-    } else if (model_size_mb < VRAM_MB * 0.8) {
-        // Auto: Model fits comfortably in VRAM - use all layers
-        n_gpu_layers = 999;
-        LogLine() << "  [GPU] Full offload: Model fits in VRAM (" << model_size_mb << " MB < " << (VRAM_MB * 0.8) << " MB)" << std::endl;
     } else {
-        // Auto: Model is larger than VRAM - calculate optimal ratio like LMStudio
-        float offload_ratio = static_cast<float>(VRAM_MB * 0.85) / model_size_mb;
-        offload_ratio = std::min(1.0f, std::max(0.3f, offload_ratio));  // Clamp to 30%-100%
-        
-        // Estimate layers (assume 32 layers typical, will be auto-adjusted by llama.cpp)
-        n_gpu_layers = static_cast<int>(32 * offload_ratio);
-        n_gpu_layers = std::max(8, n_gpu_layers);  // At least 8 layers on GPU
-        
-        LogLine() << "  [GPU] Partial offload: Model (" << model_size_mb << " MB) > VRAM (" << VRAM_MB << " MB)" << std::endl;
-        LogLine() << "  [GPU] Offload ratio: " << (offload_ratio * 100) << "%" << std::endl;
-        LogLine() << "  [GPU] Target GPU layers: " << n_gpu_layers << std::endl;
+        GpuMemory gpu;
+        if (gpu_config.vram_budget_mb > 0) {  // Set by the user, so it wins over what the GPU says
+            std::lock_guard<std::mutex> lock(models_mutex_);
+            gpu.total_mb = gpu_config.vram_budget_mb;
+            gpu.free_mb = model_lifecycle::subtract_saturating(gpu.total_mb, total_vram_used_);
+            gpu.name = "Budget";
+        } else {
+            gpu = detect_gpu_memory();
+        }
+        if (gpu.total_mb == 0) {
+            n_gpu_layers = kAllGpuLayers;  // Means nothing without a GPU
+            LogLine() << "  [GPU] No GPU found, using the CPU" << std::endl;
+        } else {
+            n_gpu_layers = layers_that_fit(model_size_mb, gpu.free_mb, gguf_layer_count(gguf_path));
+            LogLine() << "  [GPU] " << gpu.name << ": model " << model_size_mb << " MB, "
+                      << gpu.free_mb << " of " << gpu.total_mb << " MB free, "
+                      << (n_gpu_layers == kAllGpuLayers ? std::string("all") : std::to_string(n_gpu_layers))
+                      << " layers on GPU" << std::endl;
+        }
     }
-    
+
     model_params.n_gpu_layers = n_gpu_layers;
 
     llama_model* model = llama_model_load_from_file(gguf_path.c_str(), model_params);
