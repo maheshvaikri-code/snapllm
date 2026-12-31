@@ -124,7 +124,7 @@ struct SpeechEngine::Loaded {
     mtmd::bitmap_ptr voice;             ///< Made by the model itself, so that it always sounds the same
     SpeechKind kind = SpeechKind::Listens;
     mtmd_gen_audio_type type = MTMD_GEN_AUDIO_TYPE_NONE;
-    bool on_gpu = false;
+    ModelPlacement placement;
 
     const llama_vocab* vocab() const { return llama_model_get_vocab(model.get()); }
     Result transcribe_stretch(const float* samples, size_t count, const TranscriptionRequest& request,
@@ -144,12 +144,12 @@ std::string SpeechEngine::load(const std::string& name, const std::string& path,
     auto loaded = std::make_shared<Loaded>();
     loaded->kind = *kind;
     if (gpu_layers < 0) gpu_layers = automatic_gpu_layers(path, projector_path);
-    loaded->on_gpu = gpu_layers != 0 && llama_supports_gpu_offload();
 
     auto model_params = llama_model_default_params();
     model_params.n_gpu_layers = gpu_layers;
     loaded->model.reset(llama_model_load_from_file(path.c_str(), model_params));
     if (!loaded->model) return "The model file could not be loaded";
+    loaded->placement = placement_of(loaded->model.get(), gpu_layers);
     if (*kind == SpeechKind::Listens && find_token(loaded->vocab(), kTextStart) == LLAMA_TOKEN_NULL) {
         return "SnapLLM cannot use this model for speech to text. Use one of Qwen3-ASR";
     }
@@ -164,7 +164,7 @@ std::string SpeechEngine::load(const std::string& name, const std::string& path,
     if (!loaded->context) return "There is not enough memory for this model";
 
     auto sound_params = mtmd_context_params_default();
-    sound_params.use_gpu = loaded->on_gpu;
+    sound_params.use_gpu = loaded->placement.companion_on_gpu = loaded->placement.gpu_layers > 0;
     sound_params.n_threads = threads;
     loaded->sound.reset(mtmd_init_from_file(projector_path.c_str(), loaded->model.get(), sound_params));
     if (!loaded->sound) return "The two files do not fit together";
@@ -215,7 +215,7 @@ std::shared_ptr<SpeechEngine::Loaded> SpeechEngine::get(const std::string& name)
 std::vector<SpeechEngine::Model> SpeechEngine::models() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Model> list;
-    for (const auto& [name, model] : models_) list.push_back({name, model->kind, model->on_gpu});
+    for (const auto& [name, model] : models_) list.push_back({name, model->kind, model->placement});
     return list;
 }
 

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "snapllm/gpu_offload.h"
 #include "cache_precision.h"
 #include "chat_message.h"
 #include "chat_session.h"
@@ -132,7 +133,7 @@ public:
     /**
      * @brief Whether the loaded model places any layers on a GPU
      */
-    bool uses_gpu() const;
+    ModelPlacement placement() const;
 
 private:
     struct Impl;

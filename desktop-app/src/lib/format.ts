@@ -38,5 +38,20 @@ const MODEL_TYPES: Record<string, string> = {
 
 export const modelType = (type: string | undefined): string => MODEL_TYPES[type ?? 'llm'] ?? 'Text';
 
-export const modelPlace = (model: { server?: string; device?: string }): string =>
-  model.server ? `Server ${model.server}` : model.device === 'gpu' ? 'This computer, GPU' : 'This computer, CPU';
+interface Placed { server?: string; device?: string; in_memory?: boolean; gpu_layers?: number; layers?: number }
+
+/** How much of a model is on the graphics card. 0 and 100 only if it is nothing or all. */
+export const onGpuPercent = ({ gpu_layers: part, layers }: Placed): number | undefined => {
+  if (part === undefined || !layers) return undefined;
+  if (part <= 0) return 0;
+  return part >= layers ? 100 : Math.min(Math.max(Math.round((part / layers) * 100), 1), 99);
+};
+
+export const modelPlace = (model: Placed): string => {
+  if (model.server) return `Server ${model.server}`;
+  if (model.in_memory === false) return 'Waiting on the disk until its next use';
+  if (model.device !== 'gpu') return 'This computer, CPU';
+  const percent = onGpuPercent(model) ?? 100;
+  if (percent === 0) return 'This computer, partly on the GPU';  // Only the part for pictures
+  return percent < 100 ? `This computer, ${percent}% on the GPU` : 'This computer, GPU';
+};

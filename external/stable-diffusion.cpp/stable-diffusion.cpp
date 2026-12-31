@@ -3128,6 +3128,10 @@ sd_image_t* generate_image_internal(sd_ctx_t* sd_ctx,
     return result_images;
 }
 
+bool sd_uses_gpu(const sd_ctx_t* sd_ctx) {
+    return !ggml_backend_is_cpu(sd_ctx->sd->backend);
+}
+
 int sd_get_size_multiple(const sd_ctx_t* sd_ctx) {
     return sd_version_is_dit(sd_ctx->sd->version) ? 16 : 64;
 }

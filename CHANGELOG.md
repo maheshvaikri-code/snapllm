@@ -38,6 +38,9 @@
 - Add downloads for NVIDIA GPUs, for Windows and Linux. They load the files of the CUDA Toolkit that they need from NVIDIA at the first start.
 - Use the fast instructions of newer NVIDIA GPUs. The Docker image for NVIDIA was made only for GPUs of 2014, and newer ones ran the same slower code.
   Your own build had the same problem; use a new build folder.
+- See on the Metrics page which graphics card SnapLLM uses, how much of its memory is free, and what to do if none is found.
+- See where each model runs, for example "83% on the GPU". Before, the web UI said "GPU" also when only a part was there, when SnapLLM could only
+  use the CPU, and for image models that ran on the CPU. A model that made room for another one is no longer shown as running.
 - `--gpu-layers` and `--vram-budget` also count for models that are loaded in the web UI or with the API. They were ignored there.
   The budget now counts the layers of the model. It assumed 32, and put at least 8 on the GPU even if they did not fit.
   A model that is larger than the budget is divided. It was refused, after all other models had been removed from memory.

@@ -70,6 +70,31 @@ test('metrics are readable numbers', async ({ page }) => {
   await expect(row).toContainText('364 tokens/s');
 });
 
+for (const [state, gpu, expected] of [
+  ['one card and a divided model', { support: 'CUDA', devices: [{ name: 'NVIDIA RTX 3090', total_mb: 24576, free_mb: 2048 }] },
+    ['NVIDIA RTX 3090', '22.0 GB of 24.0 GB used', 'through CUDA', 'Only a part of big is on the graphics card, and the processor']],
+  ['a Mac', { support: 'Metal', devices: [{ name: 'Apple M6', total_mb: 12124, free_mb: 11247 }] }, ['877.0 MB of 11.8 GB used', 'macOS recommends for graphics']],
+  ['a card that tells only its size', { support: 'Vulkan', devices: [{ name: 'Arc', total_mb: 8192, free_mb: null }] }, ['8.0 GB, does not say how much is used']],
+  ['a card that tells nothing', { support: 'Vulkan', devices: [{ name: 'Radeon', total_mb: null, free_mb: null }] },
+    ['Radeon', 'Does not say how much memory it has']],
+  ['no card', { support: 'CUDA', devices: [] }, ['No graphics card that works with CUDA was found', 'install its current driver']],
+  ['a build for the processor', { support: null, devices: [] }, ['does not use graphics cards', 'choose the download for it']],
+] as const) {
+  test(`metrics explain the graphics card: ${state}`, async ({ page }) => {
+    await connect(page, [model('tiny', { active: true }), model('big', { gpu_layers: 24, layers: 29, in_memory: true }), model('old', { gpu_layers: 5, layers: 9, in_memory: false })]);
+    await page.route(/\/api\/v1\/server\/metrics$/, (route) => route.fulfill({ json: {
+      status: 'success', total_requests: 0, total_tokens_generated: 0, total_errors: 0, uptime_seconds: 100, gpu,
+      scheduler: { active_inferences: 0, active_chats: 0, max_active_inferences: 4, waiting_inferences: 0, admission: 'bounded_fifo_gate' }, models: [],
+    } }));
+    await page.goto('/metrics');
+    await expect(page.getByRole('heading', { name: 'Graphics card (GPU)' })).toBeVisible();
+    for (const text of expected) await expect(page.getByText(text)).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'big' })).toContainText('This computer, 83% on the GPU');
+    await expect(page.getByRole('row').filter({ hasText: 'old' })).toContainText('Waiting on the disk until its next use');
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gpu-${state.replace(/ /g, '-')}.png`, fullPage: true });
+  });
+}
+
 test('models are loaded from the list of files, and unloaded', async ({ page }) => {
   const loaded = [model('tiny', { active: true })];
   await connect(page, loaded);

@@ -62,7 +62,7 @@ struct MultimodalBridge::Impl {
     // so listing models never blocks behind inference.
     std::mutex identity_mutex;
     std::string model_name;
-    bool on_gpu = false;
+    ModelPlacement placement;
 
     ~Impl() {
         unload();
@@ -72,7 +72,7 @@ struct MultimodalBridge::Impl {
         {
             std::lock_guard<std::mutex> identity_lock(identity_mutex);
             model_name.clear();
-            on_gpu = false;
+            placement = {};
         }
         if (mtmd_ctx) {
             mtmd_free(mtmd_ctx);
@@ -178,7 +178,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     {
         std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
         impl_->model_name = registered_name;
-        impl_->on_gpu = config.n_gpu_layers != 0 && llama_supports_gpu_offload();
+        impl_->placement = placement_of(impl_->model, model_params.n_gpu_layers);
+        impl_->placement.companion_on_gpu = mtmd_params.use_gpu && llama_supports_gpu_offload();
     }
 
     return true;
@@ -214,9 +215,9 @@ std::string MultimodalBridge::get_model_name() const {
     return impl_->model_name;
 }
 
-bool MultimodalBridge::uses_gpu() const {
+ModelPlacement MultimodalBridge::placement() const {
     std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
-    return impl_->on_gpu;
+    return impl_->placement;
 }
 
 namespace {
@@ -401,7 +402,7 @@ bool MultimodalBridge::supports_audio() const { return false; }
 std::string MultimodalBridge::get_model_info() const { return "Not available"; }
 
 std::string MultimodalBridge::get_model_name() const { return ""; }
-bool MultimodalBridge::uses_gpu() const { return false; }
+ModelPlacement MultimodalBridge::placement() const { return {}; }
 
 void MultimodalBridge::chat(const std::string&, const std::vector<ChatMessageData>&, const TokenCallback& callback,
                             const ChatOptions&, ChatStats& stats, const std::function<bool()>&) {

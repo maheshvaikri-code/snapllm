@@ -6,6 +6,7 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
+import GpuCard from '../components/GpuCard';
 import ModelTable from '../components/ModelTable';
 import Stat from '../components/Stat';
 import TracesCard from '../components/TracesCard';
@@ -90,6 +91,8 @@ export default function Metrics() {
                 />
               </Card>
             )}
+
+          {data.gpu && <GpuCard gpu={data.gpu} models={models?.models ?? []} />}
 
           <p className="text-sm text-surface-500">
             Average speed includes the time to read the question, so it is lower than the speed shown in a chat.

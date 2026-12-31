@@ -146,6 +146,7 @@ VPIDBridge::~VPIDBridge() {
     }
     model_access_times_.clear();
     model_vram_usage_.clear();
+    placements_.clear();
     model_caches_.clear();
     ram_cache_.clear();
     total_vram_used_ = 0;
@@ -195,6 +196,7 @@ std::string VPIDBridge::evict_lru_model() {
         context_lifetimes_.wait_for_zero(lru_model);
         llama_model_free(it->second);
         loaded_models_.erase(it);
+        placements_[lru_model].in_memory = false;
         model_access_times_.erase(lru_model);
         hot_cache_->evict_model(lru_model);
         LogLine() << "[GPU Memory] Model '" << lru_model << "' evicted. Estimated VRAM: "
@@ -342,7 +344,7 @@ bool VPIDBridge::load_and_dequantize_model(
                   << (n_gpu_layers == kAllGpuLayers ? std::string("all") : std::to_string(n_gpu_layers))
                   << " layers on GPU" << std::endl;
     }
-    const size_t model_size_for_vram = layers_mb(model_size_mb, n_gpu_layers, layer_count);
+    const size_t model_size_for_vram = has_gpu ? layers_mb(model_size_mb, n_gpu_layers, layer_count) : 0;
 
     model_params.n_gpu_layers = n_gpu_layers;
 
@@ -392,6 +394,7 @@ bool VPIDBridge::load_and_dequantize_model(
         
         // Track VRAM usage for this model
         model_vram_usage_[model_name] = model_size_for_vram;
+        placements_[model_name] = placement_of(model, n_gpu_layers);
         total_vram_used_ += model_size_for_vram;
         LogLine() << "  [VRAM Tracking] Model '" << model_name << "' estimated usage "
                   << model_size_for_vram << " MB. Estimated total: " << total_vram_used_
@@ -646,6 +649,7 @@ void VPIDBridge::unload_model(const std::string& model_name) {
     }
 
     model_access_times_.erase(model_name);
+    placements_.erase(model_name);
     ram_cache_.erase(model_name);
     hot_cache_->evict_model(model_name);
 }
@@ -1727,7 +1731,8 @@ std::optional<VPIDBridge::BridgeModelInfo> VPIDBridge::get_model_info(const std:
 
     // Estimate parameter count from embedding dimension and layers
     info.parameters = 0;
-    info.n_gpu_layers = 0;
+    const auto placed = placements_.find(model_name);
+    info.n_gpu_layers = placed == placements_.end() ? 0 : placed->second.gpu_layers;
     info.vpid = 0;
 
     // Get VRAM usage
@@ -1737,6 +1742,12 @@ std::optional<VPIDBridge::BridgeModelInfo> VPIDBridge::get_model_info(const std:
     }
 
     return info;
+}
+
+std::optional<ModelPlacement> VPIDBridge::placement(const std::string& model_name) const {
+    std::lock_guard<std::mutex> lock(models_mutex_);
+    const auto found = placements_.find(model_name);
+    return found == placements_.end() ? std::nullopt : std::optional<ModelPlacement>(found->second);
 }
 
 std::optional<size_t> VPIDBridge::vram_budget_left_mb(size_t budget_mb, const std::string& replaced) const {

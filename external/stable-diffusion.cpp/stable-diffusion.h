@@ -324,6 +324,8 @@ SD_API void sd_img_gen_params_init(sd_img_gen_params_t* sd_img_gen_params);
 SD_API char* sd_img_gen_params_to_str(const sd_img_gen_params_t* sd_img_gen_params);
 // SnapLLM: width and height have to be multiples of this.
 SD_API int sd_get_size_multiple(const sd_ctx_t* sd_ctx);
+// SnapLLM: if the model calculates on a GPU.
+SD_API bool sd_uses_gpu(const sd_ctx_t* sd_ctx);
 SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* sd_img_gen_params);
 
 SD_API void sd_vid_gen_params_init(sd_vid_gen_params_t* sd_vid_gen_params);

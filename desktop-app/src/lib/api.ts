@@ -233,6 +233,11 @@ export interface ModelInfo {
   engine?: string;
   strategy?: string;
   device?: string;
+  /** Parts of the model on the graphics card, of all its parts */
+  gpu_layers?: number;
+  layers?: number;
+  /** False after the model made room for another one, until its next use */
+  in_memory?: boolean;
   /** Set if the model runs on another server */
   server?: string;
   status?: string;
@@ -1021,6 +1026,12 @@ export interface ServerMetrics {
   uptime_seconds: number;
   scheduler: { active_inferences: number; max_active_inferences: number; waiting_inferences: number };
   models: ModelMetrics[];
+  /** Missing on servers before this was added */
+  gpu?: {
+    /** What this build can use, such as CUDA; null if only the processor */
+    support: string | null;
+    devices: { name: string; total_mb: number | null; free_mb: number | null }[];
+  };
 }
 
 export const getServerMetrics = async (): Promise<ServerMetrics> => {

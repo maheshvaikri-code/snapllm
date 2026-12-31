@@ -9,6 +9,9 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
+
+struct llama_model;
 
 namespace snapllm {
 
@@ -34,15 +37,31 @@ inline int layers_that_fit(std::size_t model_mb, std::size_t usable_mb, int laye
         return kAllGpuLayers;
     }
     const double share = static_cast<double>(usable_mb) / static_cast<double>(model_mb);
-    return static_cast<int>(share * std::max(layer_count, 0));
+    return static_cast<int>(share * (std::max)(layer_count, 0));
 }
 
 /// What so many layers of a model take. The output counts as one more layer, as in llama.cpp.
 inline std::size_t layers_mb(std::size_t model_mb, int layers, int layer_count) {
-    const std::size_t all = static_cast<std::size_t>(std::max(layer_count, 0)) + 1;
-    const std::size_t used = std::min(static_cast<std::size_t>(std::max(layers, 0)), all);
+    const std::size_t all = static_cast<std::size_t>((std::max)(layer_count, 0)) + 1;
+    const std::size_t used = (std::min)(static_cast<std::size_t>((std::max)(layers, 0)), all);
     return (model_mb * used + all - 1) / all;
 }
+
+/// Where a loaded model is. The output counts as one more layer.
+struct ModelPlacement {
+    int gpu_layers = 0;
+    int layers = 0;
+    bool in_memory = true;  // False after it made room for another one, until its next use
+    bool companion_on_gpu = false;  // The second file, for pictures or sound
+
+    bool uses_gpu() const { return gpu_layers > 0 || companion_on_gpu; }
+};
+
+struct GpuDevice {
+    std::string name;
+    std::optional<std::size_t> free_mb;   // Empty if it did not tell
+    std::optional<std::size_t> total_mb;
+};
 
 struct GpuMemory {
     std::size_t free_mb = 0;
@@ -51,6 +70,7 @@ struct GpuMemory {
     std::size_t first_total_mb = 0;  // Of the first GPU, which image models use alone
     bool reported = true;            // False if a GPU did not tell, so its numbers are assumed
     std::string name;
+    std::vector<GpuDevice> devices;
 };
 
 /**
@@ -62,6 +82,16 @@ GpuMemory detect_gpu_memory();
 
 /// The same with at most what is left of a budget. The budget counts alone if a GPU did not tell its memory.
 GpuMemory gpu_memory_within(std::optional<std::size_t> budget_left_mb);
+
+/// The same, asked at most every two seconds, for pages and programs that look often. With CUDA and ROCm, only the
+/// names before the first model is loaded: asking for more would take memory of the GPU and keep it awake.
+GpuMemory recent_gpu_memory();
+
+/// The kind of GPU that this build is for, such as CUDA, or nothing if it only uses the CPU.
+std::string gpu_support();
+
+/// Where the layers of a model went that was loaded with this number for the GPU.
+ModelPlacement placement_of(const llama_model* model, int gpu_layers);
 
 /// Layers for a model whose second file, for pictures or sound, goes on the GPU as a whole.
 /// All of them without a GPU, where the number means nothing.

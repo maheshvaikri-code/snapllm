@@ -665,6 +665,20 @@ void SnapLLMServer::handle_prometheus(const httplib::Request&, httplib::Response
     text.family("snapllm_saved_reply_bytes", "gauge", "Memory that saved replies use");
     text.sample(count(saved.bytes));
 
+    const auto gpus = recent_gpu_memory().devices;
+    const bool told = std::any_of(gpus.begin(), gpus.end(), [](const GpuDevice& gpu) { return gpu.free_mb.has_value(); });
+    if (told) {
+        text.family("snapllm_gpu_memory_bytes", "gauge", "Memory of each GPU that models can use, as its driver counts it");
+        for (size_t i = 0; i < gpus.size(); ++i) {
+            if (!gpus[i].free_mb) continue;
+            const auto sample = [&](const char* state, size_t mb) {
+                text.sample(count(mb) * 1024 * 1024, {{"gpu", std::to_string(i)}, {"name", gpus[i].name}, {"state", state}});
+            };
+            sample("free", *gpus[i].free_mb);
+            sample("used", *gpus[i].total_mb - *gpus[i].free_mb);
+        }
+    }
+
     const auto gate = inference_gate_.state();
     text.family("snapllm_inferences_active", "gauge", "Requests that a local model works on");
     text.sample(count(gate.active));

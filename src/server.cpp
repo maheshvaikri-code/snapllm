@@ -3330,6 +3330,15 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
         type_filter = req.get_param_value("type");
     }
 
+    const auto place = [](const ModelPlacement& placement) {
+        json entry = {{"device", placement.uses_gpu() ? "gpu" : "cpu"}, {"in_memory", placement.in_memory}};
+        if (placement.layers > 0) {
+            entry["gpu_layers"] = placement.gpu_layers;
+            entry["layers"] = placement.layers;
+        }
+        return entry;
+    };
+
     auto models = manager_->get_loaded_models();
     const std::string current = default_model_for(caller);
 
@@ -3341,12 +3350,6 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
         const ModelType made_for = manager_->get_model_type(model);
         const std::string model_type = made_for == ModelType::EMBEDDING ? "embedding"
                                      : made_for == ModelType::RANKING ? "ranking" : "llm";
-        // `memory_bytes` is the bridge's tracked GPU residency for the model.
-        // CPU-only loads intentionally report zero here, so do not label them
-        // as GPU-backed merely because the server was built with GPU support.
-        const auto model_info = manager_->get_model_info(model);
-        const std::string device =
-            model_info && model_info->memory_bytes > 0 ? "gpu" : "cpu";
 
         // Check if this model should be included based on filter
         if (!type_filter.empty() && type_filter != model_type &&
@@ -3363,16 +3366,17 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
             }
         }
 
-        models_array.push_back({
+        json entry = {
             {"id", model},
             {"name", model},
             {"type", model_type},
             {"active", model == current},
             {"throughput_toks", tokens_per_second},
             {"status", "loaded"},
-            {"engine", "vpid"},
-            {"device", device}
-        });
+            {"engine", "vpid"}
+        };
+        entry.update(place(manager_->get_bridge()->placement(model).value_or(ModelPlacement{})));
+        models_array.push_back(std::move(entry));
     }
 
     if (type_filter.empty() || type_filter == "llm" || type_filter == "text") {
@@ -3397,20 +3401,21 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     for (const auto& model : speech_->models()) {
         const char* type = model.kind == SpeechKind::Listens ? "transcription" : "speech";
         if (!caller.may_use(model.name) || (!type_filter.empty() && type_filter != type)) continue;
-        models_array.push_back({
+        json entry = {
             {"id", model.name}, {"name", model.name}, {"type", type}, {"active", false},
-            {"status", "loaded"}, {"engine", "mtmd"}, {"device", model.on_gpu ? "gpu" : "cpu"}
-        });
+            {"status", "loaded"}, {"engine", "mtmd"}
+        };
+        entry.update(place(model.placement));
+        models_array.push_back(std::move(entry));
     }
 
 #ifdef SNAPLLM_HAS_DIFFUSION
     // Add diffusion models (from shared DiffusionBridge)
     auto* diffusion_bridge_ptr = get_diffusion_bridge(config_.workspace_root);
     auto diffusion_models = diffusion_bridge_ptr->get_loaded_models();
-    const std::string diffusion_device =
-        llama_supports_gpu_offload() ? "gpu" : "cpu";
     for (const auto& model : diffusion_models) {
         if (!caller.may_use(model)) continue;
+        const auto image_info = diffusion_bridge_ptr->get_model_info(model);
         // Check if this model should be included based on filter
         if (!type_filter.empty() && type_filter != "diffusion" && type_filter != "sd" && type_filter != "image") {
             continue;  // Skip diffusion models if filtering for other types
@@ -3423,7 +3428,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
             {"active", false},
             {"status", "loaded"},
             {"engine", "stable-diffusion"},
-            {"device", diffusion_device}
+            {"device", image_info && image_info->on_gpu ? "gpu" : "cpu"}
         });
     }
 #endif
@@ -3435,15 +3440,16 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     if (!vision_model_name.empty() && caller.may_use(vision_model_name)) {
         // Check if this model should be included based on filter
         if (type_filter.empty() || type_filter == "vision" || type_filter == "vl" || type_filter == "multimodal") {
-            models_array.push_back({
+            json entry = {
                 {"id", vision_model_name},
                 {"name", vision_model_name},
                 {"type", "vision"},
                 {"active", true},
                 {"status", "loaded"},
-                {"engine", "mtmd"},
-                {"device", multimodal_bridge_ptr->uses_gpu() ? "gpu" : "cpu"}
-            });
+                {"engine", "mtmd"}
+            };
+            entry.update(place(multimodal_bridge_ptr->placement()));
+            models_array.push_back(std::move(entry));
         }
     }
 #endif
@@ -6098,8 +6104,18 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
         });
     }
 
+    const std::string support = gpu_support();
+    json gpus = json::array();
+    for (const auto& gpu : recent_gpu_memory().devices) {
+        json entry = {{"name", gpu.name}};
+        entry["total_mb"] = gpu.total_mb ? json(*gpu.total_mb) : json();
+        entry["free_mb"] = gpu.free_mb ? json(*gpu.free_mb) : json();
+        gpus.push_back(std::move(entry));
+    }
+
     json response = {
         {"status", "success"},
+        {"gpu", {{"support", support.empty() ? json() : json(support)}, {"devices", std::move(gpus)}}},
         {"total_requests", total_requests_.load()},
         {"total_tokens_generated", total_tokens_.load()},
         {"total_errors", total_errors_.load()},
