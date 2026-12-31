@@ -89,15 +89,11 @@ if(SNAPLLM_VULKAN AND SNAPLLM_ROCM)
 endif()
 if(SNAPLLM_CUDA)
     # Without a choice of the user, CMake takes the default of the compiler: only GPUs of 2014, for which newer ones
-    # leave their fast instructions unused. ggml has a better list, but only looks if nothing is set.
-    set(SNAPLLM_CUDA_ARCHITECTURES_SET OFF)
-    if(NOT "${CMAKE_CUDA_ARCHITECTURES}$ENV{CUDAARCHS}" STREQUAL "")
-        set(SNAPLLM_CUDA_ARCHITECTURES_SET ON)
-    endif()
+    # leave their fast instructions unused. It is remembered here, so that ggml-cuda takes its own list instead.
+    set(SNAPLLM_CUDA_ARCHITECTURES_CHOSEN "${CMAKE_CUDA_ARCHITECTURES}$ENV{CUDAARCHS}")
     enable_language(CUDA)
-    if(NOT SNAPLLM_CUDA_ARCHITECTURES_SET)
-        unset(CMAKE_CUDA_ARCHITECTURES)
-        unset(CMAKE_CUDA_ARCHITECTURES CACHE)
+    if("${SNAPLLM_CUDA_ARCHITECTURES_CHOSEN}" STREQUAL "")
+        set(SNAPLLM_CUDA_DEFAULT_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}" CACHE INTERNAL "Not chosen by the user")
     endif()
     find_package(CUDAToolkit QUIET)
 

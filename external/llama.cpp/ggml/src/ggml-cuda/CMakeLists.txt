@@ -18,7 +18,9 @@ find_package(CUDAToolkit)
 if (CUDAToolkit_FOUND)
     message(STATUS "CUDA Toolkit found")
 
-    if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    # SnapLLM: CUDA is enabled earlier, which sets the default of the compiler. That is not a choice of the user.
+    if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL SNAPLLM_CUDA_DEFAULT_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES "")
         # native == GPUs available at build time
         # 50     == Maxwell, lowest CUDA 12 standard
         # 60     == P100, FP16 CUDA intrinsics
