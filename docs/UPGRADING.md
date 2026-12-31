@@ -9,7 +9,9 @@ to `config.json`. The folder depends on the system:
 | Windows | `%APPDATA%\SnapLLM` |
 | Docker Compose | `./config` next to `docker-compose.yml` |
 
-Models and saved documents are in the workspace folder. An upgrade does not copy or convert them.
+Models and saved contexts are in the workspace folder. An upgrade does not copy them. Contexts that
+1.18.1 or earlier saved are encrypted soon after the first start, and older versions do not find them
+any more. If you may want to go back, also copy the folder `contexts` in the workspace while SnapLLM is stopped.
 
 ## Upgrading
 
@@ -60,6 +62,8 @@ The copies show the state before the upgrade. Before you put them back, know tha
 These versions do not know named API keys, routes, other servers, single sign-on, usage or
 backups. They ignore these files and leave them alone:
 
+- **Saved contexts seem to be missing**, because they are encrypted now. The files stay as they are: the contexts are there again
+  in the newer version. To use them in the old one, put back your copy of the folder `contexts`, or ingest the documents again.
 - With an admin key, apps that use a named API key get the error 401.
 - Without an admin key, which is only possible on your own computer, **the limits of named keys
   no longer apply**: every app there has full access.

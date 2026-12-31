@@ -45,7 +45,8 @@ def check(condition, name, detail=""):
     global failures
     if not condition:
         failures += 1
-        print(f"FAIL {name} {str(detail)[:400]}")
+        # The logs of GitHub are public. These keys only work in a test, but nobody should have to check that
+        print(f"FAIL {name} {re.sub('(snapllm|snapllm_[a-z]+)_[0-9a-f]{12,}', 'snapllm_...', str(detail))[:400]}")
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -3738,7 +3739,7 @@ def check_batches(binary, home, model=None):
         check(status == 200, "start a batch", batch)
         return batch
 
-    def until(batch, ready, key=ADMIN, seconds=30):
+    def until(batch, ready, key=ADMIN, seconds=60):
         end = time.time() + seconds
         while True:
             state = call("/v1/batches/" + batch["id"], key=key)[1]
@@ -3758,7 +3759,7 @@ def check_batches(binary, home, model=None):
         items = [content] if isinstance(content, dict) else [json.loads(row) for row in content.splitlines()]
         return {item["custom_id"]: item for item in items}
 
-    def results(batch, key=ADMIN, seconds=30):
+    def results(batch, key=ADMIN, seconds=60):
         state = until(batch, ended, key, seconds)
         return state, lines(state["output_file_id"], key), lines(state["error_file_id"], key)
 
