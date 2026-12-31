@@ -27,6 +27,7 @@ describe('what the browser keeps', () => {
 
   it('notices another person', () => {
     localStorage.setItem('snapllm_conversations', '[1]');
+    expect(noticePerson(undefined)).toBe(false);
     expect(noticePerson('admin')).toBe(false);
     expect(noticePerson('person_a')).toBe(false);
     expect(noticePerson('person_a')).toBe(false);

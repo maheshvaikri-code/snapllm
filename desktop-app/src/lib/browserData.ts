@@ -17,8 +17,8 @@ export const hasContent = (): boolean =>
  * Call with the id of whoever uses this page. If somebody else was signed in before, without signing out,
  * what that person left is deleted. Returns true then: the page may still show some of it.
  */
-export const noticePerson = (id: string): boolean => {
-  if (!id.startsWith('person_')) return false;    // API keys have no session that ends
+export const noticePerson = (id?: string): boolean => {
+  if (!id?.startsWith('person_')) return false;    // API keys have no session that ends
   const before = localStorage.getItem(PERSON);
   if (before === id) return false;
   if (before) forgetContent();
