@@ -2400,28 +2400,20 @@ def check_orderly_stop(binary, home, workspace, model):
         reply = connection.getresponse()
         return connection, reply, reply.read(20)
 
-    # The server waits 8 seconds for replies. With a simulated GPU, 100 tokens can take longer than that,
-    # so the length depends on the speed. The first reply also prepares the GPU and does not count.
-    for _ in range(2):
-        began = time.time()
-        connection, reply, start = stream(server, 10)
-        reply.read()
-        connection.close()
-        took = time.time() - began
-    tokens = max(10, min(100, int(10 * 3 / took)))
-    print(f"orderly stop: 10 tokens took {took:.2f} s, stopping during a reply of {tokens}", flush=True)
+    # The first reply prepares the GPU, up to its last tokens: with Vulkan, one more program is built at token 35.
+    # That takes 8 seconds with a simulated GPU, as long as the server waits when it stops.
+    connection, reply, _ = stream(server, 100)
+    reply.read()
+    connection.close()
 
-    connection, reply, start = stream(server, tokens)
-    began = time.time()
+    connection, reply, start = stream(server, 100)
     server.process.terminate()
     try:
         text = (start + reply.read()).decode()
     except http.client.IncompleteRead as error:
         server.process.wait(20)
-        log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
-        check(False, "a reply that is being written is not cut off",
-              (tokens, len(error.partial), time.time() - began, server.process.returncode))
-        print(log[-2000:], flush=True)
+        print((home / "server.log").read_text(encoding="utf-8", errors="replace")[-2000:], flush=True)
+        check(False, "a reply that is being written is not cut off", (len(error.partial), server.process.returncode))
         raise
     check("data: [DONE]" in text and "error" not in text, "a reply that is being written ends normally", text[-200:])
     connection.close()
@@ -2430,7 +2422,7 @@ def check_orderly_stop(binary, home, workspace, model):
 
     server = Server(binary, home, workspace, ADMIN)
     rows = server.call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"]
-    check(sum(row["requests"] for row in rows) == 3 and rows[0]["output_tokens"] > 20, "usage from just before the stop", rows)
+    check(sum(row["requests"] for row in rows) == 2 and rows[0]["output_tokens"] > 100, "usage from just before the stop", rows)
     server.stop()
     check(server.process.returncode == 0, "exit code without requests", server.process.returncode)
 
