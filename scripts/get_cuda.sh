@@ -14,9 +14,16 @@ work=""
 trap '[[ -z "$work" ]] || rm -rf "$work"' EXIT
 
 load() {  # path sha256, prints the file
-  local file="$work/${1##*/}"
-  curl -fL --retry 3 --progress-bar -o "$file" "$site/$1" >&2
-  echo "$2  $file" | sha256sum -c - >&2 || { echo "The file from NVIDIA is not the expected one: $1" >&2; return 1; }
+  local file="$work/${1##*/}" try
+  for try in 1 2 3 4; do  # curl itself does not repeat a download that breaks off
+    if curl -fL --connect-timeout 30 --progress-bar -o "$file" "$site/$1" >&2; then
+      if echo "$2  $file" | sha256sum -c - >&2; then break; fi
+      echo "The file from NVIDIA is not the expected one: $1" >&2
+    fi
+    if [[ "$try" == 4 ]]; then echo "Could not load $1 from NVIDIA" >&2; return 1; fi
+    echo "Trying again ..." >&2
+    sleep $((try * 5))
+  done
   echo "$file"
 }
 

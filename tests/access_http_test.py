@@ -3743,7 +3743,7 @@ def check_batches(binary, home, model=None):
         while True:
             state = call("/v1/batches/" + batch["id"], key=key)[1]
             if ready(state) or time.time() > end:
-                check(ready(state), "the batch gets there", state)
+                check(ready(state), "the batch gets there", (state["waiting_for"], state["request_counts"], state))
                 return state
             time.sleep(0.05)
 
@@ -3758,8 +3758,8 @@ def check_batches(binary, home, model=None):
         items = [content] if isinstance(content, dict) else [json.loads(row) for row in content.splitlines()]
         return {item["custom_id"]: item for item in items}
 
-    def results(batch, key=ADMIN):
-        state = until(batch, ended, key)
+    def results(batch, key=ADMIN, seconds=30):
+        state = until(batch, ended, key, seconds)
         return state, lines(state["output_file_id"], key), lines(state["error_file_id"], key)
 
     try:
@@ -3854,7 +3854,7 @@ def check_batches(binary, home, model=None):
             local = folder / "workspace" / "models" / "small.gguf"
             shutil.copyfile(model, local)
             check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load it")
-            state, answers, _ = results(waiting)
+            state, answers, _ = results(waiting, seconds=120)  # A simulated GPU gets ready only now
             check(answers["missing"]["response"]["body"]["usage"]["completion_tokens"] > 0, "a local model", answers)
 
         # A key that is switched off, and one that is deleted

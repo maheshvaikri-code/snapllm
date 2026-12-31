@@ -2977,6 +2977,9 @@ cmake --build build_cuda -j 4
   `-DCMAKE_CUDA_ARCHITECTURES=86-real` chooses one, here RTX 30.
 - **Without a driver** the program does not start on Linux. On Windows it starts and uses the CPU.
 - The downloads contain no files of NVIDIA. `get_cuda.sh` and `get_cuda.ps1` load them at the first start. Reasons: [ADR 031](docs/adr/031-cuda-downloads.md).
+- **Try the downloads without a release:** on GitHub, open Actions, NVIDIA test build, Run workflow, and choose the branch. It builds the same files as a release,
+  for Windows and Linux and for all GPU generations, and publishes nothing. The page of the run shows their size and how long they took. The files are at its
+  bottom for 7 days, for people who are signed in, with `test` and the commit in their names. The button appears once the workflow is on `main`.
 
 ## Build with Vulkan
 

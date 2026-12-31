@@ -1,0 +1,42 @@
+name: NVIDIA test build
+
+# Started by hand: builds the downloads for NVIDIA GPUs exactly as a release does, but publishes nothing.
+# The files are at the bottom of the page of the run, for people who are signed in to GitHub.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nvidia-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      label: ${{ steps.version.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Read the version
+        id: version
+        run: |
+          version="$(sed -nE 's/.*project\(SnapLLM VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          test -n "${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "label=-test-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [version]
+    uses: ./.github/workflows/downloads.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      label: ${{ needs.version.outputs.label }}
+      kinds: '["cuda"]'
+      macos: false
+      keep_days: 7

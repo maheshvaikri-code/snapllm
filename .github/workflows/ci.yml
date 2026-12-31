@@ -197,6 +197,8 @@ jobs:
           # As in the tests of llama.cpp with this driver. With them, the same request got different answers here
           GGML_VK_DISABLE_F16: "1"
           GGML_VK_DISABLE_COOPMAT: "1"
+          # Every test server has its own home folder. Without this, each builds all GPU programs again, for up to 30 seconds
+          MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/gpu_programs
         run: bash scripts/ci_http_tests.sh build_vulkan/bin/snapllm
 
   rocm-linux:
