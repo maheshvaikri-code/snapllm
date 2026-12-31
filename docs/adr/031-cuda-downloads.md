@@ -13,6 +13,8 @@ a script looks for them and offers to load them from NVIDIA, with fixed checksum
 - **The build was made only for GPUs of 2014.** CMake sets the default of the compiler as soon as CUDA is switched on, and ggml only uses its own list if nothing is set.
   The log of the Docker image 1.18.1 says `CMAKE_CUDA_ARCHITECTURES=52`. SnapLLM now marks this default, and one changed line in ggml takes its own list then. A check on GitHub looks at the list.
 - **Every change is now compiled with CUDA**, on Linux and Windows. Before, errors would only have appeared in a release.
+- **The full downloads can be built by hand.** Checks compile for one GPU generation, because all of them take much longer. The workflow "NVIDIA test build" makes the
+  complete files. It shares `downloads.yml` with the release, so both build the same, and it has no step or permission to publish.
 
 ## Limits
 

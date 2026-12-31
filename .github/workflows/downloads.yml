@@ -1,0 +1,541 @@
+name: Build downloads
+
+# Builds the files that people download. release.yml publishes them; nvidia-test-build.yml only lets you try them.
+# This file cannot publish anything itself.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version of the source code, such as 1.18.1
+        type: string
+        required: true
+      label:
+        description: Goes behind the version in the file names, so that a test is not taken for a release
+        type: string
+        default: ''
+      kinds:
+        description: Which versions for Windows and Linux, as a JSON list
+        type: string
+        default: '["cpu", "vulkan", "cuda"]'
+      macos:
+        type: boolean
+        default: true
+      keep_days:
+        type: number
+        default: 1
+
+permissions:
+  contents: read
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm --prefix desktop-app ci
+      - name: Dependency audit
+        run: npm --prefix desktop-app run audit
+      - name: Check the list of bundled software
+        run: node scripts/third_party.mjs --check
+      - name: Unit tests
+        run: npm --prefix desktop-app test -- --run
+      - name: Lint
+        run: npm --prefix desktop-app run lint
+      - name: Type check
+        run: cd desktop-app && npx tsc --noEmit
+      - name: Build Web UI
+        run: npm --prefix desktop-app run build
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          # Tauri 2 uses WebKitGTK 4.1 and libsoup3. Keep the native package
+          # set aligned with the Rust lockfile; omitting libsoup3 makes the
+          # desktop build fail during webkit2gtk-sys detection.
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          for pc in javascriptcoregtk webkit2gtk webkit2gtk-web-extension; do
+            if [ -f "/usr/lib/x86_64-linux-gnu/pkgconfig/${pc}-4.1.pc" ]; then
+              sudo ln -sf "${pc}-4.1.pc" "/usr/lib/x86_64-linux-gnu/pkgconfig/${pc}-4.0.pc"
+            fi
+          done
+          for lib in javascriptcoregtk webkit2gtk; do
+            if [ -e "/usr/lib/x86_64-linux-gnu/lib${lib}-4.1.so" ]; then
+              sudo ln -sf "lib${lib}-4.1.so" "/usr/lib/x86_64-linux-gnu/lib${lib}-4.0.so"
+            fi
+          done
+      - name: Rust formatting
+        run: cargo fmt --manifest-path desktop-app/src-tauri/Cargo.toml --check
+      - name: Rust check and tests
+        run: |
+          cargo check --manifest-path desktop-app/src-tauri/Cargo.toml --locked
+          cargo test --manifest-path desktop-app/src-tauri/Cargo.toml --locked
+      - name: Install pinned RustSec auditor
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Rust dependency audit
+        run: cargo audit --file desktop-app/src-tauri/Cargo.lock
+      - name: Verify build
+        run: |
+          test -f desktop-app/dist/index.html || { echo "index.html not found"; exit 1; }
+          ls -lhR desktop-app/dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-ui
+          path: desktop-app/dist/
+          retention-days: 1
+
+  build-windows:
+    runs-on: windows-2022
+    needs: [build-ui]
+    strategy:
+      fail-fast: false  # One of them can then be repeated alone
+      matrix:
+        kind: ${{ fromJSON(inputs.kinds) }}
+    steps:
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          ref: ${{ github.sha }}
+      - name: Note the time
+        shell: bash
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
+      - name: Install Vulkan
+        if: matrix.kind == 'vulkan'
+        shell: bash
+        run: |
+          bash scripts/get_vulkan.sh /c/VulkanSDK/snapllm
+          echo 'VULKAN_SDK=C:\VulkanSDK\snapllm' >> "$GITHUB_ENV"
+      - name: Get CUDA
+        if: matrix.kind == 'cuda'
+        shell: bash
+        run: |
+          bash scripts/get_cuda.sh build /c/cuda
+          echo 'CUDACXX=C:\cuda\bin\nvcc.exe' >> "$GITHUB_ENV"
+          echo 'CUDA_PATH=C:\cuda' >> "$GITHUB_ENV"
+          echo 'C:\cuda\bin' >> "$GITHUB_PATH"
+      - name: Build with CUDA
+        if: matrix.kind == 'cuda'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          cmake -S . -B build_cpu -G Ninja -DSNAPLLM_CUDA=ON -DCUDAToolkit_ROOT=C:/cuda -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON -DSNAPLLM_HTTPS=ON -DOPENSSL_ROOT_DIR="%GITHUB_WORKSPACE%/build_openssl" -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF || exit /b 1
+          cmake --build build_cpu -j 4
+      - name: Configure
+        if: matrix.kind != 'cuda'
+        run: >-
+          cmake -S . -B build_cpu -G "Visual Studio 17 2022" -A x64
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_VULKAN=${{ matrix.kind == 'vulkan' && 'ON' || 'OFF' }}
+          -DSNAPLLM_AVX2=ON
+          -DSNAPLLM_OPENMP=ON
+          -DSNAPLLM_ENABLE_DIFFUSION=ON
+          -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        if: matrix.kind != 'cuda'
+        run: cmake --build build_cpu --config Release -j 2
+      - name: Check https
+        run: python scripts/check_https_build.py build_cpu/bin/snapllm.exe
+      - name: Regression tests
+        run: ctest --test-dir build_cpu -C Release --output-on-failure
+      - name: HTTP security integration
+        shell: pwsh
+        run: tests/server_security_integration.ps1 -ServerExecutable build_cpu/bin/snapllm.exe
+      - name: Verify binary
+        shell: pwsh
+        run: |
+          if (!(Test-Path "build_cpu\bin\snapllm.exe")) {
+            Write-Error "Binary not found at build_cpu\bin\snapllm.exe"
+            Get-ChildItem -Recurse build_cpu\bin\ -ErrorAction SilentlyContinue
+            Get-ChildItem -Recurse build_cpu\Release\ -ErrorAction SilentlyContinue
+            exit 1
+          }
+          Write-Host "Binary found: build_cpu\bin\snapllm.exe"
+      - name: Smoke test
+        run: powershell -File scripts/ci_smoke_test.ps1 -SnapllmPath build_cpu\bin\snapllm.exe
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-ui
+          path: web-ui-dist/
+      - name: Package release
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          LABEL: ${{ inputs.label }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          $rel = "snapllm-${env:VERSION}${env:LABEL}-windows-x64-${env:KIND}"
+          $dir = "release-pkg\$rel"
+          New-Item -ItemType Directory -Force -Path "$dir\bin"
+          New-Item -ItemType Directory -Force -Path "$dir\examples"
+          New-Item -ItemType Directory -Force -Path "$dir\docs"
+          New-Item -ItemType Directory -Force -Path "$dir\ui"
+
+          # Binary
+          Copy-Item "build_cpu\bin\snapllm.exe" "$dir\bin\"
+          if ($env:KIND -eq "cuda") { Copy-Item "scripts\get_cuda.ps1" "$dir\" -ErrorAction Stop }
+
+          # Web UI
+          Copy-Item "web-ui-dist\*" "$dir\ui\" -Recurse -Force
+
+          # Docs
+          Copy-Item "README.md" "$dir\" -ErrorAction SilentlyContinue
+          Copy-Item "LICENSE", "THIRD_PARTY_LICENSES.txt" "$dir\" -ErrorAction Stop
+          Copy-Item "QUICKSTART.md" "$dir\" -ErrorAction SilentlyContinue
+          Copy-Item "docs\*.md" "$dir\docs\" -ErrorAction SilentlyContinue
+
+          # Examples
+          Copy-Item "examples\*.py" "$dir\examples\" -ErrorAction SilentlyContinue
+          Copy-Item "examples\README.md" "$dir\examples\" -ErrorAction SilentlyContinue
+
+          # Start scripts
+          @"
+          @echo off
+          echo Starting SnapLLM Server with Web UI...
+          echo.
+          cd /d "%~dp0"
+          if exist get_cuda.ps1 (
+            powershell -NoProfile -ExecutionPolicy Bypass -File get_cuda.ps1
+            if errorlevel 1 (
+              pause
+              exit /b 1
+            )
+          )
+          echo.
+          bin\snapllm.exe --server --port 6930 --ui-dir ui %*
+          pause
+          "@ | Set-Content "$dir\run_server.bat"
+
+          @'
+          $ErrorActionPreference = "Stop"
+          Set-Location $PSScriptRoot
+          if (Test-Path "$PSScriptRoot\get_cuda.ps1") {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\get_cuda.ps1"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          $modelPath = Read-Host "Enter path to your .gguf model file"
+          $modelName = Read-Host "Enter a name for this model"
+          if ($modelName -notmatch '^[A-Za-z0-9_.-]{1,128}$') {
+            throw "Model name may contain only letters, digits, dot, underscore, and hyphen."
+          }
+          if ([IO.Path]::GetExtension($modelPath) -ine ".gguf" -or -not (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
+            throw "Model path must identify an existing .gguf file."
+          }
+          Write-Host "Starting server with model: $modelName"
+          & "$PSScriptRoot\bin\snapllm.exe" --server --port 6930 --ui-dir ui --load-model $modelName $modelPath
+          '@ | Set-Content "$dir\run_server_with_model.ps1"
+
+          # Version file
+          $env:VERSION | Set-Content "$dir\VERSION"
+
+          # Create ZIP
+          Compress-Archive -Path "$dir\*" -DestinationPath "release-pkg\$rel.zip" -Force
+          Write-Host "Created release-pkg\$rel.zip"
+      - name: Smoke packaged archive
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $archive = Get-ChildItem release-pkg/*.zip | Select-Object -First 1
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath release-smoke
+          $binary = Get-ChildItem release-smoke -Recurse -Filter snapllm.exe | Select-Object -First 1
+          $actual = (& $binary.FullName --version).Trim()
+          $expected = "SnapLLM $env:VERSION"
+          if ($actual -ne $expected) { throw "Packaged version '$actual' did not match '$expected'" }
+      - name: Size and time
+        shell: bash
+        run: bash scripts/report_download.sh release-pkg/snapllm-*.zip build_cpu/bin/snapllm.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release-${{ matrix.kind }}
+          path: release-pkg/*.zip
+          retention-days: ${{ inputs.keep_days }}
+
+  build-linux:
+    # The oldest available Ubuntu, so the binary also runs on older systems.
+    runs-on: ubuntu-22.04
+    needs: [build-ui]
+    strategy:
+      fail-fast: false  # One of them can then be repeated alone
+      matrix:
+        kind: ${{ fromJSON(inputs.kinds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          ref: ${{ github.sha }}
+      - name: Note the time
+        shell: bash
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Build OpenSSL
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
+      - name: Install Vulkan
+        if: matrix.kind == 'vulkan'
+        run: bash scripts/get_vulkan.sh "$PWD/build_vulkan_headers"
+      - name: Get CUDA
+        if: matrix.kind == 'cuda'
+        run: |
+          bash scripts/get_cuda.sh build "$RUNNER_TEMP/cuda"
+          # Stands for the driver, and finds no GPU
+          mkdir "$RUNNER_TEMP/driver"
+          ln -s "$RUNNER_TEMP/cuda/lib/stubs/libcuda.so" "$RUNNER_TEMP/driver/libcuda.so.1"
+          echo "CUDACXX=$RUNNER_TEMP/cuda/bin/nvcc" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/cuda/lib:$RUNNER_TEMP/driver" >> "$GITHUB_ENV"
+      - name: Configure
+        run: >-
+          cmake -S . -B build_cpu
+          -DSNAPLLM_CUDA=${{ matrix.kind == 'cuda' && 'ON' || 'OFF' }}
+          ${{ matrix.kind == 'cuda' && format('-DCMAKE_SKIP_RPATH=ON -DCUDAToolkit_ROOT={0}/cuda', runner.temp) || '' }}
+          -DSNAPLLM_VULKAN=${{ matrix.kind == 'vulkan' && 'ON' || 'OFF' }}
+          ${{ matrix.kind == 'vulkan' && format('-DVulkan_INCLUDE_DIR={0}/build_vulkan_headers/include', github.workspace) || '' }}
+          -DSNAPLLM_AVX2=ON
+          -DSNAPLLM_OPENMP=ON
+          -DSNAPLLM_ENABLE_DIFFUSION=ON
+          -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_cpu -j ${{ matrix.kind == 'cuda' && 4 || 2 }}
+      - name: Verify CPU requirements
+        run: bash scripts/check_cpu_requirements.sh build_cpu
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
+      - name: Regression tests
+        run: ctest --test-dir build_cpu --output-on-failure
+      - name: Smoke test
+        run: |
+          chmod +x scripts/ci_smoke_test.sh
+          bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-ui
+          path: web-ui-dist/
+      - name: Package release
+        env:
+          VERSION: ${{ inputs.version }}
+          LABEL: ${{ inputs.label }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          REL="snapllm-${VERSION}${LABEL}-linux-x64-${KIND}"
+          DIR="release-pkg/${REL}"
+          mkdir -p "${DIR}/bin" "${DIR}/examples" "${DIR}/docs" "${DIR}/lib" "${DIR}/ui"
+
+          # Binary
+          cp build_cpu/bin/snapllm "${DIR}/bin/"
+          if [ "${KIND}" = cuda ]; then cp scripts/get_cuda.sh "${DIR}/"; fi
+          chmod +x "${DIR}/bin/snapllm"
+
+          # Web UI
+          cp -r web-ui-dist/* "${DIR}/ui/"
+
+          # Shared libs (if any)
+          cp build_cpu/lib/*.so* "${DIR}/lib/" 2>/dev/null || true
+
+          # Docs
+          cp README.md "${DIR}/" 2>/dev/null || true
+          cp LICENSE THIRD_PARTY_LICENSES.txt "${DIR}/"
+          cp QUICKSTART.md "${DIR}/" 2>/dev/null || true
+          cp docs/*.md "${DIR}/docs/" 2>/dev/null || true
+
+          # Examples
+          cp examples/*.py "${DIR}/examples/" 2>/dev/null || true
+          cp examples/README.md "${DIR}/examples/" 2>/dev/null || true
+
+          # Start scripts
+          cat > "${DIR}/run_server.sh" << 'SCRIPT'
+          #!/bin/bash
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
+          echo "Starting SnapLLM Server with Web UI..."
+          exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
+          SCRIPT
+          chmod +x "${DIR}/run_server.sh"
+
+          cat > "${DIR}/run_server_with_model.sh" << 'SCRIPT'
+          #!/bin/bash
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
+          echo ""
+          echo " SnapLLM Server with Model"
+          echo " ========================="
+          echo ""
+          read -p "Enter path to your .gguf model file: " MODEL_PATH
+          read -p "Enter a name for this model: " MODEL_NAME
+          echo ""
+          echo "Starting server with model: ${MODEL_NAME}"
+          exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" --load-model "${MODEL_NAME}" "${MODEL_PATH}"
+          SCRIPT
+          chmod +x "${DIR}/run_server_with_model.sh"
+
+          # Version file
+          echo "${VERSION}" > "${DIR}/VERSION"
+
+          # Create tarball
+          cd release-pkg
+          tar -czvf "${REL}.tar.gz" "${REL}"
+          echo "Created release-pkg/${REL}.tar.gz"
+      - name: Smoke packaged archive
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir release-smoke
+          tar -xzf release-pkg/*.tar.gz -C release-smoke
+          BINARY="$(find release-smoke -type f -path '*/bin/snapllm' -print -quit)"
+          test -n "${BINARY}"
+          test "$("${BINARY}" --version)" = "SnapLLM ${VERSION}"
+      - name: Size and time
+        shell: bash
+        run: bash scripts/report_download.sh release-pkg/snapllm-*.tar.gz build_cpu/bin/snapllm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-release-${{ matrix.kind }}
+          path: release-pkg/*.tar.gz
+          retention-days: ${{ inputs.keep_days }}
+
+  build-macos:
+    if: inputs.macos
+    runs-on: macos-latest
+    needs: [build-ui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          ref: ${{ github.sha }}
+      - name: Note the time
+        shell: bash
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Build OpenSSL
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: cmake -DTO=build_openssl -P external/openssl/build.cmake
+      - name: Configure
+        run: >-
+          cmake -S . -B build_cpu
+          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_AVX2=OFF
+          -DSNAPLLM_OPENMP=OFF
+          -DSNAPLLM_ENABLE_DIFFUSION=ON
+          -DSNAPLLM_ENABLE_MULTIMODAL=ON
+          -DSNAPLLM_HTTPS=ON
+          -DOPENSSL_ROOT_DIR="${{ github.workspace }}/build_openssl"
+          -DOPENSSL_USE_STATIC_LIBS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_cpu -j 3
+      - name: Verify minimum macOS version
+        run: |
+          otool -l build_cpu/bin/snapllm | grep -A 4 LC_BUILD_VERSION
+          otool -l build_cpu/bin/snapllm | grep -qE '^ +minos 14\.0$'
+      - name: Check https
+        run: python3 scripts/check_https_build.py build_cpu/bin/snapllm
+      - name: Regression tests
+        run: ctest --test-dir build_cpu --output-on-failure
+      - name: Smoke test
+        run: |
+          chmod +x scripts/ci_smoke_test.sh
+          bash scripts/ci_smoke_test.sh build_cpu/bin/snapllm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-ui
+          path: web-ui-dist/
+      - name: Package release
+        env:
+          VERSION: ${{ inputs.version }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          REL="snapllm-${VERSION}${LABEL}-macos-arm64"
+          DIR="release-pkg/${REL}"
+          mkdir -p "${DIR}/bin" "${DIR}/examples" "${DIR}/docs" "${DIR}/lib" "${DIR}/ui"
+
+          # Binary
+          cp build_cpu/bin/snapllm "${DIR}/bin/"
+          chmod +x "${DIR}/bin/snapllm"
+
+          # Web UI
+          cp -r web-ui-dist/* "${DIR}/ui/"
+
+          # Shared libs (if any)
+          cp build_cpu/lib/*.dylib "${DIR}/lib/" 2>/dev/null || true
+
+          # Docs
+          cp README.md "${DIR}/" 2>/dev/null || true
+          cp LICENSE THIRD_PARTY_LICENSES.txt "${DIR}/"
+          cp QUICKSTART.md "${DIR}/" 2>/dev/null || true
+          cp docs/*.md "${DIR}/docs/" 2>/dev/null || true
+
+          # Examples
+          cp examples/*.py "${DIR}/examples/" 2>/dev/null || true
+          cp examples/README.md "${DIR}/examples/" 2>/dev/null || true
+
+          # Start scripts
+          cat > "${DIR}/run_server.sh" << 'SCRIPT'
+          #!/bin/bash
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${DYLD_LIBRARY_PATH}"
+          echo "Starting SnapLLM Server with Web UI..."
+          exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
+          SCRIPT
+          chmod +x "${DIR}/run_server.sh"
+
+          cat > "${DIR}/run_server_with_model.sh" << 'SCRIPT'
+          #!/bin/bash
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${DYLD_LIBRARY_PATH}"
+          echo ""
+          echo " SnapLLM Server with Model"
+          echo " ========================="
+          echo ""
+          read -p "Enter path to your .gguf model file: " MODEL_PATH
+          read -p "Enter a name for this model: " MODEL_NAME
+          echo ""
+          echo "Starting server with model: ${MODEL_NAME}"
+          exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" --load-model "${MODEL_NAME}" "${MODEL_PATH}"
+          SCRIPT
+          chmod +x "${DIR}/run_server_with_model.sh"
+
+          # Version file
+          echo "${VERSION}" > "${DIR}/VERSION"
+
+          # Create tarball
+          cd release-pkg
+          tar -czvf "${REL}.tar.gz" "${REL}"
+          echo "Created release-pkg/${REL}.tar.gz"
+      - name: Smoke packaged archive
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir release-smoke
+          tar -xzf release-pkg/*.tar.gz -C release-smoke
+          BINARY="$(find release-smoke -type f -path '*/bin/snapllm' -print -quit)"
+          test -n "${BINARY}"
+          test "$("${BINARY}" --version)" = "SnapLLM ${VERSION}"
+      - name: Size and time
+        shell: bash
+        run: bash scripts/report_download.sh release-pkg/snapllm-*.tar.gz build_cpu/bin/snapllm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-release
+          path: release-pkg/*.tar.gz
+          retention-days: ${{ inputs.keep_days }}
