@@ -37,6 +37,8 @@
   of memory. It now asks the GPU, as on a Mac. Image models of more than 6 GB, such as SDXL, can be used on GPUs with enough memory.
 - `--gpu-layers` and `--vram-budget` also count for models that are loaded in the web UI or with the API. They were ignored there.
   The budget now counts the layers of the model. It assumed 32, and put at least 8 on the GPU even if they did not fit.
+  A model that is larger than the budget is divided. It was refused, after all other models had been removed from memory.
+- A model that was removed from memory to make room comes back with the same GPU settings. It came back with the default ones.
 - On a Mac, SnapLLM no longer crashes when it stops after it has made pictures.
 - Use GPUs of AMD and Intel, through Vulkan: with `-DSNAPLLM_VULKAN=ON`, or the new downloads with `vulkan` in their name.
 - Use GPUs of AMD on Linux through ROCm, with `-DSNAPLLM_ROCM=ON` or `docker-compose.rocm.yml`. This has not run on a real GPU yet.

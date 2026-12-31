@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace snapllm {
@@ -17,15 +18,18 @@ constexpr int kAllGpuLayers = 999;
 /// Assumed for a GPU that does not report its memory.
 constexpr std::size_t kUnknownGpuMb = 7000;
 
-/**
- * Layers of a model that fit in the GPU memory that is free right now.
- *
- * A fifth of that memory, 4 GB at most, stays free for conversation caches and
- * compute buffers. A model that does not fit is split in proportion to its size.
- */
-inline int layers_that_fit(std::size_t model_mb, std::size_t free_mb, int layer_count) {
-    const std::size_t reserve_mb = std::min<std::size_t>(free_mb / 5, 4096);
-    const std::size_t usable_mb = free_mb - reserve_mb;
+/// Free memory of one GPU without a fifth, 4 GB at most, for conversation caches and compute buffers.
+inline std::size_t usable_gpu_mb(std::size_t free_mb) {
+    return free_mb - std::min<std::size_t>(free_mb / 5, 4096);
+}
+
+/// Free memory at which a model fits as a whole, so the opposite of usable_gpu_mb().
+inline std::size_t room_for_model_mb(std::size_t model_mb) {
+    return model_mb + std::min<std::size_t>((model_mb + 3) / 4, 4096);
+}
+
+/// Layers of a model that fit in this memory. A model that does not fit is split in proportion to its size.
+inline int layers_that_fit(std::size_t model_mb, std::size_t usable_mb, int layer_count) {
     if (model_mb <= usable_mb) {
         return kAllGpuLayers;
     }
@@ -33,10 +37,19 @@ inline int layers_that_fit(std::size_t model_mb, std::size_t free_mb, int layer_
     return static_cast<int>(share * std::max(layer_count, 0));
 }
 
+/// What so many layers of a model take. The output counts as one more layer, as in llama.cpp.
+inline std::size_t layers_mb(std::size_t model_mb, int layers, int layer_count) {
+    const std::size_t all = static_cast<std::size_t>(std::max(layer_count, 0)) + 1;
+    const std::size_t used = std::min(static_cast<std::size_t>(std::max(layers, 0)), all);
+    return (model_mb * used + all - 1) / all;
+}
+
 struct GpuMemory {
     std::size_t free_mb = 0;
+    std::size_t usable_mb = 0;       // Free, without what each GPU keeps for conversations
     std::size_t total_mb = 0;        // 0 without a GPU
     std::size_t first_total_mb = 0;  // Of the first GPU, which image models use alone
+    bool reported = true;            // False if a GPU did not tell, so its numbers are assumed
     std::string name;
 };
 
@@ -47,9 +60,13 @@ struct GpuMemory {
  */
 GpuMemory detect_gpu_memory();
 
+/// The same with at most what is left of a budget. The budget counts alone if a GPU did not tell its memory.
+GpuMemory gpu_memory_within(std::optional<std::size_t> budget_left_mb);
+
 /// Layers for a model whose second file, for pictures or sound, goes on the GPU as a whole.
-/// All of them without a GPU, where the number means nothing. A budget replaces what the GPU says.
-int automatic_gpu_layers(const std::string& path, const std::string& companion_path, std::size_t budget_mb = 0);
+/// All of them without a GPU, where the number means nothing.
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path,
+                         std::optional<std::size_t> budget_left_mb = std::nullopt);
 
 /// Number of layers recorded in a GGUF file, or 32 if it cannot be read.
 int gguf_layer_count(const std::string& path);

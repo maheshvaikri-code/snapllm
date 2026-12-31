@@ -86,6 +86,7 @@ bool ModelManager::load_model(const std::string& name, const std::string& gguf_p
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         loaded_models_.insert(name);
         model_paths_[name] = gguf_path;  // Store path for auto-reload
+        gpu_configs_[name] = gpu_config;
         const ModelPurpose purpose = purposes_[name] = bridge_->purpose_of(name);
         if (purpose != ModelPurpose::Text) {
             if (current_model_ == name) current_model_.clear();
@@ -104,6 +105,7 @@ void ModelManager::unload_model(const std::string& name) {
     std::lock_guard<std::mutex> state_lock(state_mutex_);
     loaded_models_.erase(name);
     model_paths_.erase(name);
+    gpu_configs_.erase(name);
     purposes_.erase(name);
     if (current_model_ == name) {
         current_model_.clear();
@@ -435,6 +437,7 @@ bool ModelManager::ensure_model_in_gpu_locked(const std::string& name) {
 
     // Model was evicted - reload from disk cache
     std::string model_path;
+    GPUConfig gpu_config = GPUConfig::auto_detect();
     {
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         auto path_it = model_paths_.find(name);
@@ -443,6 +446,8 @@ bool ModelManager::ensure_model_in_gpu_locked(const std::string& name) {
             return false;
         }
         model_path = path_it->second;
+        const auto config_it = gpu_configs_.find(name);
+        if (config_it != gpu_configs_.end()) gpu_config = config_it->second;
     }
 
     LogLine() << "[SnapLLM] Auto-reloading evicted model: " << name << std::endl;
@@ -450,7 +455,7 @@ bool ModelManager::ensure_model_in_gpu_locked(const std::string& name) {
 
     // Reload the model - mmap + OS page cache makes this fast after first load
     auto reload_start = std::chrono::high_resolution_clock::now();
-    bool success = bridge_->load_and_dequantize_model(name, model_path);
+    bool success = bridge_->load_and_dequantize_model(name, model_path, false, gpu_config);
     auto reload_end = std::chrono::high_resolution_clock::now();
     auto reload_ms = std::chrono::duration_cast<std::chrono::milliseconds>(reload_end - reload_start).count();
 

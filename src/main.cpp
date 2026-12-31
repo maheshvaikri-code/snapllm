@@ -963,7 +963,7 @@ int main(int argc, char** argv) {
             repeat_penalty = std::stof(argv[++i]);
         }
         else if (arg == "--gpu-layers" && i + 1 < argc) {
-            gpu_layers = std::stoi(argv[++i]);
+            gpu_layers = std::clamp(std::stoi(argv[++i]), -1, 999);
         }
         else if (arg == "--vram-budget" && i + 1 < argc) {
             vram_budget = std::stoull(argv[++i]);

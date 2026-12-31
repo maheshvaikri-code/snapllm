@@ -12,6 +12,7 @@
 #include "chat_message.h"
 #include "chat_session.h"
 #include "model_types.h"
+#include <optional>
 #include <string>
 #include <memory>
 #include <vector>
@@ -36,7 +37,8 @@ struct MultimodalConfig {
     std::string mmproj_path;     // Path to multimodal projector (.gguf)
     bool use_gpu = true;         // Use GPU for vision encoding
     int n_threads = 4;           // Number of threads for encoding
-    int n_gpu_layers = -1;       // GPU layers for LLM (-1 = all)
+    int n_gpu_layers = -1;       // GPU layers for LLM (-1 = as many as fit)
+    std::optional<std::size_t> vram_budget_left_mb;  // For -1: at most this much GPU memory
     int ctx_size = 8192;         // Context size
     CachePrecision cache_precision = CachePrecision::FP8;  // KV cache precision
 };

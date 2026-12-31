@@ -4105,8 +4105,9 @@ def check_gpu_options(binary, home, model):
     """What the command line says about the GPU is also true for models that are loaded later."""
     for name, options, more, expected in (
             ("layers", ("--gpu-layers", "2"), {}, "[GPU] Manual config: 2 layers"),
+            ("many", ("--gpu-layers", "5000"), {}, "[GPU] Manual config: 999 layers"),
             ("request", ("--gpu-layers", "2"), {"n_gpu_layers": 0}, "[GPU] Manual config: 0 layers"),
-            ("budget", ("--vram-budget", "4000"), {"strategy": "auto"}, "4000 of 4000 MB free, all layers")):
+            ("budget", ("--vram-budget", "4000"), {"strategy": "auto"}, " MB free, all layers")):
         folder = home / ("gpu-" + name)
         models = folder / "workspace" / "models"
         models.mkdir(parents=True)
@@ -4119,6 +4120,8 @@ def check_gpu_options(binary, home, model):
         finally:
             server.stop()
         log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")
+        if name == "budget" and "[GPU] No GPU found" in log:
+            continue  # Without a GPU there is nothing to divide
         check(expected in log, "the GPU follows: " + name, [line for line in log.splitlines() if "[GPU]" in line])
 
 

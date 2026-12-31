@@ -5513,13 +5513,9 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                 mm_config.cache_precision = manager_->get_bridge()->cache_precision();
                 mm_config.model_path = path;
                 mm_config.mmproj_path = mmproj_path;
-                int multimodal_gpu_layers = 0;
                 int multimodal_context_size = 0;
                 int multimodal_threads = 0;
                 if (!read_bounded_integer(
-                        body, "n_gpu_layers", requested_gpu_layers, -1, 999,
-                        multimodal_gpu_layers, validation_error) ||
-                    !read_bounded_integer(
                         body, "ctx_size", 8192, 128, 131072,
                         multimodal_context_size, validation_error) ||
                     !read_bounded_integer(
@@ -5528,13 +5524,11 @@ void SnapLLMServer::handle_load_model(const httplib::Request& req, httplib::Resp
                     send_error(res, validation_error);
                     return;
                 }
-                if (multimodal_gpu_layers < 0) {
-                    multimodal_gpu_layers = automatic_gpu_layers(path, mmproj_path, config_.vram_budget_mb);
-                }
-                mm_config.n_gpu_layers = multimodal_gpu_layers;
+                mm_config.n_gpu_layers = requested_gpu_layers;
+                mm_config.vram_budget_left_mb = manager_->get_bridge()->vram_budget_left_mb(config_.vram_budget_mb);
                 mm_config.ctx_size = multimodal_context_size;
                 mm_config.n_threads = multimodal_threads;
-                mm_config.use_gpu = body.value("use_gpu", multimodal_gpu_layers != 0);
+                mm_config.use_gpu = body.value("use_gpu", requested_gpu_layers != 0);
 
                 manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
                 success = multimodal_bridge->load_model(mm_config);
@@ -5644,7 +5638,9 @@ void SnapLLMServer::load_speech_model(const SpeechFiles& files, SpeechKind kind,
     const auto start = std::chrono::steady_clock::now();
     manager_->get_bridge()->release_chat_sessions();  // Make room in GPU memory
     const int layers = gpu_layers < 0
-        ? automatic_gpu_layers(files.path, files.projector_path, config_.vram_budget_mb) : gpu_layers;
+        ? automatic_gpu_layers(files.path, files.projector_path,
+                               manager_->get_bridge()->vram_budget_left_mb(config_.vram_budget_mb))
+        : gpu_layers;
     error = speech_->load(files.name, files.path, files.projector_path, layers, inference_threads(threads));
     if (!error.empty()) {
         LogLine(std::cerr) << "[Server] Speech model '" << files.name << "': " << error << std::endl;

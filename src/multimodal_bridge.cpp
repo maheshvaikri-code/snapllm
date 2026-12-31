@@ -111,7 +111,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     // Load the main LLM model
     llama_model_params model_params = llama_model_default_params();
     const bool automatic = config.n_gpu_layers < 0;
-    model_params.n_gpu_layers = automatic ? automatic_gpu_layers(config.model_path, config.mmproj_path) : config.n_gpu_layers;
+    model_params.n_gpu_layers = automatic
+        ? automatic_gpu_layers(config.model_path, config.mmproj_path, config.vram_budget_left_mb) : config.n_gpu_layers;
 
     std::cout << "[MultimodalBridge] Loading LLM with n_gpu_layers=" << model_params.n_gpu_layers << std::endl;
 

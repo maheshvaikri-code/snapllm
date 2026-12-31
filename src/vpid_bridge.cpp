@@ -294,29 +294,27 @@ bool VPIDBridge::load_and_dequantize_model(
         }
     }
 
-    // GPU memory management: Smart VRAM-based eviction
-    // Calculate model size for VRAM tracking (done early before loading)
-    size_t model_size_for_vram = 0;
-    if (gpu_config.n_gpu_layers != 0) {
-        const auto checked_size = model_lifecycle::checked_model_size_mb(gguf_path);
-        if (!checked_size) {
-            LogLine(std::cerr) << "  [GPU Memory] Failed to determine model file size" << std::endl;
-            return false;
-        }
-        model_size_for_vram = *checked_size;
+    const auto checked_size = model_lifecycle::checked_model_size_mb(gguf_path);
+    if (!checked_size) {
+        LogLine(std::cerr) << "  [GPU Memory] Failed to determine model file size" << std::endl;
+        return false;
     }
-    
-    {
+    const size_t model_size_mb = *checked_size;
+    const int layer_count = gguf_layer_count(gguf_path);
+    const bool automatic = gpu_config.n_gpu_layers < 0;
+    const bool has_gpu = detect_gpu_memory().total_mb > 0;
+
+    // Within a budget, models that were not used for a while make room
+    if (has_gpu && gpu_config.n_gpu_layers != 0) {
         std::lock_guard<std::mutex> lock(models_mutex_);
-        LogLine() << "  [GPU Memory Check] model=" << model_name
-                  << ", size=" << model_size_for_vram << " MB"
-                  << ", estimated_used=" << total_vram_used_ << " MB"
-                  << ", configured_budget=" << configured_vram_budget_mb_ << " MB" << std::endl;
-        
-        // Only evict if this is a new model AND we don't have space
-        if (loaded_models_.find(model_name) == loaded_models_.end()) {
-            if (!ensure_vram_space(model_size_for_vram)) {
-                LogLine(std::cerr) << "  [GPU Memory] Model exceeds configured VRAM budget" << std::endl;
+        const size_t budget_mb = configured_vram_budget_mb_;
+        if (budget_mb > 0 && loaded_models_.find(model_name) == loaded_models_.end()) {
+            // A model that is too large for the budget is divided, unless its layers were set
+            const size_t needed_mb = automatic ? std::min(room_for_model_mb(model_size_mb), budget_mb)
+                                               : layers_mb(model_size_mb, gpu_config.n_gpu_layers, layer_count);
+            if (needed_mb > budget_mb || !ensure_vram_space(needed_mb)) {
+                LogLine(std::cerr) << "  [GPU Memory] " << gpu_config.n_gpu_layers << " layers need " << needed_mb
+                                   << " MB, more than the budget of " << budget_mb << " MB" << std::endl;
                 return false;
             }
         }
@@ -327,43 +325,24 @@ bool VPIDBridge::load_and_dequantize_model(
     model_params.load_mode = LLAMA_LOAD_MODE_MMAP;  // OS page cache speeds up reloads of evicted models
 
     // How many layers go on the GPU: as set by the user, or as many as fit
-    std::error_code size_error;
-    const auto gguf_file_bytes =
-        std::filesystem::file_size(gguf_path, size_error);
-    if (size_error) {
-        LogLine(std::cerr) << "  [GPU Layers] Failed to determine model file size" << std::endl;
-        return false;
-    }
-    size_t model_size_mb = gguf_file_bytes / (1024 * 1024);
-    
-    int n_gpu_layers;
-    if (gpu_config.n_gpu_layers >= 0) {
-        n_gpu_layers = gpu_config.n_gpu_layers;
+    int n_gpu_layers = gpu_config.n_gpu_layers;
+    if (!automatic) {
         LogLine() << "  [GPU] Manual config: " << n_gpu_layers << " layers on GPU" << std::endl;
         if (n_gpu_layers == 0) {
             LogLine() << "  [GPU] CPU-only mode requested" << std::endl;
         }
+    } else if (!has_gpu) {
+        n_gpu_layers = kAllGpuLayers;  // Means nothing without a GPU
+        LogLine() << "  [GPU] No GPU found, using the CPU" << std::endl;
     } else {
-        GpuMemory gpu;
-        if (gpu_config.vram_budget_mb > 0) {  // Set by the user, so it wins over what the GPU says
-            std::lock_guard<std::mutex> lock(models_mutex_);
-            gpu.total_mb = gpu_config.vram_budget_mb;
-            gpu.free_mb = model_lifecycle::subtract_saturating(gpu.total_mb, total_vram_used_);
-            gpu.name = "Budget";
-        } else {
-            gpu = detect_gpu_memory();
-        }
-        if (gpu.total_mb == 0) {
-            n_gpu_layers = kAllGpuLayers;  // Means nothing without a GPU
-            LogLine() << "  [GPU] No GPU found, using the CPU" << std::endl;
-        } else {
-            n_gpu_layers = layers_that_fit(model_size_mb, gpu.free_mb, gguf_layer_count(gguf_path));
-            LogLine() << "  [GPU] " << gpu.name << ": model " << model_size_mb << " MB, "
-                      << gpu.free_mb << " of " << gpu.total_mb << " MB free, "
-                      << (n_gpu_layers == kAllGpuLayers ? std::string("all") : std::to_string(n_gpu_layers))
-                      << " layers on GPU" << std::endl;
-        }
+        const GpuMemory gpu = gpu_memory_within(vram_budget_left_mb(0, model_name));
+        n_gpu_layers = layers_that_fit(model_size_mb, gpu.usable_mb, layer_count);
+        LogLine() << "  [GPU] " << gpu.name << ": model " << model_size_mb << " MB, "
+                  << gpu.free_mb << " of " << gpu.total_mb << " MB free, "
+                  << (n_gpu_layers == kAllGpuLayers ? std::string("all") : std::to_string(n_gpu_layers))
+                  << " layers on GPU" << std::endl;
     }
+    const size_t model_size_for_vram = layers_mb(model_size_mb, n_gpu_layers, layer_count);
 
     model_params.n_gpu_layers = n_gpu_layers;
 
@@ -1758,6 +1737,16 @@ std::optional<VPIDBridge::BridgeModelInfo> VPIDBridge::get_model_info(const std:
     }
 
     return info;
+}
+
+std::optional<size_t> VPIDBridge::vram_budget_left_mb(size_t budget_mb, const std::string& replaced) const {
+    std::lock_guard<std::mutex> lock(models_mutex_);
+    if (budget_mb == 0) budget_mb = configured_vram_budget_mb_;
+    if (budget_mb == 0) return std::nullopt;
+    const auto old = model_vram_usage_.find(replaced);
+    const size_t used = old == model_vram_usage_.end()
+        ? total_vram_used_ : model_lifecycle::subtract_saturating(total_vram_used_, old->second);
+    return model_lifecycle::subtract_saturating(budget_mb, used);
 }
 
 size_t VPIDBridge::get_gpu_memory_used() const {

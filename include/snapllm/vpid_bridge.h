@@ -323,6 +323,10 @@ public:
      */
     size_t get_gpu_memory_total() const;
 
+    /// What the chat models leave of the budget, or nothing without one. 0 stands for the budget of the
+    /// models loaded so far. A model that is about to be replaced does not count.
+    std::optional<size_t> vram_budget_left_mb(size_t budget_mb = 0, const std::string& replaced = "") const;
+
     /** Evict least-recently-used residents when configured VRAM is pressured. */
     bool rebalance_gpu_memory();
 

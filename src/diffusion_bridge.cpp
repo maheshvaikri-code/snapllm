@@ -100,8 +100,8 @@ bool DiffusionBridge::load_model(
         std::cerr << "[DiffusionBridge] Warning: Could not get file size" << std::endl;
     }
 
-    // Diffusion models typically need ~2x file size in VRAM due to working memory
-    size_t estimated_vram_mb = file_size_mb * 2;
+    constexpr size_t working_memory_mb = 2048;  // For one picture, as for the choice between GPU and CPU
+    size_t estimated_vram_mb = file_size_mb + working_memory_mb;
 
     // Ensure VRAM space
     if (!ensure_vram_space(estimated_vram_mb)) {
@@ -636,8 +636,7 @@ std::string DiffusionBridge::encode_image(const std::vector<uint8_t>& image_data
 }
 
 size_t DiffusionBridge::get_vram_budget_mb() const {
-    // The estimates are higher than what is really used, so small GPUs may try as well
-    constexpr size_t at_least = 12000;
+    constexpr size_t at_least = 8200;  // Files of up to 6 GB may be tried on every GPU
     static const size_t budget = std::max(at_least, detect_gpu_memory().first_total_mb);
     return budget;
 }
