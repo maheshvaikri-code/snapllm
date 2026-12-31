@@ -235,6 +235,94 @@ jobs:
       - name: Starts without a GPU
         run: bash scripts/ci_smoke_test.sh build_rocm/bin/snapllm
 
+  cuda-linux:
+    # Builds for one kind of GPU, and starts without one: GitHub has none of NVIDIA.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Get CUDA
+        run: |
+          bash scripts/get_cuda.sh build "$RUNNER_TEMP/cuda"
+          echo "CUDACXX=$RUNNER_TEMP/cuda/bin/nvcc" >> "$GITHUB_ENV"
+      - name: Is made for old and new GPUs
+        run: |
+          cmake -S . -B build_all -DSNAPLLM_CUDA=ON -DCUDAToolkit_ROOT="$RUNNER_TEMP/cuda" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF | tee configure.log
+          grep "Using CMAKE_CUDA_ARCHITECTURES=.*75-virtual;80-virtual;86-real;89-real" configure.log
+      - name: Configure
+        run: >-
+          cmake -S . -B build_cuda
+          -DSNAPLLM_CUDA=ON
+          -DCUDAToolkit_ROOT="$RUNNER_TEMP/cuda"
+          -DCMAKE_CUDA_ARCHITECTURES=86-real
+          -DCMAKE_SKIP_RPATH=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DGGML_NATIVE=OFF
+      - name: Build
+        run: cmake --build build_cuda -j 4
+      - name: Verify CPU requirements
+        run: bash scripts/check_cpu_requirements.sh build_cuda
+      - name: The download says what is missing, and gets it
+        run: |
+          mkdir -p download/bin driver
+          cp build_cuda/bin/snapllm download/bin/
+          cp scripts/get_cuda.sh download/
+          if download/get_cuda.sh start download < /dev/null 2> said.txt; then exit 1; fi
+          grep "needs the NVIDIA driver" said.txt
+          # Stands for the driver, and finds no GPU
+          ln -s "$RUNNER_TEMP/cuda/lib/stubs/libcuda.so" driver/libcuda.so.1
+          export LD_LIBRARY_PATH="$PWD/driver"
+          if download/get_cuda.sh start download < /dev/null 2> said.txt; then exit 1; fi
+          grep "To load them, run" said.txt
+          download/get_cuda.sh -y start download
+          ls -l download/lib
+          download/get_cuda.sh start download < /dev/null
+          echo "LD_LIBRARY_PATH=$PWD/download/lib:$PWD/driver" >> "$GITHUB_ENV"
+      - name: Starts without a GPU
+        run: bash scripts/ci_smoke_test.sh download/bin/snapllm
+      - name: C++ regression tests
+        run: ctest --test-dir build_cuda --output-on-failure -j 2
+
+  cuda-windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Get CUDA
+        shell: bash
+        run: |
+          bash scripts/get_cuda.sh build /c/cuda
+          echo 'CUDACXX=C:\cuda\bin\nvcc.exe' >> "$GITHUB_ENV"
+          echo 'CUDA_PATH=C:\cuda' >> "$GITHUB_ENV"
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          cmake -S . -B build_cuda -G Ninja -DSNAPLLM_CUDA=ON -DCUDAToolkit_ROOT=C:/cuda -DCMAKE_CUDA_ARCHITECTURES=86-real -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF || exit /b 1
+          cmake --build build_cuda -j 4
+      - name: The download gets what is missing
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force download\bin | Out-Null
+          Copy-Item build_cuda\bin\snapllm.exe download\bin\
+          Copy-Item scripts\get_cuda.ps1 download\
+          powershell -ExecutionPolicy Bypass -File download\get_cuda.ps1 -Yes
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem download\bin
+          foreach ($name in "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_LICENSE.txt") {
+            if (-not (Test-Path "download\bin\$name")) { throw "$name is missing" }
+          }
+      - name: Starts without a GPU or driver
+        run: powershell -File scripts/ci_smoke_test.ps1 -SnapllmPath download\bin\snapllm.exe
+      - name: C++ regression tests
+        run: ctest --test-dir build_cuda --output-on-failure -j 2
+
   vulkan-windows:
     runs-on: windows-2022
     steps:

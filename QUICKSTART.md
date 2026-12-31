@@ -46,7 +46,7 @@ A GPU is not required, but much faster: NVIDIA with CUDA, AMD and Intel with Vul
 ### Software Requirements
 
 - **Windows 10/11**, **Linux** (Ubuntu 22.04 or later), or **macOS 14** or later on Apple Silicon
-- For NVIDIA GPUs: driver 525 or later. CUDA is included in the GPU packages
+- For NVIDIA GPUs: driver 528.33 or later on Windows, 525.60 on Linux. The `cuda` download gets the other files at the first start
 
 ### Getting Models
 
@@ -69,24 +69,26 @@ There are many more on [Hugging Face](https://huggingface.co/models?sort=trendin
 Download the latest release from the [Releases](https://github.com/maheshvaikri-code/snapllm/releases) page.
 
 Choose:
-- `snapllm-X.X.X-windows-x64-gpu.zip` for Windows with an NVIDIA GPU
-- `snapllm-X.X.X-linux-x64-gpu.tar.gz` for Linux with an NVIDIA GPU
+- `snapllm-X.X.X-windows-x64-cuda.zip` for Windows with an NVIDIA GPU (after 1.18.1)
+- `snapllm-X.X.X-linux-x64-cuda.tar.gz` for Linux with an NVIDIA GPU (after 1.18.1)
 - `snapllm-X.X.X-macos-arm64.tar.gz` for Macs with Apple Silicon (uses the GPU)
 - `snapllm-X.X.X-windows-x64-vulkan.zip` or `snapllm-X.X.X-linux-x64-vulkan.tar.gz` with a GPU
   of AMD or Intel (after 1.18.1)
 - `snapllm-X.X.X-windows-x64-cpu.zip` or `snapllm-X.X.X-linux-x64-cpu.tar.gz` without a GPU
 
-GPU files for Windows and Linux are not attached to every release.
+The `cuda` downloads need some files of the NVIDIA CUDA Toolkit, which are not included. At the first start, SnapLLM offers to load them
+from NVIDIA (about 430 MB on Windows, 525 MB on Linux), and checks that they are the right ones. NVIDIA has its
+[own licence](https://docs.nvidia.com/cuda/eula/) for them. Version 1.18.1 and earlier: use the Docker image for NVIDIA GPUs.
 
 ### Step 2: Extract
 
 ```bash
 # Windows (PowerShell)
-Expand-Archive snapllm-X.X.X-windows-x64-gpu.zip -DestinationPath snapllm
+Expand-Archive snapllm-X.X.X-windows-x64-cuda.zip -DestinationPath snapllm
 
 # Linux
-tar -xzf snapllm-X.X.X-linux-x64-gpu.tar.gz
-cd snapllm-X.X.X-linux-x64-gpu
+tar -xzf snapllm-X.X.X-linux-x64-cuda.tar.gz
+cd snapllm-X.X.X-linux-x64-cuda
 
 # macOS
 tar -xzf snapllm-X.X.X-macos-arm64.tar.gz
@@ -712,7 +714,7 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 
 **Error: CUDA not found**
 - Install NVIDIA GPU drivers (525+)
-- Ensure CUDA DLLs are in the `bin` folder or PATH
+- In the `cuda` download for Windows, run `powershell -ExecutionPolicy Bypass -File get_cuda.ps1`. It loads missing CUDA files into the `bin` folder
 
 **Error: Port 6930 is already in use**
 - SnapLLM may be running already: open `http://localhost:6930`

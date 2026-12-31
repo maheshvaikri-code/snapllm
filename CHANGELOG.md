@@ -35,6 +35,9 @@
   the other place is away, entries wait in the log. Set it up on the Audit Log page.
 - Use all of the memory of NVIDIA GPUs. SnapLLM assumed 7 GB for each of them: large GPUs were partly unused, and small ones could run out
   of memory. It now asks the GPU, as on a Mac. Image models of more than 6 GB, such as SDXL, can be used on GPUs with enough memory.
+- Add downloads for NVIDIA GPUs, for Windows and Linux. They load the files of the CUDA Toolkit that they need from NVIDIA at the first start.
+- Use the fast instructions of newer NVIDIA GPUs. The Docker image for NVIDIA was made only for GPUs of 2014, and newer ones ran the same slower code.
+  Your own build had the same problem; use a new build folder.
 - `--gpu-layers` and `--vram-budget` also count for models that are loaded in the web UI or with the API. They were ignored there.
   The budget now counts the layers of the model. It assumed 32, and put at least 8 on the GPU even if they did not fit.
   A model that is larger than the budget is divided. It was refused, after all other models had been removed from memory.

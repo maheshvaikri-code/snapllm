@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false  # One of them can then be repeated alone
       matrix:
-        kind: [cpu, vulkan]
+        kind: [cpu, vulkan, cuda]
     steps:
       - name: Enable long paths
         run: git config --global core.longpaths true
@@ -148,7 +148,23 @@ jobs:
         run: |
           bash scripts/get_vulkan.sh /c/VulkanSDK/snapllm
           echo 'VULKAN_SDK=C:\VulkanSDK\snapllm' >> "$GITHUB_ENV"
+      - name: Get CUDA
+        if: matrix.kind == 'cuda'
+        shell: bash
+        run: |
+          bash scripts/get_cuda.sh build /c/cuda
+          echo 'CUDACXX=C:\cuda\bin\nvcc.exe' >> "$GITHUB_ENV"
+          echo 'CUDA_PATH=C:\cuda' >> "$GITHUB_ENV"
+          echo 'C:\cuda\bin' >> "$GITHUB_PATH"
+      - name: Build with CUDA
+        if: matrix.kind == 'cuda'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          cmake -S . -B build_cpu -G Ninja -DSNAPLLM_CUDA=ON -DCUDAToolkit_ROOT=C:/cuda -DSNAPLLM_AVX2=ON -DSNAPLLM_OPENMP=ON -DSNAPLLM_ENABLE_DIFFUSION=ON -DSNAPLLM_ENABLE_MULTIMODAL=ON -DSNAPLLM_HTTPS=ON -DOPENSSL_ROOT_DIR="%GITHUB_WORKSPACE%/build_openssl" -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF || exit /b 1
+          cmake --build build_cpu -j 4
       - name: Configure
+        if: matrix.kind != 'cuda'
         run: >-
           cmake -S . -B build_cpu -G "Visual Studio 17 2022" -A x64
           -DSNAPLLM_CUDA=OFF
@@ -163,6 +179,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DGGML_NATIVE=OFF
       - name: Build
+        if: matrix.kind != 'cuda'
         run: cmake --build build_cpu --config Release -j 2
       - name: Check https
         run: python scripts/check_https_build.py build_cpu/bin/snapllm.exe
@@ -202,6 +219,7 @@ jobs:
 
           # Binary
           Copy-Item "build_cpu\bin\snapllm.exe" "$dir\bin\"
+          if ($env:KIND -eq "cuda") { Copy-Item "scripts\get_cuda.ps1" "$dir\" -ErrorAction Stop }
 
           # Web UI
           Copy-Item "web-ui-dist\*" "$dir\ui\" -Recurse -Force
@@ -222,6 +240,13 @@ jobs:
           echo Starting SnapLLM Server with Web UI...
           echo.
           cd /d "%~dp0"
+          if exist get_cuda.ps1 (
+            powershell -NoProfile -ExecutionPolicy Bypass -File get_cuda.ps1
+            if errorlevel 1 (
+              pause
+              exit /b 1
+            )
+          )
           echo.
           bin\snapllm.exe --server --port 6930 --ui-dir ui %*
           pause
@@ -230,6 +255,10 @@ jobs:
           @'
           $ErrorActionPreference = "Stop"
           Set-Location $PSScriptRoot
+          if (Test-Path "$PSScriptRoot\get_cuda.ps1") {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\get_cuda.ps1"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
           $modelPath = Read-Host "Enter path to your .gguf model file"
           $modelName = Read-Host "Enter a name for this model"
           if ($modelName -notmatch '^[A-Za-z0-9_.-]{1,128}$') {
@@ -270,7 +299,7 @@ jobs:
     strategy:
       fail-fast: false  # One of them can then be repeated alone
       matrix:
-        kind: [cpu, vulkan]
+        kind: [cpu, vulkan, cuda]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -284,10 +313,20 @@ jobs:
       - name: Install Vulkan
         if: matrix.kind == 'vulkan'
         run: bash scripts/get_vulkan.sh "$PWD/build_vulkan_headers"
+      - name: Get CUDA
+        if: matrix.kind == 'cuda'
+        run: |
+          bash scripts/get_cuda.sh build "$RUNNER_TEMP/cuda"
+          # Stands for the driver, and finds no GPU
+          mkdir "$RUNNER_TEMP/driver"
+          ln -s "$RUNNER_TEMP/cuda/lib/stubs/libcuda.so" "$RUNNER_TEMP/driver/libcuda.so.1"
+          echo "CUDACXX=$RUNNER_TEMP/cuda/bin/nvcc" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/cuda/lib:$RUNNER_TEMP/driver" >> "$GITHUB_ENV"
       - name: Configure
         run: >-
           cmake -S . -B build_cpu
-          -DSNAPLLM_CUDA=OFF
+          -DSNAPLLM_CUDA=${{ matrix.kind == 'cuda' && 'ON' || 'OFF' }}
+          ${{ matrix.kind == 'cuda' && format('-DCMAKE_SKIP_RPATH=ON -DCUDAToolkit_ROOT={0}/cuda', runner.temp) || '' }}
           -DSNAPLLM_VULKAN=${{ matrix.kind == 'vulkan' && 'ON' || 'OFF' }}
           ${{ matrix.kind == 'vulkan' && format('-DVulkan_INCLUDE_DIR={0}/build_vulkan_headers/include', github.workspace) || '' }}
           -DSNAPLLM_AVX2=ON
@@ -326,6 +365,7 @@ jobs:
 
           # Binary
           cp build_cpu/bin/snapllm "${DIR}/bin/"
+          if [ "${KIND}" = cuda ]; then cp scripts/get_cuda.sh "${DIR}/"; fi
           chmod +x "${DIR}/bin/snapllm"
 
           # Web UI
@@ -349,6 +389,7 @@ jobs:
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
           echo "Starting SnapLLM Server with Web UI..."
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
           SCRIPT
@@ -358,6 +399,7 @@ jobs:
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
           echo ""
           echo " SnapLLM Server with Model"
           echo " ========================="
