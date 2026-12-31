@@ -37,9 +37,16 @@ foreach ($package in $needed) {
   $zip = Join-Path $bin ("cuda-load-" + [guid]::NewGuid() + ".zip")
   try {
     Write-Host "Loading $($package.Path) ..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$site/$($package.Path)" -OutFile $zip
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $package.Sum) {
-      throw "The file from NVIDIA is not the expected one: $($package.Path)"
+    for ($try = 1; ; $try++) {  # Downloads can break off
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri "$site/$($package.Path)" -OutFile $zip
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $package.Sum) { break }
+        throw "The file from NVIDIA is not the expected one: $($package.Path)"
+      } catch {
+        if ($try -ge 4) { throw }
+        Write-Host "$($_.Exception.Message) Trying again ..."
+        Start-Sleep -Seconds (5 * $try)
+      }
     }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
