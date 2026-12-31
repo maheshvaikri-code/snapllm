@@ -162,6 +162,7 @@ until an admin allows them.
 | **Reliable start and stop** (new) | One server for each port: a second one stops at once and says why. Stopping the background server never ends another program, also after a crash |
 | **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
+| **Fair limits** (new) | One key, a slow program or a slow server cannot block everybody else. [Details](DEVELOPER_GUIDE.md#limits-for-requests) |
 
 ### Supported Models
 
@@ -828,7 +829,11 @@ docker compose up --build
 ```
 
 Enter this key in the web UI at `http://localhost:6930`. Without `SNAPLLM_API_KEY`, SnapLLM
-generates a key, and the web UI on your own computer gets it by itself.
+generates a key, and the web UI on your own computer gets it by itself. The log does not show it:
+
+```bash
+docker compose exec snapllm cat /app/.config/snapllm/api_key   # Shows the generated key, for programs that need it
+```
 
 This builds the CPU image and mounts `./models`. To use another folder, set
 `SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
@@ -1498,7 +1503,7 @@ Options:
   --tls-cert FILE          Answer https:// with this certificate and its chain (PEM)
   --tls-key FILE           Its private key, without a passphrase
   --workspace-root PATH    Workspace directory
-  --ui-dir PATH            Web UI directory (auto-detected)
+  --ui-dir PATH            Web UI directory (default: ui, next to the folder of the program)
   --load-model NAME PATH   Pre-load a model
 ```
 

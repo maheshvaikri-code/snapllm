@@ -440,7 +440,7 @@ void print_usage() {
     std::cout << "  --restore FILE            Restore a backup at the next start of the server\n";
     std::cout << "  --host HOST               Server host (default: 127.0.0.1)\n";
     std::cout << "  --port PORT               Server port (default: 6930)\n";
-    std::cout << "  --ui-dir PATH             Web UI files directory (default: auto-detect)\n";
+    std::cout << "  --ui-dir PATH             Web UI files directory (default: ui, next to the folder of the program)\n";
     std::cout << "  SNAPLLM_API_KEY           Optional stable API key (generated automatically off loopback)\n";
     std::cout << "  --tls-cert FILE           Answer https:// with this certificate and its chain, in PEM format\n";
     std::cout << "  --tls-key FILE            Its private key, without a passphrase\n";
