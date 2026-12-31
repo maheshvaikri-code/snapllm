@@ -41,7 +41,7 @@ WORKDIR /app
 RUN groupadd --system snapllm && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
     && mkdir -p /workspace /models && chown -R snapllm:snapllm /app /workspace /models
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
-COPY --from=ui /src/desktop-app/dist /app/ui
+COPY --from=ui /src/desktop-app/dist /usr/local/ui
 COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/
 USER snapllm:snapllm
 EXPOSE 6930
