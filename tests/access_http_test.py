@@ -2400,9 +2400,29 @@ def check_orderly_stop(binary, home, workspace, model):
         reply = connection.getresponse()
         return connection, reply, reply.read(20)
 
-    connection, reply, start = stream(server, 100)
+    # The server waits 8 seconds for replies. With a simulated GPU, 100 tokens can take longer than that,
+    # so the length depends on the speed. The first reply also prepares the GPU and does not count.
+    for _ in range(2):
+        began = time.time()
+        connection, reply, start = stream(server, 10)
+        reply.read()
+        connection.close()
+        took = time.time() - began
+    tokens = max(10, min(100, int(10 * 3 / took)))
+    print(f"orderly stop: 10 tokens took {took:.2f} s, stopping during a reply of {tokens}", flush=True)
+
+    connection, reply, start = stream(server, tokens)
+    began = time.time()
     server.process.terminate()
-    text = (start + reply.read()).decode()
+    try:
+        text = (start + reply.read()).decode()
+    except http.client.IncompleteRead as error:
+        server.process.wait(20)
+        log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
+        check(False, "a reply that is being written is not cut off",
+              (tokens, len(error.partial), time.time() - began, server.process.returncode))
+        print(log[-2000:], flush=True)
+        raise
     check("data: [DONE]" in text and "error" not in text, "a reply that is being written ends normally", text[-200:])
     connection.close()
     check(server.process.wait(10) == 0, "exit code of an orderly stop", server.process.returncode)
@@ -2410,7 +2430,7 @@ def check_orderly_stop(binary, home, workspace, model):
 
     server = Server(binary, home, workspace, ADMIN)
     rows = server.call("GET", "/api/v1/usage", key=ADMIN)[1]["rows"]
-    check(sum(row["requests"] for row in rows) == 1 and rows[0]["output_tokens"] > 0, "usage from just before the stop", rows)
+    check(sum(row["requests"] for row in rows) == 3 and rows[0]["output_tokens"] > 20, "usage from just before the stop", rows)
     server.stop()
     check(server.process.returncode == 0, "exit code without requests", server.process.returncode)
 
