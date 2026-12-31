@@ -436,7 +436,7 @@ void print_usage() {
     std::cout << "  --stop TEXT               Stop sequence (can use multiple times)\n";
     std::cout << "\nGPU Configuration:\n";
     std::cout << "  --gpu-layers N            Number of layers on GPU (-1=auto, 0=CPU-only, 999=all)\n";
-    std::cout << "  --vram-budget MB          VRAM budget in MB (0=auto-detect, default: 7000)\n";
+    std::cout << "  --vram-budget MB          VRAM budget in MB (default: 0, as much as the GPU has free)\n";
     std::cout << "\nServer Mode (OpenAI-compatible HTTP API):\n";
     std::cout << "  --server                  Start HTTP server mode\n";
     std::cout << "  --daemon                  Start the local API as a user-level background process\n";
@@ -963,7 +963,7 @@ int main(int argc, char** argv) {
             repeat_penalty = std::stof(argv[++i]);
         }
         else if (arg == "--gpu-layers" && i + 1 < argc) {
-            gpu_layers = std::stoi(argv[++i]);
+            gpu_layers = std::clamp(std::stoi(argv[++i]), -1, 999);
         }
         else if (arg == "--vram-budget" && i + 1 < argc) {
             vram_budget = std::stoull(argv[++i]);
@@ -1232,6 +1232,8 @@ int main(int argc, char** argv) {
         config.host = server_host;
         config.port = server_port;
         config.workspace_root = workspace_root;
+        config.gpu_layers = cli_gpu_config.n_gpu_layers;
+        config.vram_budget_mb = cli_gpu_config.vram_budget_mb;
         config.cors_enabled = cors_enabled;
         config.timeout_seconds = timeout_seconds;
         config.max_concurrent_requests = max_concurrent_requests;

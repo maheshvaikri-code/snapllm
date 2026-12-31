@@ -4,6 +4,7 @@
 #include "gguf.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <vector>
@@ -12,15 +13,22 @@ namespace snapllm {
 
 GpuMemory detect_gpu_memory() {
     GpuMemory memory;
-#if (defined(__APPLE__) && defined(__arm64__)) || defined(SNAPLLM_HAS_VULKAN) || defined(SNAPLLM_HAS_ROCM)
     constexpr std::size_t bytes_per_mb = 1024U * 1024U;
     const auto add = [&](ggml_backend_dev_t device) {
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        if (total_bytes == 0) {  // The driver did not tell
+            free_bytes = total_bytes = kUnknownGpuMb * bytes_per_mb;
+            memory.reported = false;
+        }
+        // ggml subtracts without a check, so the result wraps when over-allocated. With unified memory
+        // CUDA reports what the computer has free, which can be more than the GPU has.
+        free_bytes = free_bytes > SIZE_MAX / 2 ? 0 : std::min(free_bytes, total_bytes);
         memory.total_mb += total_bytes / bytes_per_mb;
-        // ggml subtracts without a check, so the result wraps when over-allocated
-        memory.free_mb += free_bytes > total_bytes ? 0 : free_bytes / bytes_per_mb;
+        if (memory.first_total_mb == 0) memory.first_total_mb = memory.total_mb;
+        memory.free_mb += free_bytes / bytes_per_mb;
+        memory.usable_mb += usable_gpu_mb(free_bytes / bytes_per_mb);
         memory.name += (memory.name.empty() ? "" : " + ") + std::string(ggml_backend_dev_description(device));
     };
     const auto id_of = [](ggml_backend_dev_t device) {
@@ -48,8 +56,18 @@ GpuMemory detect_gpu_memory() {
         }
     }
     for (const auto device : dedicated.empty() ? integrated : dedicated) add(device);
-#endif
     return memory;
+}
+
+GpuMemory gpu_memory_within(std::optional<std::size_t> budget_left_mb) {
+    GpuMemory gpu = detect_gpu_memory();
+    if (gpu.total_mb == 0 || !budget_left_mb) return gpu;
+    if (!gpu.reported || *budget_left_mb < gpu.free_mb) {
+        gpu.free_mb = *budget_left_mb;
+        gpu.usable_mb = gpu.reported ? std::min(gpu.usable_mb, usable_gpu_mb(gpu.free_mb)) : usable_gpu_mb(gpu.free_mb);
+        gpu.name += ", within the budget";
+    }
+    return gpu;
 }
 
 int gguf_layer_count(const std::string& path) {
@@ -72,8 +90,9 @@ int gguf_layer_count(const std::string& path) {
     return layers;
 }
 
-int automatic_gpu_layers(const std::string& path, const std::string& companion_path) {
-    const GpuMemory gpu = detect_gpu_memory();
+int automatic_gpu_layers(const std::string& path, const std::string& companion_path,
+                         std::optional<std::size_t> budget_left_mb) {
+    const GpuMemory gpu = gpu_memory_within(budget_left_mb);
     if (gpu.total_mb == 0) return kAllGpuLayers;
     const auto size_mb = [](const std::string& file) -> std::size_t {
         std::error_code error;
@@ -81,8 +100,8 @@ int automatic_gpu_layers(const std::string& path, const std::string& companion_p
         return error ? 0 : static_cast<std::size_t>(bytes / (1024U * 1024U));
     };
     const std::size_t companion_mb = size_mb(companion_path);
-    const std::size_t free_mb = gpu.free_mb > companion_mb ? gpu.free_mb - companion_mb : 0;
-    return layers_that_fit(size_mb(path), free_mb, gguf_layer_count(path));
+    const std::size_t usable_mb = gpu.usable_mb > companion_mb ? gpu.usable_mb - companion_mb : 0;
+    return layers_that_fit(size_mb(path), usable_mb, gguf_layer_count(path));
 }
 
 }  // namespace snapllm

@@ -184,6 +184,7 @@ private:
     std::string current_model_;
     std::unordered_set<std::string> loaded_models_;
     std::unordered_map<std::string, std::string> model_paths_;  // model_name -> gguf_path for auto-reload
+    std::unordered_map<std::string, GPUConfig> gpu_configs_;  // And how it was loaded
     std::unordered_map<std::string, ModelPurpose> purposes_;  // Of the loaded models, also while evicted
     bool prompt_cache_enabled_ = true;
     mutable std::mutex state_mutex_;

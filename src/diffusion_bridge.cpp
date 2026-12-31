@@ -5,6 +5,7 @@
 
 #include "snapllm/diffusion_bridge.h"
 #include "snapllm/log_line.h"
+#include "snapllm/gpu_offload.h"
 #include "stable-diffusion.h"
 #include <iostream>
 #include <filesystem>
@@ -53,15 +54,16 @@ DiffusionBridge::DiffusionBridge(const std::string& workspace_root)
     std::cout << "[DiffusionBridge] System info: " << sd_get_system_info() << std::endl;
 }
 
-DiffusionBridge::~DiffusionBridge() {
-    // Free all loaded contexts
+DiffusionBridge::~DiffusionBridge() { unload_all(); }
+
+void DiffusionBridge::unload_all() {
     std::lock_guard<std::mutex> lock(work_mutex_);
-    for (auto& [name, ctx] : model_contexts_) {
-        if (ctx) {
-            free_sd_ctx(ctx);
-        }
+    std::vector<std::string> names;
+    {
+        std::lock_guard<std::mutex> models(models_mutex_);
+        for (const auto& [name, context] : model_contexts_) names.push_back(name);
     }
-    model_contexts_.clear();
+    for (const auto& name : names) remove(name);
 }
 
 bool DiffusionBridge::load_model(
@@ -98,8 +100,8 @@ bool DiffusionBridge::load_model(
         std::cerr << "[DiffusionBridge] Warning: Could not get file size" << std::endl;
     }
 
-    // Diffusion models typically need ~2x file size in VRAM due to working memory
-    size_t estimated_vram_mb = file_size_mb * 2;
+    constexpr size_t working_memory_mb = 2048;  // For one picture, as for the choice between GPU and CPU
+    size_t estimated_vram_mb = file_size_mb + working_memory_mb;
 
     // Ensure VRAM space
     if (!ensure_vram_space(estimated_vram_mb)) {
@@ -144,7 +146,7 @@ bool DiffusionBridge::load_model(
 
     std::cout << "[DiffusionBridge] Model '" << model_name << "' loaded successfully!" << std::endl;
     std::cout << "[DiffusionBridge] VRAM usage: " << estimated_vram_mb << " MB" << std::endl;
-    std::cout << "[DiffusionBridge] Total VRAM: " << total_vram_used_ << "/" << VRAM_BUDGET_MB << " MB" << std::endl;
+    std::cout << "[DiffusionBridge] Total VRAM: " << total_vram_used_ << "/" << get_vram_budget_mb() << " MB" << std::endl;
 
     return true;
 }
@@ -329,7 +331,7 @@ bool DiffusionBridge::load_multifile_model(const MultiFileModelParams& params) {
 
     std::cout << "[DiffusionBridge] Model '" << params.model_name << "' loaded successfully!" << std::endl;
     std::cout << "[DiffusionBridge] Architecture: " << arch << (is_video ? " (video)" : " (image)") << std::endl;
-    std::cout << "[DiffusionBridge] VRAM usage: " << estimated_vram_mb << "/" << VRAM_BUDGET_MB << " MB" << std::endl;
+    std::cout << "[DiffusionBridge] VRAM usage: " << estimated_vram_mb << "/" << get_vram_budget_mb() << " MB" << std::endl;
 
     return true;
 }
@@ -633,20 +635,26 @@ std::string DiffusionBridge::encode_image(const std::vector<uint8_t>& image_data
     return file;
 }
 
+size_t DiffusionBridge::get_vram_budget_mb() const {
+    constexpr size_t at_least = 8200;  // Files of up to 6 GB may be tried on every GPU
+    static const size_t budget = std::max(at_least, detect_gpu_memory().first_total_mb);
+    return budget;
+}
+
 bool DiffusionBridge::ensure_vram_space(size_t needed_mb) {
-    if (total_vram_used_ + needed_mb <= VRAM_BUDGET_MB) {
+    if (total_vram_used_ + needed_mb <= get_vram_budget_mb()) {
         return true;
     }
 
     std::cout << "[DiffusionBridge] Need " << needed_mb << " MB, have "
-              << (VRAM_BUDGET_MB - total_vram_used_) << " MB free, evicting..." << std::endl;
+              << (get_vram_budget_mb() - total_vram_used_) << " MB free, evicting..." << std::endl;
 
-    while (total_vram_used_ + needed_mb > VRAM_BUDGET_MB && !model_contexts_.empty()) {
+    while (total_vram_used_ + needed_mb > get_vram_budget_mb() && !model_contexts_.empty()) {
         std::string evicted = evict_lru_model();
         if (evicted.empty()) break;
     }
 
-    return (total_vram_used_ + needed_mb <= VRAM_BUDGET_MB);
+    return (total_vram_used_ + needed_mb <= get_vram_budget_mb());
 }
 
 std::string DiffusionBridge::evict_lru_model() {

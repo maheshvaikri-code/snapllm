@@ -116,6 +116,8 @@ struct ServerConfig {
     std::string workspace_root = "";         ///< Model workspace (default: ~/SnapLLM_Workspace)
     std::string default_models_path = "";    ///< Default models folder (default: ~/Models or C:\Models)
     std::string config_path = "";            ///< Config file path (auto-resolved if empty)
+    int gpu_layers = -1;                     ///< For models whose request names none; -1 for as many as fit
+    size_t vram_budget_mb = 0;               ///< 0 for as much as the GPU has free
     bool cors_enabled = true;                ///< Enable strict allowlisted CORS for browser access
     std::string api_key = "";                ///< Runtime API key; never returned by normal config
     std::vector<std::string> allowed_origins; ///< Exact additional browser origins

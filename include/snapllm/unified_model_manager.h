@@ -251,11 +251,6 @@ public:
     size_t get_total_vram_usage_mb() const;
 
     /**
-     * @brief Get VRAM budget
-     */
-    size_t get_vram_budget_mb() const { return VRAM_BUDGET_MB; }
-
-    /**
      * @brief Save generated image to file
      */
     static bool save_image(
@@ -291,8 +286,6 @@ private:
     std::unordered_map<std::string, ModelEntry> model_registry_;
     mutable std::mutex registry_mutex_;
 
-    // Unified VRAM management
-    static constexpr size_t VRAM_BUDGET_MB = 7000;
 
     /**
      * @brief Initialize bridges lazily

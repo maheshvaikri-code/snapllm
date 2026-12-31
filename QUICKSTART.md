@@ -562,8 +562,8 @@ snapllm [OPTIONS]
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--gpu-layers N` | Layers to offload to GPU (-1 = all) | -1 |
-| `--vram-budget N` | VRAM budget in MB (0 = auto) | 0 |
+| `--gpu-layers N` | Layers on the GPU (-1 = as many as fit) | -1 |
+| `--vram-budget N` | GPU memory for chat models in MB, at most what the GPU has free (0 = all of that) | 0 |
 
 ### Image Generation Options (Stable Diffusion)
 

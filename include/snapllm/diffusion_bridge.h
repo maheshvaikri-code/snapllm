@@ -212,6 +212,9 @@ public:
      */
     void unload_model(const std::string& model_name);
 
+    /// At the end of the program, while the graphics library is still there.
+    void unload_all();
+
     /**
      * @brief Check if model is loaded
      * @param model_name Model name
@@ -257,7 +260,7 @@ public:
     /**
      * @brief Get VRAM budget in MB
      */
-    size_t get_vram_budget_mb() const { return VRAM_BUDGET_MB; }
+    size_t get_vram_budget_mb() const;
 
     /**
      * @brief Get current VRAM usage in MB
@@ -278,7 +281,6 @@ private:
     mutable std::mutex models_mutex_;
 
     // VRAM management
-    static constexpr size_t VRAM_BUDGET_MB = 12000;  // Increased for SD3.5 testing
     std::unordered_map<std::string, size_t> model_vram_usage_;
     size_t total_vram_used_ = 0;
 

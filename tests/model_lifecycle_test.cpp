@@ -82,7 +82,12 @@ int main() {
         "model unload proceeds after context lifetime lease release");
 
     using snapllm::kAllGpuLayers;
-    using snapllm::layers_that_fit;
+    using snapllm::layers_mb;
+    using snapllm::room_for_model_mb;
+    using snapllm::usable_gpu_mb;
+    const auto layers_that_fit = [](std::size_t model_mb, std::size_t free_mb, int layers) {
+        return snapllm::layers_that_fit(model_mb, usable_gpu_mb(free_mb), layers);
+    };
     check(layers_that_fit(8300, 12124, 36) == kAllGpuLayers,
           "an 8 GB model fits a 16 GB Mac");
     check(layers_that_fit(9700, 12124, 36) == kAllGpuLayers &&
@@ -93,10 +98,24 @@ int main() {
     check(layers_that_fit(20000, 12500, 40) == 20,
           "a model that does not fit is split in proportion");
     check(layers_that_fit(5000, 0, 36) == 0, "no free memory means no GPU layers");
+    // Before, 7 GB were assumed for each GPU of NVIDIA
+    check(layers_that_fit(4900, 3700, 36) == 21, "an 8B model is divided on a 4 GB GPU");
+    check(layers_that_fit(4900, 7200, 36) == kAllGpuLayers, "and fits on an 8 GB GPU");
+    check(layers_that_fit(18500, 23500, 64) == kAllGpuLayers, "a 32B model fits on a 24 GB GPU");
+    check(snapllm::layers_that_fit(87000, 4 * usable_gpu_mb(23500), 80) < 80, "each GPU keeps a reserve of its own");
+    for (const std::size_t model : {1U, 7U, 4900U, 16384U, 18500U, 44000U}) {
+        check(layers_that_fit(model, room_for_model_mb(model), 36) == kAllGpuLayers, "a model fits in the room made for it");
+        check(layers_mb(model, kAllGpuLayers, 36) == model && layers_mb(model, 37, 36) == model, "all layers take all of it");
+        check(layers_mb(model, 0, 36) == 0, "no layers take nothing");
+    }
+    check(layers_mb(3700, 10, 36) == 1000, "some layers take their share");
     check(snapllm::gguf_layer_count("missing.gguf") == 32,
           "an unreadable file uses the fallback layer count");
     const auto gpu = snapllm::detect_gpu_memory();
     check(gpu.free_mb <= gpu.total_mb, "free GPU memory never exceeds the total");
+    check(gpu.first_total_mb <= gpu.total_mb && (gpu.first_total_mb == 0) == (gpu.total_mb == 0) &&
+              gpu.name.empty() == (gpu.total_mb == 0),
+          "a GPU has a name and memory, or there is none");
 
     using snapllm::ChatMessageData;
     namespace chat = snapllm::chat;

@@ -23,7 +23,7 @@ UnifiedModelManager::UnifiedModelManager(const std::string& workspace_root)
     std::cout << "  - Text LLMs (llama.cpp backend)" << std::endl;
     std::cout << "  - Image Diffusion (stable-diffusion.cpp backend)" << std::endl;
     std::cout << "  - Video Diffusion (experimental)" << std::endl;
-    std::cout << "[UnifiedManager] VRAM Budget: " << VRAM_BUDGET_MB << " MB\n" << std::endl;
+    std::cout << std::endl;
 
     // Create workspace directory
     std::filesystem::create_directories(workspace_root_);
@@ -341,7 +341,6 @@ void UnifiedModelManager::set_progress_callback(ProgressCallback callback) {
 
 void UnifiedModelManager::print_cache_stats() const {
     std::cout << "\n=== Unified Model Manager Stats ===" << std::endl;
-    std::cout << "Total VRAM Budget: " << VRAM_BUDGET_MB << " MB" << std::endl;
     std::cout << "Current VRAM Usage: " << get_total_vram_usage_mb() << " MB" << std::endl;
 
     std::cout << "\nLoaded Models:" << std::endl;
