@@ -85,9 +85,8 @@ cuda_nvml_dev/windows-x86_64/cuda_nvml_dev-windows-x86_64-12.6.77-archive.zip 45
   while read -r path sum; do
     file="$(load "$path" "$sum")"
     if [[ "$file" == *.zip ]]; then
-      unzip -q -o "$file" -d "$work/out"
-      cp -r "$work/out"/*/* "$folder/"
-      rm -rf "$work/out"
+      # The one of Windows can unpack zip files, the one of Git Bash cannot
+      "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$file")" -C "$(cygpath -w "$folder")" --strip-components=1
     else
       tar -xJf "$file" -C "$folder" --strip-components=1
     fi
