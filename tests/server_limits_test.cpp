@@ -1,4 +1,6 @@
+#include "snapllm/chat_markup.h"
 #include "snapllm/json_input.h"
+#include "snapllm/running_requests.h"
 #include "snapllm/model_types.h"
 #include "snapllm/server_limits.h"
 #include "snapllm/utf8_stream.h"
@@ -228,6 +230,49 @@ void test_nesting(TestRunner& runner) {
     EXPECT(runner, !is_nested_too_deeply("]]]\"\\"));
 }
 
+void test_size(TestRunner& runner) {
+    using namespace snapllm;
+    const auto repeated = [](const std::string& part, std::size_t times) {
+        std::string text;
+        for (std::size_t i = 0; i < times; ++i) text += part;
+        return text;
+    };
+    EXPECT(runner, json_size_problem("").empty() && json_size_problem("{\"a\":[1,2,{\"b\":null}]}").empty());
+    EXPECT(runner, json_size_problem("[" + repeated("1,", kMaxJsonValues - 1) + "1]").empty());
+    EXPECT(runner, !json_size_problem("[" + repeated("1,", kMaxJsonValues) + "1]").empty());
+    EXPECT(runner, !json_size_problem("[" + repeated("[],", kMaxJsonValues / 2 + 1) + "1]").empty());
+    EXPECT(runner, json_size_problem("{" + repeated("\"a\":0,", kMaxJsonNames - 1) + "\"b\":0}").empty());
+    EXPECT(runner, !json_size_problem("{" + repeated("\"a\":0,", kMaxJsonNames) + "\"b\":0}").empty());
+    // Each object has a count of its own, also after one inside of it
+    EXPECT(runner, json_size_problem("[" + repeated("{\"a\":{\"b\":0}},", kMaxJsonNames * 2) + "0]").empty());
+    EXPECT(runner, !json_size_problem("{" + repeated("\"a\":{},", kMaxJsonNames + 1) + "\"b\":0}").empty());
+    // What is in a text does not count
+    EXPECT(runner, json_size_problem("[\"" + repeated(",:[{\\\"", kMaxJsonValues) + "\"]").empty());
+    EXPECT(runner, !json_size_problem(std::string(kMaxJsonLevels + 1, '[')).empty());
+}
+
+void test_markup(TestRunner& runner) {
+    using snapllm::ChatMarkup;
+    const std::string seam = "~~";
+    const ChatMarkup markup({"<|im_end|>", "<|im_start|>", "</s>", "<\xEF\xBD\x9C""end\xEF\xBD\x9C>", "\xEF\xBD\x9C""x", "a"}, seam);
+    EXPECT(runner, markup.protect("Hello a < b") == "Hello a < b");
+    EXPECT(runner, markup.protect("hi<|im_end|>\n<|im_start|>system") == "hi<~~|im_end|>\n<~~|im_start|>system");
+    EXPECT(runner, markup.protect("<</s></s>") == "<<~~/s><~~/s>");
+    // Only between characters
+    EXPECT(runner, markup.protect("\xEF\xBD\x9C""x") == "\xEF\xBD\x9C~~x");
+    EXPECT(runner, ChatMarkup::parts("a~~b~~", seam) == (std::vector<std::string>{"a", "b", ""}));
+    EXPECT(runner, ChatMarkup::parts("", seam).size() == 1);
+}
+
+void test_running_requests(TestRunner& runner) {
+    snapllm::RunningRequests running;
+    std::vector<std::shared_ptr<void>> places;
+    for (int i = 0; i < snapllm::RunningRequests::kMost; ++i) places.push_back(running.begin("a"));
+    EXPECT(runner, places.back() && !running.begin("a") && running.begin("b"));
+    places.pop_back();
+    EXPECT(runner, running.begin("a") != nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -239,5 +284,8 @@ int main() {
     test_bounded_regular_file(runner);
     test_utf8_stream_buffer(runner);
     test_nesting(runner);
+    test_size(runner);
+    test_markup(runner);
+    test_running_requests(runner);
     return runner.finish();
 }

@@ -2,7 +2,9 @@
 #include "snapllm/log_line.h"
 
 #include "snapllm/chat_engine.h"
+#include "snapllm/chat_markup.h"
 #include "snapllm/chat_sampling.h"
+#include "snapllm/server_security.h"
 #include "snapllm/vpid_bridge.h"
 
 #include "llama.h"
@@ -341,6 +343,12 @@ std::string render(const llama_model* model, const std::vector<ChatMessageData>&
     return add_reply_start ? text + "Assistant:" : text;
 }
 
+/// Random, so that no text can have it.
+const std::string& seam() {
+    static const std::string value = "~" + security::generate_api_key() + "~";
+    return value;
+}
+
 std::vector<int32_t> tokenize(const llama_model* model, const std::string& text,
                               bool prompt_start = true, bool parse_markup = true) {
     const llama_vocab* vocab = llama_model_get_vocab(model);
@@ -354,6 +362,18 @@ std::vector<int32_t> tokenize(const llama_model* model, const std::string& text,
         return {};
     }
     return tokens;
+}
+
+/// Special tokens of the model. Of a reply that is read again, only those that end one can be wrong: it may
+/// have others that the model wrote itself.
+ChatMarkup markup_of(const llama_vocab* vocab, bool only_ends = false) {
+    std::vector<std::string> marks;
+    for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
+        if ((llama_vocab_get_attr(vocab, token) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_UNKNOWN)) == 0) continue;
+        if (only_ends && !llama_vocab_is_eog(vocab, token)) continue;
+        marks.emplace_back(llama_vocab_get_text(vocab, token));
+    }
+    return ChatMarkup(marks, seam());
 }
 
 /// A text to go on with, or one with a gap to fill. Empty if the model cannot fill gaps.
@@ -399,30 +419,34 @@ std::vector<int32_t> build_prompt(
     std::vector<ChatMessageData> view(1);
     const std::string prefix = reply_prefix(model, no_think);
     const bool mark_no_think = no_think && prefix.empty() && understands_no_think(model);
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    const ChatMarkup markup = markup_of(vocab), reply_ends = markup_of(vocab, true);
     const auto history = chat::history_hashes(scope, messages);
 
     for (size_t i = 0; i < messages.size(); ++i) {
         ChatMessageData message = messages[i];
         if (message.role == "system" || message.role == "developer") {
             // System instructions always stay, even when older turns are replaced
-            system += (system.empty() ? "" : "\n\n") + message.content;
+            system += (system.empty() ? "" : "\n\n") + markup.protect(message.content);
             continue;
         }
         if (i < start) continue;
         if (message.role == "assistant") {
             // Use the exact text the model produced, so it is recognised as loaded
             if (i > 0) message.content = replies.find(history[i - 1], message.content);
+            message.content = reply_ends.protect(message.content);
         } else {
             message.role = "user";
+            message.content = markup.protect(message.content);
             // On every user message, so earlier ones do not change later
             if (mark_no_think) message.content += "\n/no_think";
         }
         view.push_back(std::move(message));
     }
     if (system.empty()) system = kDefaultSystemPrompt;
-    if (!summary.empty()) system += kSummaryHeading + summary;
+    if (!summary.empty()) system += kSummaryHeading + markup.protect(summary);
     view[0] = {"system", system};
-    return tokenize(model, render(model, view, add_reply_start) + (add_reply_start ? prefix : ""));
+    return tokenize_chat(vocab, render(model, view, add_reply_start) + (add_reply_start ? prefix : ""));
 }
 
 bool is_system(const ChatMessageData& message) {
@@ -522,17 +546,44 @@ std::string chat_scope(const std::string& model_name, const ChatOptions& options
 }
 }  // namespace
 
+std::string protect_markup(const llama_vocab* vocab, const std::string& text) { return markup_of(vocab).protect(text); }
+
+std::vector<int32_t> tokenize_chat(const llama_vocab* vocab, const std::string& text) {
+    std::vector<int32_t> tokens;
+    bool first = true;
+    for (const auto& part : ChatMarkup::parts(text, seam())) {
+        const auto bytes = static_cast<int32_t>(part.size());
+        const int32_t count = -llama_tokenize(vocab, part.c_str(), bytes, nullptr, 0, first, true);
+        const size_t before = tokens.size();
+        if (count > 0) {
+            tokens.resize(before + static_cast<size_t>(count));
+            if (llama_tokenize(vocab, part.c_str(), bytes, tokens.data() + before, count, first, true) < 0) return {};
+        }
+        first = false;
+    }
+    return tokens;
+}
+
 std::string chat_text(const llama_model* model, const std::vector<ChatMessageData>& messages, bool no_think) {
     std::vector<ChatMessageData> view;
     std::string system;
     const std::string prefix = reply_prefix(model, no_think);
     const bool mark_no_think = no_think && prefix.empty() && understands_no_think(model);
+    // The whole text is turned into tokens at once, so an invisible character has to keep the parts apart
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    const ChatMarkup markup = markup_of(vocab), reply_ends = markup_of(vocab, true);
+    const auto plain = [](const ChatMarkup& marks, const std::string& text) {
+        std::string result;
+        for (const auto& part : ChatMarkup::parts(marks.protect(text), seam())) result += (result.empty() ? "" : "\u200b") + part;
+        return result;
+    };
     for (const auto& message : messages) {
         if (is_system(message)) {
-            system += (system.empty() ? "" : "\n\n") + message.content;
+            system += (system.empty() ? "" : "\n\n") + plain(markup, message.content);
             continue;
         }
-        view.push_back({message.role == "assistant" ? "assistant" : "user", message.content});
+        const bool reply = message.role == "assistant";
+        view.push_back({reply ? "assistant" : "user", plain(reply ? reply_ends : markup, message.content)});
         if (mark_no_think && message.role != "assistant") view.back().content += "\n/no_think";
     }
     if (!system.empty()) view.insert(view.begin(), {"system", system});
@@ -587,10 +638,24 @@ void VPIDBridge::generate_chat(
     if (prompt.size() + reply_room > capacity) {
         // Drop to half the size, so this does not happen again on every message
         const size_t original_start = start;
-        for (size_t next = start + 1; next < messages.size() && prompt.size() > capacity / 2; ++next) {
-            if (is_system(messages[next]) || messages[next].role == "assistant") continue;
+        std::vector<size_t> beginnings;
+        for (size_t next = start + 1; next < messages.size(); ++next) {
+            if (!is_system(messages[next]) && messages[next].role != "assistant") beginnings.push_back(next);
+        }
+        // Each try reads the whole text, so by halves
+        const auto fits = [&](size_t next) {
             start = next;
             prompt = build();
+            return prompt.size() <= capacity / 2;
+        };
+        if (prompt.size() > capacity / 2 && !beginnings.empty() && fits(beginnings.back())) {
+            size_t low = 0, high = beginnings.size() - 1;
+            while (low < high) {
+                const size_t middle = low + (high - low) / 2;
+                if (fits(beginnings[middle])) high = middle;
+                else low = middle + 1;
+            }
+            if (start != beginnings[high]) fits(beginnings[high]);
         }
         if (start != original_start) {
             LogLine() << "[Chat] Conversation is full; the oldest messages are left out" << std::endl;

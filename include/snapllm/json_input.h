@@ -40,6 +40,38 @@ inline bool is_nested_too_deeply(std::string_view text, std::size_t most = kMaxJ
     return false;
 }
 
+/// Each value takes about 50 times the memory of its text, so a small request could use up all of it.
+constexpr std::size_t kMaxJsonValues = 200'000;
+/// ordered_json compares each name with all others of its object.
+constexpr std::size_t kMaxJsonNames = 5'000;
+
+/// Why a request should not be parsed, or an empty text. It does not have to be valid JSON.
+inline std::string_view json_size_problem(std::string_view text) noexcept {
+    std::size_t names[kMaxJsonLevels + 1] = {};
+    std::size_t levels = 0, values = 0;
+    bool in_string = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\') ++i;
+            else if (c == '"') in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '[' || c == '{') {
+            if (++levels > kMaxJsonLevels) return "more than 128 levels of lists and objects";
+            names[levels] = 0;
+            if (++values > kMaxJsonValues) return "more than 200000 values";
+        } else if (c == ',') {
+            if (++values > kMaxJsonValues) return "more than 200000 values";
+        } else if (c == ':') {
+            if (++names[levels] > kMaxJsonNames) return "an object with more than 5000 fields";
+        } else if ((c == ']' || c == '}') && levels > 0) {
+            --levels;
+        }
+    }
+    return {};
+}
+
 /// Like Json::parse without exceptions: the result is_discarded() if the text is not valid or nested too deeply.
 template <typename Json = nlohmann::json>
 Json parse_json_input(std::string_view text) {

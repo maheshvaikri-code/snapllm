@@ -74,7 +74,8 @@ public:
                                    size_t max_tokens = 100, size_t* actual_tokens = nullptr,
                                    float temperature = 0.8f, float top_p = 0.95f,
                                    int top_k = 40, float repeat_penalty = 1.1f,
-                                   size_t* prompt_tokens = nullptr);
+                                   size_t* prompt_tokens = nullptr,
+                                   const std::function<bool()>& wanted = {});
     std::vector<std::string> generate_batch(const std::vector<std::string>& prompts, size_t max_tokens = 100);
 
     // Parallel batch processing with per-prompt chat messages and sampling parameters
@@ -87,7 +88,8 @@ public:
     std::vector<BatchResult> generate_batch_for_model(
         const std::string& model_name, const std::vector<BatchPromptItem>& items,
         float default_temp = 0.8f, float default_top_p = 0.95f,
-        int default_top_k = 40, float default_repeat_penalty = 1.1f
+        int default_top_k = 40, float default_repeat_penalty = 1.1f,
+        const std::function<bool()>& wanted = {}
     );
 
     // Streaming inference - true token-by-token streaming with callback

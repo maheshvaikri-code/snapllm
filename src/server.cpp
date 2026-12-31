@@ -7,6 +7,7 @@
  */
 
 #include "http_library.h"  // First: it sets up the Windows socket headers
+#include "reading_limit.h"
 #include "found_passages.h"
 #include "limits_json.h"
 #include "openapi.h"
@@ -784,7 +785,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
     // potentially long inference and response-write durations.
     constexpr time_t kRequestReadTimeoutSeconds = 2;
     svr_->set_read_timeout(kRequestReadTimeoutSeconds, 0);
-    svr_->set_write_timeout(config_.timeout_seconds, 0);
+    svr_->set_write_timeout((std::min)(config_.timeout_seconds, kMaxWriteSeconds), 0);
     // On macOS the listener notices only after this time that it was closed, so it
     // is also how long a restart or shutdown waits.
     svr_->set_idle_interval(0, 200 * 1000);
@@ -915,12 +916,19 @@ static thread_local const httplib::Request* background_request = nullptr;
 // Requests that can't acquire a slot within timeout get HTTP 503.
 // ============================================================================
 
-bool SnapLLMServer::acquire_inference_gate(int timeout_ms, const std::string& group) {
-    if (!background_caller) return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+bool SnapLLMServer::acquire_inference_gate(int timeout_ms, const std::string& group, const std::function<bool()>& wanted) {
+    if (!background_caller) return inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms), wanted);
     ++batches_waiting_;                // People do not wait for each other because of these
-    const bool acquired = inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms));
+    const bool acquired = inference_gate_.acquire(group, std::chrono::milliseconds(timeout_ms), wanted);
     --batches_waiting_;
     return acquired;
+}
+
+bool SnapLLMServer::wait_for_turn(const httplib::Request& req, httplib::Response& res, const std::string& group) {
+    if (acquire_inference_gate(config_.timeout_seconds * 1000, group, [&req] { return !req.is_connection_closed(); })) return true;
+    total_errors_++;
+    send_error(res, "Server busy - too many concurrent inference requests. Please retry.", "server_busy", 503);
+    return false;
 }
 
 void SnapLLMServer::release_inference_gate(const std::string& group) {
@@ -1307,6 +1315,9 @@ void SnapLLMServer::run_with_fallback(
     const auto start = std::chrono::steady_clock::now();
     std::string first_error;
     int first_status = 400;
+    const auto wanted = [&attempt] {
+        return background_request ? !background_request->is_connection_closed() : !attempt.wanted || attempt.wanted();
+    };
 
     /// Returns true if there is a reply, or a part of one.
     const auto try_model = [&] {
@@ -1340,7 +1351,7 @@ void SnapLLMServer::run_with_fallback(
                 stats.error = refusal;
                 stats.error_status = 429;
             }
-        } else if (!acquire_inference_gate(config_.timeout_seconds * 1000, model)) {
+        } else if (!acquire_inference_gate(config_.timeout_seconds * 1000, model, wanted)) {
             stats.error = "Server busy - too many concurrent inference requests. Please retry.";
             stats.error_status = 503;
         } else {
@@ -1365,8 +1376,7 @@ void SnapLLMServer::run_with_fallback(
     };
     /// Nobody waits for the reply, so no other model has to do the work, or gets to see the request.
     const auto client_left = [&] {
-        const bool wanted = background_request ? !background_request->is_connection_closed() : !attempt.wanted || attempt.wanted();
-        if (stats.error_status != 499 && wanted) return false;
+        if (stats.error_status != 499 && wanted()) return false;
         stats.error = "The client has gone";
         stats.error_status = 499;
         return true;
@@ -1991,6 +2001,15 @@ bool SnapLLMServer::authorize_request(
             send_error(res, problem, "permission_error", 403);
             return false;
         }
+        // Each waits in a thread of its own. If one key had all of them, nobody else would get an answer
+        auto place = running_requests_.begin(caller.key_id);
+        if (!place) {
+            res.set_header("Retry-After", "1");
+            send_error(res, "This API key already has " + std::to_string(RunningRequests::kMost) + " requests that are not finished",
+                       "rate_limit_error", 429);
+            return false;
+        }
+        res.user_data.set("place", std::move(place));  // Until the reply is sent
         if (const auto refusal = usage_->admit(caller)) {
             res.set_header("Retry-After", std::to_string(refusal->retry_after));
             send_error(res, refusal->message, "rate_limit_error", 429);
@@ -2012,8 +2031,8 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
     if (!authorize_request(req, res, true)) {
         return true;
     }
-    if (is_nested_too_deeply(req.body)) {   // Before anything reads it
-        send_error(res, "The request has more than " + std::to_string(kMaxJsonLevels) + " levels of lists and objects");
+    if (const auto problem = json_size_problem(req.body); !problem.empty()) {   // Before anything reads it
+        send_error(res, "The request has " + std::string(problem));
         return true;
     }
     const std::string& path = req.path;
@@ -2552,7 +2571,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
 
 void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Response& res) {
     if (current_key_id.empty()) return;  // Refused keys are recorded where they are checked
-    const bool readable = !is_nested_too_deeply(req.body);   // Nobody else may have checked it: the role comes first
+    const bool readable = json_size_problem(req.body).empty();   // Nobody else may have checked it: the role comes first
     for (const auto& known : kAuditedRequests) {
         const std::string path = known.path;
         const bool has_target = path.back() == '/';
@@ -3752,6 +3771,7 @@ void SnapLLMServer::handle_chat_completions(const httplib::Request& req, httplib
                 [this, caller, chat_messages, options, completion_id, created, usable_models, usage_json,
                  has_tools, one_call, new_tool_call, stops, sources](
                     size_t /*offset*/, httplib::DataSink& sink) {
+                    limit_waiting(sink);
                     ChatStats stats;
                     std::string current_model = usable_models.models.front();
                     bool started = false;
@@ -4062,6 +4082,7 @@ void SnapLLMServer::handle_completions(const httplib::Request& req, httplib::Res
         res.set_header("Connection", "keep-alive");
         res.set_chunked_content_provider(MIMETYPE_SSE, [this, run, reply_json, add_result, first = models.models.front()](
                                                            size_t /*offset*/, httplib::DataSink& sink) {
+            limit_waiting(sink);
             const auto send = [&sink](const json& event) {
                 const std::string data = "data: " + dump_response(event) + "\n\n";
                 sink.write(data.data(), data.size());
@@ -4191,6 +4212,7 @@ void SnapLLMServer::handle_responses(const httplib::Request& req, httplib::Respo
             MIMETYPE_SSE,
             [this, asked = *asked, run, new_id, messages = request->messages, options = request->options,
              sources = request->sources](size_t /*offset*/, httplib::DataSink& sink) {
+                limit_waiting(sink);
                 ResponsesWriter writer(asked, get_timestamp(), new_id,
                                        [&](const std::string& event, const nlohmann::ordered_json& data) {
                     json sent = data;
@@ -4706,6 +4728,7 @@ void SnapLLMServer::handle_messages(const httplib::Request& req, httplib::Respon
                 [this, caller, chat_messages, options, message_id, usable_models, has_tools,
                  new_tool_use_id, stops](
                     size_t /*offset*/, httplib::DataSink& sink) {
+                    limit_waiting(sink);
                     const auto send_event = [&sink](const char* event, const json& data) {
                         const std::string text = std::string("event: ") + event +
                             "\ndata: " + dump_response(data) + "\n\n";
@@ -6200,15 +6223,6 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
     const Caller caller = identify(req);
     total_requests_++;
 
-    // === INFERENCE GATE ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
-    InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
-
     try {
         json body = json::parse(req.body);
         if (!body.is_object()) {
@@ -6267,6 +6281,8 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
             send_error(res, "No model loaded", "no_model", 400);
             return;
         }
+        if (!wait_for_turn(req, res)) return;
+        const InferenceGateGuard gate_guard(true, [this] { release_inference_gate(); });
         if (!manager_->is_loaded(current_model)) {
             send_error(res, "Model not loaded: " + current_model, "model_not_found", 404);
             return;
@@ -6279,7 +6295,7 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
         if (!guard_local({&prompt}, res)) return;
         std::string result = manager_->generate_for_model(
             current_model, prompt, static_cast<size_t>(max_tokens), &actual_tokens,
-            temperature, top_p, top_k, repeat_penalty, &prompt_tokens
+            temperature, top_p, top_k, repeat_penalty, &prompt_tokens, [&req] { return !req.is_connection_closed(); }
         );
 
         auto end_time = std::chrono::high_resolution_clock::now();
@@ -6318,15 +6334,6 @@ void SnapLLMServer::handle_generate(const httplib::Request& req, httplib::Respon
 void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::Response& res) {
     const Caller caller = identify(req);
     total_requests_++;
-
-    // === INFERENCE GATE ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {  // request budget covers queue wait and generation
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
-    InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
 
     try {
         json body = json::parse(req.body);
@@ -6488,6 +6495,8 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             send_error(res, "No model loaded", "no_model", 400);
             return;
         }
+        if (!wait_for_turn(req, res)) return;
+        const InferenceGateGuard gate_guard(true, [this] { release_inference_gate(); });
         if (!manager_->is_loaded(current_model)) {
             send_error(res, "Model not loaded: " + current_model, "model_not_found", 404);
             return;
@@ -6517,6 +6526,7 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         constexpr size_t kGroup = 8;
         std::vector<snapllm::BatchResult> results;
         for (size_t from = 0; from < items.size(); from += kGroup) {
+            if (req.is_connection_closed()) return;
             const size_t count = (std::min)(kGroup, items.size() - from);
             const auto refusal = limited && from > 0 ? usage_->admit(caller, false) : std::nullopt;
             if (refusal) {
@@ -6529,11 +6539,10 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             const auto began = std::chrono::steady_clock::now();
             const auto group = manager_->generate_batch_for_model(
                 current_model, {items.begin() + static_cast<std::ptrdiff_t>(from), items.begin() + static_cast<std::ptrdiff_t>(from + count)},
-                default_temp, default_top_p, default_top_k, default_repeat);
+                default_temp, default_top_p, default_top_k, default_repeat, [&req] { return !req.is_connection_closed(); });
             UsageAmount used;
             used.requests = count;
             for (const auto& one : group) {
-                if (!one.success) continue;
                 used.input_tokens += one.prompt_tokens;
                 used.output_tokens += one.tokens_generated;
             }
@@ -6656,11 +6665,7 @@ std::optional<SnapLLMServer::Pictures> SnapLLMServer::make_pictures(
     }
     if (!guard_local({&request.prompt, &request.negative_prompt}, res)) return std::nullopt;
 
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return std::nullopt;
-    }
+    if (!wait_for_turn(req, res)) return std::nullopt;
     const InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
 
     // Chosen here, so that the reply can say which one it was
@@ -6855,15 +6860,6 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
     const Caller caller = identify(req);
     total_requests_++;
 
-    // === INFERENCE GATE ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
-    InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
-
     try {
         json body = json::parse(req.body);
         if (!body.is_object()) {
@@ -6954,6 +6950,8 @@ void SnapLLMServer::handle_vision_generate(const httplib::Request& req, httplib:
         }
 
         if (!guard_local({&prompt}, res)) return;
+        if (!wait_for_turn(req, res)) return;
+        const InferenceGateGuard gate_guard(true, [this] { release_inference_gate(); });
         ChatMessageData message{"user", "", {}};
         for (const auto& image : image_data_list) {
             if (!add_picture(image, message, validation_error)) {
@@ -7074,12 +7072,7 @@ void SnapLLMServer::handle_context_ingest(const httplib::Request& req, httplib::
     const Caller caller = identify(req);
     total_requests_++;
     // === INFERENCE GATE: Context ingestion runs inference to build KV cache ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
+    if (!wait_for_turn(req, res)) return;
     InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
 
     try {
@@ -7323,12 +7316,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
     const Caller caller = identify(req);
     total_requests_++;
     // === INFERENCE GATE: Context query runs inference ===
-    if (!acquire_inference_gate(config_.timeout_seconds * 1000)) {
-        total_errors_++;
-        send_error(res, "Server busy - too many concurrent inference requests. Please retry.",
-                   "server_busy", 503);
-        return;
-    }
+    if (!wait_for_turn(req, res)) return;
     InferenceGateGuard gate_guard(true, [this]() { release_inference_gate(); });
 
     try {
@@ -7448,6 +7436,7 @@ void SnapLLMServer::handle_context_query(const httplib::Request& req, httplib::R
                 MIMETYPE_SSE,
                 [this, handle, query, config, error_status, to_json, milliseconds_since, record](
                     size_t /*offset*/, httplib::DataSink& sink) {
+                    limit_waiting(sink);
                     const auto send = [&sink](const std::string& data) {
                         const std::string event = "data: " + data + "\n\n";
                         sink.write(event.data(), event.size());

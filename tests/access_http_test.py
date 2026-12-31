@@ -5583,6 +5583,75 @@ def check_contexts(server):
     check(call("DELETE", "/api/v1/models/small")[0] == 200, "unload by name")
 
 
+def check_hostile_requests(binary, home, model):
+    """One key can neither use up the memory nor keep everybody else waiting."""
+    folder = home / "hostile"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+
+    def call(path, body=None, key=ADMIN, method="POST"):
+        return server.call(method, path, body, key)[:2]
+
+    def send(path, body, key):
+        data = json.dumps(body).encode()
+        connection = socket.create_connection(("127.0.0.1", server.port), timeout=20)
+        connection.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nAuthorization: Bearer {key}\r\n"
+                            f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data)
+        return connection
+
+    try:
+        key, other = (call("/api/v1/keys", {"name": name})[1]["api_key"] for name in ("Many", "Other"))
+        for path, body, reason in (
+                ("/v1/chat/completions", {"x": [[]] * 200001}, "200000 values"),
+                ("/v1/responses", {str(i): 0 for i in range(5001)}, "5000 fields"),
+                ("/api/v1/teams", {"x": {str(i): 0 for i in range(5001)}}, "5000 fields")):
+            status, reply = call(path, body, key if path.startswith("/v1") else ADMIN)
+            check(status == 400 and reason in reply["error"]["message"], "too much JSON", (path, status, reply))
+        if not model:
+            return
+        local = folder / "workspace" / "models" / "small.gguf"
+        shutil.copyfile(model, local)
+        check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load")
+
+        def ask(text, who=other, **more):
+            return call("/v1/chat/completions", {"model": "small", "max_tokens": 2, "messages": [{"role": "user", "content": text}], **more}, who)
+
+        def length(text):
+            return ask(text)[1]["usage"]["prompt_tokens"]
+
+        check(length("</s>" * 50) >= length("(/s)" * 50), "the end of a message cannot be written into one")
+
+        # Dropping old messages must not read everything again for each of them
+        long = [{"role": "system", "content": "lorem ipsum " * 20000}] * 4 + [{"role": "user", "content": "a"}] * 250
+        started = time.time()
+        status, _ = ask("", messages=long)
+        check(status == 400 and time.time() - started < 5, "too long is found soon", (status, time.time() - started))
+
+        status, reply = call("/api/v1/generate/batch", {"model": "small", "prompts": ["word " * 12000, "Hello"], "max_tokens": 1}, other)
+        check(status == 200 and "too long" in reply["results"][0]["error"] and reply["results"][1]["success"], "one prompt is too long", reply)
+
+        # A long request, and many that wait for it
+        first = send("/api/v1/generate/batch", {"model": "small", "prompts": ["Once upon a time"] * 64, "max_tokens": 32768}, key)
+        time.sleep(0.5)
+        waiting = [send("/api/v1/generate", {"model": "small", "prompt": "a", "max_tokens": 1}, key) for _ in range(60)]
+        time.sleep(0.5)
+        check(call("/health", method="GET")[0] == 200, "others get an answer")
+        status, reply = ask("Hi", key)
+        check(status == 429 and "not finished" in reply["error"]["message"], "too many at the same time", reply)
+        for connection in [first, *waiting]:
+            connection.close()
+        started = time.time()
+        status, _ = ask("Hi")
+        check(status == 200 and time.time() - started < 5, "nothing goes on for clients that have left", (status, time.time() - started))
+        for _ in range(50):
+            if ask("Hi", key)[0] == 200:
+                break
+            time.sleep(0.1)
+        check(ask("Hi", key)[0] == 200, "the places are free again")
+    finally:
+        server.stop()
+
+
 def check_log_floods(binary, home, model):
     """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
     folder = home / "floods"
@@ -5740,6 +5809,7 @@ def main():
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
         check_log_floods(binary, home, model)
+        check_hostile_requests(binary, home, model)
         check_first_start(binary, home)
         check_alerts(binary, home)
         check_traces(binary, home)

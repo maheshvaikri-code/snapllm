@@ -65,6 +65,7 @@
 #include "client_address.h"
 #include "metrics.h"
 #include "audit_log.h"
+#include "running_requests.h"
 #include "batches.h"
 #include "model_manager.h"
 #include "document_store.h"
@@ -261,6 +262,7 @@ private:
     /// It must not push out the entries about changes
     std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    RunningRequests running_requests_;
     WrongKeyCounter all_wrong_keys_{100};     ///< Entries about them, of all addresses together
     WrongKeyCounter refused_changes_{20};     ///< Entries per caller
     WrongKeyCounter everyday_changes_{120};   ///< Entries per caller
@@ -303,7 +305,9 @@ private:
     std::atomic<size_t> batches_waiting_{0};  ///< Of the waiting requests, those of batches
     std::atomic<size_t> batches_here_{0};     ///< Requests of batches with a model on this computer
     /// Chats name their model as `group`, because they are computed together.
-    bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {});
+    bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {}, const std::function<bool()>& wanted = {});
+    /// The same for a request that is refused otherwise. It does not wait for a client that has left.
+    bool wait_for_turn(const httplib::Request& req, httplib::Response& res, const std::string& group = {});
     void release_inference_gate(const std::string& group = {});
     void apply_chat_limits(int parallel_chats, int chat_memory);
 

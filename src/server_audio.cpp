@@ -4,6 +4,7 @@
  */
 
 #include "http_library.h"  // First: it sets up the Windows socket headers
+#include "reading_limit.h"
 #include "snapllm/server.h"
 
 #include "snapllm/audio_request.h"
@@ -165,6 +166,7 @@ void SnapLLMServer::handle_transcription(const httplib::Request& req, httplib::R
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
         res.set_chunked_content_provider("text/event-stream", [this, run](size_t, httplib::DataSink& sink) {
+            limit_waiting(sink);
             const auto send = [&sink](const json& event) {
                 const std::string data = "data: " + dump(event) + "\n\n";
                 sink.write(data.data(), data.size());

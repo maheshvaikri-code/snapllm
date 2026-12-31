@@ -5,6 +5,7 @@
 
 #include "snapllm/vpid_bridge.h"
 #include "snapllm/log_line.h"
+#include "snapllm/chat_sampling.h"
 #include "snapllm/cpu_threads.h"
 #include "snapllm/gpu_offload.h"
 #include <iostream>
@@ -669,7 +670,8 @@ std::string VPIDBridge::generate_text(
     float top_p,
     int top_k,
     float repeat_penalty,
-    size_t* prompt_tokens)
+    size_t* prompt_tokens,
+    const std::function<bool()>& wanted)
 {
     // Acquire inference slot (blocks if max concurrent reached)
     InferenceSlotGuard inference_slot(*this);
@@ -707,14 +709,15 @@ std::string VPIDBridge::generate_text(
     std::string formatted_prompt = prompt;
     const char* chat_template = llama_model_chat_template(model, nullptr);
     if (chat_template) {
+        const std::string content = protect_markup(vocab, prompt);
         // Create chat messages with system prompt for language control
         llama_chat_message messages[] = {
             { "system", "You are a helpful AI assistant. Always respond in English." },
-            { "user", prompt.c_str() }
+            { "user", content.c_str() }
         };
 
         // Get required buffer size
-        std::vector<char> buf(prompt.size() * 4 + 512);  // Larger buffer for system prompt
+        std::vector<char> buf(content.size() * 4 + 512);  // Larger buffer for system prompt
         int32_t result = llama_chat_apply_template(
             chat_template,
             messages,
@@ -732,34 +735,13 @@ std::string VPIDBridge::generate_text(
 
     LogLine() << "\n[Generation] Tokenizing prompt..." << std::endl;
 
-    // Find number of tokens (call with NULL to get count)
-    const int n_tokens = -llama_tokenize(
-        vocab,
-        formatted_prompt.c_str(),
-        formatted_prompt.size(),
-        NULL,
-        0,
-        true,  // add_special (add BOS token)
-        true   // parse_special
-    );
-
-    if (prompt_tokens) *prompt_tokens = static_cast<size_t>(std::max(n_tokens, 0));
-
-    // Tokenize the prompt
-    std::vector<llama_token> tokens(n_tokens);
-    if (llama_tokenize(vocab, formatted_prompt.c_str(), formatted_prompt.size(), tokens.data(), tokens.size(), true, true) < 0) {
+    std::vector<llama_token> tokens = tokenize_chat(vocab, formatted_prompt);
+    if (prompt_tokens) *prompt_tokens = tokens.size();
+    if (tokens.empty()) {
         LogLine(std::cerr) << "Tokenization failed!" << std::endl;
         llama_free(ctx);
         return "";
     }
-
-    
-
-    // Evaluate the prompt
-    
-    
-
-    // DEBUG output disabled for performance
 
     // Process prompt tokens in batches to avoid exceeding n_batch limit
     const int BATCH_SIZE = 512;
@@ -768,6 +750,11 @@ std::string VPIDBridge::generate_text(
     int decode_result = 0;
 
     while (n_processed < n_tokens_total) {
+        if (wanted && !wanted()) {
+            if (prompt_tokens) *prompt_tokens = static_cast<size_t>(n_processed);
+            llama_free(ctx);
+            return "";
+        }
         int n_batch = std::min(BATCH_SIZE, n_tokens_total - n_processed);
 
         llama_batch batch = llama_batch_init(n_batch, 0, 1);
@@ -850,7 +837,7 @@ std::string VPIDBridge::generate_text(
     std::string result = prompt;
     int n_gen = 0;
 
-    while (n_gen < max_tokens) {
+    while (n_gen < max_tokens && (!wanted || wanted())) {
         // DIAGNOSTIC: Get logits before sampling
         const int n_vocab = llama_vocab_n_tokens(vocab);
         const float* logits = llama_get_logits_ith(ctx, -1);
@@ -1000,6 +987,8 @@ struct SequenceState {
 };
 
 static constexpr int MAX_PARALLEL_SEQUENCES = 8;
+static constexpr int kMaxBatchContext = 32768;   // Of all sequences together, so that the memory suffices
+static constexpr int kRoomForReplies = 256;
 
 } // anonymous namespace
 
@@ -1009,7 +998,8 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
     float default_temp,
     float default_top_p,
     int default_top_k,
-    float default_repeat_penalty)
+    float default_repeat_penalty,
+    const std::function<bool()>& wanted)
 {
     // Acquire inference slot (blocks if max concurrent reached)
     InferenceSlotGuard inference_slot(*this);
@@ -1022,8 +1012,17 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
     if (n_items == 0) { return all_results; }
 
     // Process in chunks of MAX_PARALLEL_SEQUENCES
+    bool left = false;   // Nobody waits for the replies any more
+    const auto look = [&] { return left = left || (wanted && !wanted()); };
     for (int offset = 0; offset < n_items; offset += MAX_PARALLEL_SEQUENCES) {
         int chunk_size = std::min(MAX_PARALLEL_SEQUENCES, n_items - offset);
+        if (look()) {
+            for (int i = 0; i < chunk_size; i++) {
+                all_results[offset + i].success = false;
+                all_results[offset + i].error = "The client has gone";
+            }
+            continue;
+        }
 
       try {
         // ---- Phase 1: Setup ----
@@ -1068,9 +1067,11 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             std::string formatted_prompt;
             if (!item.messages.empty() && chat_template) {
                 // Use provided messages
+                std::vector<std::string> contents;
+                for (const auto& m : item.messages) contents.push_back(protect_markup(vocab, m.content));
                 std::vector<llama_chat_message> msgs;
-                for (const auto& m : item.messages) {
-                    msgs.push_back({ m.role.c_str(), m.content.c_str() });
+                for (size_t m = 0; m < contents.size(); ++m) {
+                    msgs.push_back({ item.messages[m].role.c_str(), contents[m].c_str() });
                 }
                 std::vector<char> buf(4096);
                 int32_t tmpl_result = llama_chat_apply_template(
@@ -1090,13 +1091,14 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
                 }
             } else if (!item.raw_prompt.empty() && chat_template) {
                 // Raw prompt with system prompt
-                std::string sys = item.system_prompt.value_or(
-                    "You are a helpful AI assistant. Always respond in English.");
+                const std::string sys = protect_markup(vocab, item.system_prompt.value_or(
+                    "You are a helpful AI assistant. Always respond in English."));
+                const std::string content = protect_markup(vocab, item.raw_prompt);
                 llama_chat_message msgs[] = {
                     { "system", sys.c_str() },
-                    { "user", item.raw_prompt.c_str() }
+                    { "user", content.c_str() }
                 };
-                std::vector<char> buf(item.raw_prompt.size() * 4 + 1024);
+                std::vector<char> buf((content.size() + sys.size()) * 4 + 1024);
                 int32_t tmpl_result = llama_chat_apply_template(
                     chat_template, msgs, 2, true, buf.data(), static_cast<int32_t>(buf.size()));
                 if (tmpl_result > 0 && tmpl_result < (int32_t)buf.size()) {
@@ -1119,23 +1121,26 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             }
 
             // Tokenize
-            const int n_tok = -llama_tokenize(
-                vocab, formatted_prompt.c_str(), static_cast<int32_t>(formatted_prompt.size()),
-                NULL, 0, true, true);
-            if (n_tok <= 0) {
+            seqs[i].tokens = tokenize_chat(vocab, formatted_prompt);
+            const int n_tok = static_cast<int>(seqs[i].tokens.size());
+            if (n_tok == 0) {
                 seqs[i].finished = true;
                 all_results[offset + i].success = false;
                 all_results[offset + i].error = "Tokenization failed";
                 continue;
             }
-
-            seqs[i].tokens.resize(n_tok);
-            llama_tokenize(vocab, formatted_prompt.c_str(), static_cast<int32_t>(formatted_prompt.size()),
-                           seqs[i].tokens.data(), n_tok, true, true);
+            if (total_prompt_tokens + n_tok + kRoomForReplies > kMaxBatchContext) {
+                seqs[i].finished = true;
+                all_results[offset + i].success = false;
+                all_results[offset + i].error = n_tok + kRoomForReplies > kMaxBatchContext
+                    ? "This prompt is too long: it has " + std::to_string(n_tok) + " tokens"
+                    : "The prompts are too long to be read together. Send this one in a request of its own";
+                continue;
+            }
             seqs[i].n_prompt_tokens = n_tok;
 
             total_prompt_tokens += n_tok;
-            total_max_gen_tokens += item.max_tokens;
+            total_max_gen_tokens = std::min(total_max_gen_tokens + item.max_tokens, kMaxBatchContext);
         }
 
         // Count active sequences
@@ -1148,7 +1153,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
         // ---- Phase 3: Create context with multi-sequence support ----
         int n_ctx = total_prompt_tokens + total_max_gen_tokens + 256;  // Extra headroom
         n_ctx = std::max(n_ctx, 2048);
-        n_ctx = std::min(n_ctx, 32768);  // Cap to prevent OOM
+        n_ctx = std::min(n_ctx, kMaxBatchContext);
 
         llama_context_params ctx_params = llama_context_default_params();
         ctx_params.n_ctx = n_ctx;
@@ -1235,7 +1240,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
                 batch.n_tokens++;
 
                 if (batch.n_tokens >= 512) {
-                    int ret = llama_decode(ctx, batch);
+                    int ret = look() ? 1 : llama_decode(ctx, batch);
                     if (ret != 0) {
                         prefill_ok = false;
                         break;
@@ -1309,7 +1314,8 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
             for (int i = 0; i < chunk_size; i++) {
                 if (!seqs[i].finished) {
                     all_results[offset + i].success = false;
-                    all_results[offset + i].error = "Prefill decode failed";
+                    all_results[offset + i].error = left ? "The client has gone" : "Prefill decode failed";
+                    all_results[offset + i].prompt_tokens = static_cast<size_t>(seqs[i].n_prompt_tokens);
                 }
             }
             continue;
@@ -1341,7 +1347,7 @@ std::vector<BatchResult> VPIDBridge::generate_batch_parallel(
                 seqs[s].n_past++;
             }
 
-            if (batch.n_tokens == 0) break;  // All done
+            if (batch.n_tokens == 0 || look()) break;  // All done
 
             int ret = llama_decode(ctx, batch);
             if (ret != 0) {

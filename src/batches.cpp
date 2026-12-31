@@ -150,7 +150,7 @@ std::optional<std::vector<Request>> read_requests(const std::string& text, const
             wrong("A batch can have at most " + std::to_string(kMaxRequests) + " requests");
             break;
         }
-        if (is_nested_too_deeply(line)) { wrong("It has too many levels of lists and objects"); continue; }
+        if (const auto problem = json_size_problem(line); !problem.empty()) { wrong("It has " + std::string(problem)); continue; }
         const auto item = nlohmann::ordered_json::parse(line, nullptr, false);
         if (!item.is_object()) { wrong("This is not a JSON object"); continue; }
         const auto text_of = [&](const char* field) {
