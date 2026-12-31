@@ -361,7 +361,7 @@ jobs:
           cat > "${DIR}/run_server.sh" << 'SCRIPT'
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
           echo "Starting SnapLLM Server with Web UI..."
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
@@ -371,7 +371,7 @@ jobs:
           cat > "${DIR}/run_server_with_model.sh" << 'SCRIPT'
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           if [ -f "${SCRIPT_DIR}/get_cuda.sh" ]; then bash "${SCRIPT_DIR}/get_cuda.sh" start "${SCRIPT_DIR}" || exit 1; fi
           echo ""
           echo " SnapLLM Server with Model"
@@ -492,7 +492,7 @@ jobs:
           cat > "${DIR}/run_server.sh" << 'SCRIPT'
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${DYLD_LIBRARY_PATH}"
+          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
           echo "Starting SnapLLM Server with Web UI..."
           exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" "$@"
           SCRIPT
@@ -501,7 +501,7 @@ jobs:
           cat > "${DIR}/run_server_with_model.sh" << 'SCRIPT'
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${DYLD_LIBRARY_PATH}"
+          export DYLD_LIBRARY_PATH="${SCRIPT_DIR}/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
           echo ""
           echo " SnapLLM Server with Model"
           echo " ========================="

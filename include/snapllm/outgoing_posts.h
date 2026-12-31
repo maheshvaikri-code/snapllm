@@ -36,6 +36,8 @@ public:
         bool internet = true;           ///< Otherwise only addresses in this network
         /// Gets the body so far. Returns true to end the request, since the rest is not needed.
         std::function<bool(const std::string& body)> enough{};
+        std::string method = "POST";
+        std::string content_type = "application/json";
     };
 
     Reply post(const std::string& url, const Headers& headers, const std::string& body, size_t keep_bytes = 0,

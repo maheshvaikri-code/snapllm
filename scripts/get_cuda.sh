@@ -31,7 +31,7 @@ cudart_linux="cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.6.77-archive.
 cublas_linux="libcublas/linux-x86_64/libcublas-linux-x86_64-12.6.4.1-archive.tar.xz ec682bac6387f9cdfd0c20b25a16cd6ed0b8b3b7ff42be9eaeb41828e3a72572"
 
 missing_files() {  # folder; what the program does not find
-  LD_LIBRARY_PATH="$1/lib:${LD_LIBRARY_PATH:-}" ldd "$1/bin/snapllm" | awk '/not found/ {print $1}' | sort -u
+  LD_LIBRARY_PATH="$1/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$1/bin/snapllm" | awk '/not found/ {print $1}' | sort -u
 }
 
 start() {  # folder yes

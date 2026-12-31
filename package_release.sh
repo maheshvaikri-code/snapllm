@@ -95,7 +95,7 @@ echo "[6/6] Creating start scripts..."
 cat > "${RELEASE_DIR}/run_server.sh" << 'EOF'
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 echo "Starting SnapLLM Server..."
 exec "${SCRIPT_DIR}/bin/snapllm" --server --port 6930 --ui-dir "${SCRIPT_DIR}/ui" \
   --cors-origin "http://127.0.0.1:9780" --cors-origin "http://localhost:9780" "$@"
@@ -106,7 +106,7 @@ chmod +x "${RELEASE_DIR}/run_server.sh"
 cat > "${RELEASE_DIR}/run_server_with_model.sh" << 'EOF'
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 echo ""
 echo " SnapLLM Server with Model"

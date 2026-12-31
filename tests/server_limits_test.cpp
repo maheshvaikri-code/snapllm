@@ -1,4 +1,5 @@
 #include "snapllm/chat_markup.h"
+#include "snapllm/daemon_manager.h"
 #include "snapllm/json_input.h"
 #include "snapllm/running_requests.h"
 #include "snapllm/model_types.h"
@@ -264,6 +265,14 @@ void test_markup(TestRunner& runner) {
     EXPECT(runner, ChatMarkup::parts("", seam).size() == 1);
 }
 
+void test_windows_quoting(TestRunner& runner) {
+    using snapllm::windows_quoted;
+    EXPECT(runner, windows_quoted("a b") == "\"a b\"" && windows_quoted("") == "\"\"");
+    EXPECT(runner, windows_quoted("D:\\models\\") == "\"D:\\models\\\\\"");
+    EXPECT(runner, windows_quoted("a\\\"b") == "\"a\\\\\\\"b\"");
+    EXPECT(runner, !snapllm::program_path().empty());
+}
+
 void test_running_requests(TestRunner& runner) {
     snapllm::RunningRequests running;
     std::vector<std::shared_ptr<void>> places;
@@ -286,6 +295,7 @@ int main() {
     test_nesting(runner);
     test_size(runner);
     test_markup(runner);
+    test_windows_quoting(runner);
     test_running_requests(runner);
     return runner.finish();
 }

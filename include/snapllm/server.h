@@ -203,6 +203,8 @@ public:
      */
     void stop();
     /// Writes what was counted but not saved yet.
+    /// Ends the requests to other servers, so that their replies do not hold up the end.
+    void cut_off_other_servers();
     void save_usage();
 
     /**

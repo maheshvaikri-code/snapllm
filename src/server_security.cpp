@@ -404,10 +404,18 @@ bool write_private_file(const std::filesystem::path& path, std::string_view cont
     std::filesystem::path temporary = path;
     temporary += ".tmp." + std::to_string(std::random_device{}());
 #ifdef _WIN32
-    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-    output << contents;
-    output.close();
-    bool written = !output.fail();
+    const HANDLE file = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool written = true;
+    while (written && !contents.empty()) {
+        DWORD count = 0;
+        constexpr std::size_t kMost = 1U << 30;
+        written = ::WriteFile(file, contents.data(), static_cast<DWORD>((std::min)(contents.size(), kMost)), &count, nullptr) != 0 && count > 0;
+        contents.remove_prefix(count);
+    }
+    // Without it, the file can be empty after a power failure
+    written = ::FlushFileBuffers(file) != 0 && written;
+    written = ::CloseHandle(file) != 0 && written;
 #else
     // Create the file private from the start instead of restricting it later.
     const int file = ::open(
@@ -564,6 +572,12 @@ std::optional<std::filesystem::path> canonical_path_within_root(
     } catch (const std::bad_alloc&) {
         return std::nullopt;
     }
+}
+
+std::string without_secret(std::string text, const std::string& secret) {
+    if (secret.size() < 4) return text;
+    for (size_t at = 0; (at = text.find(secret, at)) != std::string::npos; at += 3) text.replace(at, secret.size(), "***");
+    return text;
 }
 
 }  // namespace snapllm::security

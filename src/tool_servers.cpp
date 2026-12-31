@@ -410,7 +410,7 @@ ToolServers::Answer ToolServers::ask(const ToolServer& server, uint64_t revision
         }
         const json error = reply ? (*reply)["error"] : json();
         if (error.is_object() && error.contains("message") && error["message"].is_string()) {
-            answer.error = shortened(error["message"].get<std::string>());
+            answer.error = shortened(security::without_secret(error["message"].get<std::string>(), server.api_key));
             answer.from_tool = true;
         } else if (sent.status == 0) {
             answer.error = sent.problem;

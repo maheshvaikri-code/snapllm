@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -49,6 +50,9 @@ struct ChatOptions {
     bool save_reply = true;        ///< The reply may be kept for the same request
     std::vector<uint64_t> conversation;  ///< Hashes to recognise it by; see conversation.h
     std::vector<std::string> stops;      ///< Stop sequences. The caller of the chat applies them
+
+    /// Whether somebody still waits for the reply. Can be called on any thread; empty for yes.
+    std::function<bool()> wanted;
 
     // Only for models on other servers
     std::map<std::string, double> sampling;  ///< The settings that the client itself sent

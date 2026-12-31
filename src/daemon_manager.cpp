@@ -21,6 +21,7 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
+#include <mach-o/dyld.h>
 #endif
 #endif
 
@@ -114,6 +115,42 @@ bool is_ready() {
 }
 }
 
+std::string program_path() {
+#ifdef _WIN32
+    char buffer[32768];
+    const DWORD length = GetModuleFileNameA(nullptr, buffer, sizeof(buffer));
+    return length < sizeof(buffer) ? std::string(buffer, length) : std::string();
+#else
+    std::string path = "/proc/self/exe";
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    path.assign(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) return {};
+    path.resize(std::strlen(path.c_str()));
+#endif
+    std::error_code error;
+    const fs::path real = fs::canonical(path, error);
+    return error ? path : real.string();   // It may have been replaced by a newer one
+#endif
+}
+
+std::string windows_quoted(const std::string& argument) {
+    std::string result = "\"";
+    size_t backslashes = 0;
+    for (const char c : argument) {
+        if (c == '\\') {
+            ++backslashes;
+            continue;
+        }
+        // Before a quote, each backslash counts only half
+        result.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
+        backslashes = 0;
+        result += c;
+    }
+    return result.append(backslashes * 2, '\\') + "\"";
+}
+
 std::string daemon_pid_path() {
     return (state_dir() / "snapllm.pid").string();
 }
@@ -125,11 +162,11 @@ bool daemon_start(const std::string& executable, const std::vector<std::string>&
     fs::create_directories(state_dir(), ec);
     if (ec) { error = "Cannot create daemon state directory: " + ec.message(); return false; }
 #ifdef _WIN32
-    std::string command = "\"" + executable + "\"";
-    for (const auto& arg : args) command += " \"" + arg + "\"";
+    std::string command = windows_quoted(executable);
+    for (const auto& arg : args) command += " " + windows_quoted(arg);
     STARTUPINFOA startup{}; startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessA(nullptr, command.data(), nullptr, nullptr, FALSE,
+    if (!CreateProcessA(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &startup, &process)) {
         error = "CreateProcess failed: " + std::to_string(GetLastError()); return false;
     }

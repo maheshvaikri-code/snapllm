@@ -53,7 +53,11 @@ foreach ($package in $needed) {
       foreach ($entry in $archive.Entries) {
         $target = if ($entry.Name -eq "LICENSE") { "NVIDIA_LICENSE.txt" }
                   elseif ($package.Files -contains $entry.Name) { $entry.Name }
-        if ($target) { [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $bin $target), $true) }
+        if (-not $target) { continue }
+        # Only a complete file gets its name. Otherwise a part of one would count as present after an interruption
+        $part = Join-Path $bin "$target.part"
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $part, $true)
+        Move-Item -LiteralPath $part -Destination (Join-Path $bin $target) -Force
       }
     } finally { $archive.Dispose() }
   } finally { Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue }

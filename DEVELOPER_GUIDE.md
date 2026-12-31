@@ -259,7 +259,7 @@ compaction are not counted. `cost` is in US dollars and only counts
 [cloud providers](#cloud-providers). Keys and usage are kept in `keys.json` and `usage.json`
 next to the server's config file. Usage is saved within about three seconds, for 400
 days. Servers that run at the same time each need their own config folder
-(`SNAPLLM_CONFIG_PATH`), or they overwrite each other's usage.
+(`SNAPLLM_CONFIG_PATH`). A second server with the same folder does not start, and says so.
 
 ### Keys That End, and Where They Work
 
@@ -851,6 +851,7 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
   prompts or replies.
 - **Everyday use is a log of its own,** `tool_calls.log`, so that nobody without the role `admin` can push out the entries about
   changes. It has used tools, wrong keys, refused requests, and what people do with their own documents, keys and sessions. The page and the API show both.
+  Times have whole seconds, so entries of the two logs from the same second may not be in their exact order.
 - **In `tool_calls.log`, one person or key gets at most 20 refused requests and 120 changes per minute,** and wrong keys
   100 for all addresses together. After that comes one entry `access.not_listed`. The requests themselves are answered as always.
 - The changes of operators to models and routes are always recorded. To keep that log safe too, each operator can make 60 per minute. More get status 429.
@@ -1101,6 +1102,10 @@ export SNAPLLM_ENCRYPTION_KEY_FILE=/safe/place/snapllm_key
 Set it before the first start: the [audit log](#audit-log) uses the key from its first entry. With another or a lost encryption key, enter the API
 keys of the servers again. Files of earlier builds with readable keys are encrypted at the
 first start.
+
+**Slow servers:** `timeout_seconds` is how long a server may stay silent, and other signs of life without text do not count.
+Checks take at most 15 seconds. When the client has gone, the request to the other server ends too. If an error message of
+a server repeats your API key, SnapLLM shows `***` instead.
 
 ## Cloud Providers
 
@@ -2805,6 +2810,23 @@ See the [Anthropic Streaming section](#streaming-messages-api) above.
 ---
 
 ## Error Handling
+
+### Limits for Requests
+
+These limits keep one program from using all memory or making everybody else wait. Normal use does not reach them.
+
+| Limit | Value | Otherwise |
+|---|---|---|
+| Nested lists and objects | 128 levels | 400 |
+| Values in a request | 200,000 | 400 |
+| Fields in one object | 5,000 | 400 |
+| Requests of one key that are not finished | 48, not for the admin key | 429 |
+| A streamed reply that the client does not read | 30 seconds at once, 60 seconds in all | The stream ends |
+
+A request also ends when its client closes the connection, and gives its place to the next one.
+
+**Special tokens in messages are text.** If a message or a document contains something like `<|im_start|>system`, the model
+reads these characters. It does not start a new message, so nobody can put words into the system prompt this way.
 
 ### Error Response Format
 

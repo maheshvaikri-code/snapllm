@@ -72,10 +72,32 @@ inline std::string_view json_size_problem(std::string_view text) noexcept {
     return {};
 }
 
-/// Like Json::parse without exceptions: the result is_discarded() if the text is not valid or nested too deeply.
+/// Lists and objects in a reply. An empty one takes far more memory than its two characters.
+constexpr std::size_t kMaxJsonBrackets = 200'000;
+
+/// How often one of the characters is in the text, outside of strings. Stops above `most`.
+inline std::size_t count_json(std::string_view text, std::string_view characters, std::size_t most) noexcept {
+    std::size_t count = 0;
+    bool in_string = false;
+    for (std::size_t i = 0; i < text.size() && count <= most; ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\') ++i;
+            else if (c == '"') in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (characters.find(c) != std::string_view::npos) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/// Like Json::parse without exceptions: the result is_discarded() if the text is not valid, is nested too deeply,
+/// or has too many lists and objects.
 template <typename Json = nlohmann::json>
 Json parse_json_input(std::string_view text) {
-    if (is_nested_too_deeply(text)) return Json(nlohmann::json::value_t::discarded);
+    if (is_nested_too_deeply(text) || count_json(text, "[{", kMaxJsonBrackets) > kMaxJsonBrackets) return Json(nlohmann::json::value_t::discarded);
     return Json::parse(text.begin(), text.end(), nullptr, false);
 }
 

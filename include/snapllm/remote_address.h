@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -40,5 +41,9 @@ AddressKind classify_address(const std::array<uint8_t, 16>& bytes);
 /// address, not to the name: it could lead elsewhere a moment later. Addresses on the
 /// internet need `internet` and https.
 std::optional<std::string> resolve_allowed(const ServerUrl& url, bool internet, std::string& error);
+
+/// The same, but for at most 5 seconds, and only until `stopped` returns true.
+std::optional<std::string> resolve_soon(const ServerUrl& url, bool internet, const std::function<bool()>& stopped,
+                                        std::string& error);
 
 }  // namespace snapllm

@@ -19,8 +19,14 @@
 #include "snapllm/server_security.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace snapllm {
 namespace {
@@ -195,6 +201,57 @@ std::optional<std::string> resolve_allowed(const ServerUrl& url, bool internet, 
     if (chosen.empty()) return std::nullopt;
     error.clear();
     return chosen;
+}
+
+constexpr auto kLongestLookup = std::chrono::seconds(5);
+
+/// resolve_allowed can take minutes and cannot be ended early. A lookup that takes
+/// too long goes on alone and is forgotten.
+std::optional<std::string> resolve_soon(const ServerUrl& url, bool internet, const std::function<bool()>& stopped,
+                                        std::string& error) {
+    struct Lookup {
+        std::mutex mutex;
+        std::condition_variable done;
+        bool finished = false;
+        std::optional<std::string> address;
+        std::string error;
+    };
+    static std::atomic<int> running{0};
+    constexpr int kMaxRunning = 128;
+    error = "The name of the server could not be looked up in time";
+    if (running.fetch_add(1) >= kMaxRunning) {
+        running.fetch_sub(1);
+        return std::nullopt;
+    }
+    const auto lookup = std::make_shared<Lookup>();
+    try {
+        std::thread([lookup, url, internet] {
+            std::string problem;
+            std::optional<std::string> address;
+            try {
+                address = resolve_allowed(url, internet, problem);
+            } catch (const std::exception& failure) {
+                problem = failure.what();
+            }
+            running.fetch_sub(1);
+            std::lock_guard<std::mutex> lock(lookup->mutex);
+            lookup->address = std::move(address);
+            lookup->error = std::move(problem);
+            lookup->finished = true;
+            lookup->done.notify_all();
+        }).detach();
+    } catch (const std::system_error&) {
+        running.fetch_sub(1);
+        return std::nullopt;
+    }
+    const auto end = std::chrono::steady_clock::now() + kLongestLookup;
+    std::unique_lock<std::mutex> lock(lookup->mutex);
+    while (!lookup->finished) {
+        if (stopped() || std::chrono::steady_clock::now() >= end) return std::nullopt;
+        lookup->done.wait_for(lock, std::chrono::milliseconds(100));
+    }
+    error = lookup->error;
+    return lookup->address;
 }
 
 }  // namespace snapllm

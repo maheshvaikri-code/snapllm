@@ -147,4 +147,7 @@ std::optional<std::filesystem::path> canonical_path_within_root(
     const std::filesystem::path& root,
     const std::filesystem::path& candidate) noexcept;
 
+/// The text with *** in place of the secret, for errors of other servers that repeat what they were sent.
+std::string without_secret(std::string text, const std::string& secret);
+
 }  // namespace snapllm::security

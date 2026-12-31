@@ -526,68 +526,23 @@ static std::string dump_response(const json& payload) {
 static bool write_config_file(const std::string& path, const json& payload, std::string& error) {
     static std::mutex config_write_mutex;
     std::lock_guard<std::mutex> write_lock(config_write_mutex);
-    fs::path temp_path;
-    try {
-        fs::path target(path);
-        if (target.has_parent_path()) {
-            fs::create_directories(target.parent_path());
+    const fs::path target(path);
+    // Somebody may have made a mistake in it by hand, and all of it would be lost
+    std::error_code failed;
+    if (fs::file_size(target, failed) > 0 && !failed) {
+        std::ifstream input(target, std::ios::binary);
+        const bool readable = json::accept(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        input.close();
+        fs::path aside = target;
+        aside += ".damaged";
+        if (!readable) {
+            fs::copy_file(target, aside, fs::copy_options::overwrite_existing, failed);
+            LogLine(std::cerr) << "[Config] " << target.string() << " was not readable. It is kept as " << aside.string() << std::endl;
         }
-        std::random_device random;
-        temp_path = target;
-        temp_path += ".tmp." + std::to_string(random()) + "." +
-            std::to_string(
-                std::chrono::steady_clock::now().time_since_epoch().count());
-
-        std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            error = "Failed to open config file for writing";
-            return false;
-        }
-        const std::string serialized = payload.dump(2);
-        out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-        out.flush();
-        if (!out) {
-            out.close();
-            fs::remove(temp_path);
-            error = "Failed to write complete config file";
-            return false;
-        }
-        out.close();
-        if (!out) {
-            fs::remove(temp_path);
-            error = "Failed to close config file";
-            return false;
-        }
-
-#ifdef _WIN32
-        if (!MoveFileExW(
-                temp_path.wstring().c_str(),
-                target.wstring().c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            const auto code = GetLastError();
-            fs::remove(temp_path);
-            error = "Failed to replace config file (Windows error " +
-                std::to_string(code) + ")";
-            return false;
-        }
-#else
-        if (std::rename(temp_path.c_str(), target.c_str()) != 0) {
-            const int code = errno;
-            fs::remove(temp_path);
-            error = "Failed to replace config file: " +
-                std::error_code(code, std::generic_category()).message();
-            return false;
-        }
-#endif
-        return true;
-    } catch (const std::exception& e) {
-        if (!temp_path.empty()) {
-            std::error_code ignored;
-            fs::remove(temp_path, ignored);
-        }
-        error = e.what();
-        return false;
     }
+    if (security::write_private_file(target, payload.dump(2))) return true;
+    error = "The settings could not be saved in " + path + ". Is the disk full, or the folder read-only?";
+    return false;
 }
 
 // Constants
@@ -1172,6 +1127,7 @@ bool SnapLLMServer::may_use_cloud(const Caller& caller, const httplib::Request& 
 
 void SnapLLMServer::bill_to(ChatOptions& options, const Caller& caller, const httplib::Request& req) {
     options.owner = caller.key_id;
+    options.wanted = [closed = req.is_connection_closed] { return !closed(); };
     options.allow_cloud = may_use_cloud(caller, req);
     options.cost_per_month = caller.limits.cost_per_month;
     options.team = caller.limits.team;
@@ -1427,6 +1383,7 @@ void SnapLLMServer::chat_with_fallback(
     Attempt attempt;
     attempt.texts = messages.size();
     attempt.timed = true;
+    attempt.wanted = options.wanted;
     if (options.plain) attempt.operation = "text_completion";
     attempt.max_tokens = options.max_tokens;
     std::vector<std::string_view> texts;
@@ -1693,9 +1650,12 @@ void SnapLLMServer::stop() {
     traces_->cancel();
     audit_forwarder_->cancel();
     tools_->cancel();
+    sign_on_->cancel();
     batches_->cancel_running();
     svr_->stop();                      // Does nothing if it is not listening
 }
+
+void SnapLLMServer::cut_off_other_servers() { remote_->cancel(); }
 
 void SnapLLMServer::save_usage() { usage_->flush(); }
 

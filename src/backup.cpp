@@ -67,7 +67,14 @@ std::string header_context(const json& header) { return header.dump(); }
 constexpr std::pair<const char*, const char*> kLocalSettings[] = {
     {"server", "host"}, {"server", "port"}, {"workspace", nullptr}};
 
+/// The same without a section, as SnapLLM reads them too.
+constexpr const char* kLocalNames[] = {"host", "port", "root", "default_models_path", "deployment_root", "deployment_models_path"};
+
 json without_local_settings(json settings, const json& current) {
+    for (const char* name : kLocalNames) {
+        settings.erase(name);
+        if (current.contains(name)) settings[name] = current[name];
+    }
     for (const auto& [section, field] : kLocalSettings) {
         if (!field) {
             settings.erase(section);

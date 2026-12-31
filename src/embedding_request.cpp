@@ -125,6 +125,9 @@ std::string embedding_reply(const std::vector<std::vector<float>>& vectors, bool
 
 bool read_embedding_reply(const std::string& reply, size_t count, std::vector<std::vector<float>>& vectors,
                           size_t& tokens) {
+    constexpr size_t kMostNumbers = 10'000;      // For one text. Large models have about 4000
+    const size_t most = (count + 1) * kMostNumbers;
+    if (count_json(reply, ",", most) > most) return false;
     const json body = parse_json_input(reply);
     if (!body.is_object()) return false;
     const auto data = body.find("data");
