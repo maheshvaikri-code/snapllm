@@ -23,6 +23,7 @@ describe('format', () => {
       .toEqual(['This computer, GPU', 'This computer, CPU', 'Server lab']);
     expect([[29, 29], [24, 29], [1, 400], [399, 400]].map(([gpu_layers, layers]) => modelPlace({ device: 'gpu', gpu_layers, layers })))
       .toEqual(['This computer, GPU', 'This computer, 83% on the GPU', 'This computer, 1% on the GPU', 'This computer, 99% on the GPU']);
+    expect(modelPlace({ device: 'gpu', gpu_layers: 0, layers: 5 })).toBe('This computer, partly on the GPU');
     expect(modelPlace({ device: 'gpu', gpu_layers: 5, layers: 5, in_memory: false })).toBe('Waiting on the disk until its next use');
   });
 });

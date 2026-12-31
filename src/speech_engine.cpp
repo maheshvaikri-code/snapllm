@@ -149,7 +149,7 @@ std::string SpeechEngine::load(const std::string& name, const std::string& path,
     model_params.n_gpu_layers = gpu_layers;
     loaded->model.reset(llama_model_load_from_file(path.c_str(), model_params));
     if (!loaded->model) return "The model file could not be loaded";
-    loaded->placement = placement_of(gpu_layers, llama_model_n_layer(loaded->model.get()));
+    loaded->placement = placement_of(loaded->model.get(), gpu_layers);
     if (*kind == SpeechKind::Listens && find_token(loaded->vocab(), kTextStart) == LLAMA_TOKEN_NULL) {
         return "SnapLLM cannot use this model for speech to text. Use one of Qwen3-ASR";
     }
@@ -164,7 +164,7 @@ std::string SpeechEngine::load(const std::string& name, const std::string& path,
     if (!loaded->context) return "There is not enough memory for this model";
 
     auto sound_params = mtmd_context_params_default();
-    sound_params.use_gpu = loaded->placement.gpu_layers > 0;
+    sound_params.use_gpu = loaded->placement.companion_on_gpu = loaded->placement.gpu_layers > 0;
     sound_params.n_threads = threads;
     loaded->sound.reset(mtmd_init_from_file(projector_path.c_str(), loaded->model.get(), sound_params));
     if (!loaded->sound) return "The two files do not fit together";

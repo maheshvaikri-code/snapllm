@@ -5814,7 +5814,7 @@
                 "status": {"const": "loaded"},
                 "engine": {"type": "string"},
                 "device": {"type": "string", "enum": ["cpu", "gpu", "remote"], "description": "`gpu` if at least a part is there"},
-                "gpu_layers": {"type": "integer", "description": "How many of its layers are on the GPU"},
+                "gpu_layers": {"type": "integer", "description": "How many of its layers are on the GPU, or were the last time if `in_memory` is false"},
                 "layers": {"type": "integer", "description": "All layers, with one more for the output"},
                 "in_memory": {"type": "boolean", "description": "False after it made room for another model, until its next use"},
                 "server": {"type": "string", "description": "The connected server that has the model"}
@@ -8109,8 +8109,8 @@
                   "required": ["name", "total_mb", "free_mb"],
                   "properties": {
                     "name": {"type": "string"},
-                    "total_mb": {"type": ["integer", "null"], "description": "Null if the GPU does not tell"},
-                    "free_mb": {"type": ["integer", "null"]}
+                    "total_mb": {"type": ["integer", "null"], "description": "Null if the GPU does not tell. With CUDA and ROCm, also before the first model is loaded"},
+                    "free_mb": {"type": ["integer", "null"], "description": "Null if it is not known. On a Mac, only SnapLLM itself is counted"}
                   }
                 }
               }

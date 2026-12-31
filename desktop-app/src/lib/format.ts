@@ -52,5 +52,6 @@ export const modelPlace = (model: Placed): string => {
   if (model.in_memory === false) return 'Waiting on the disk until its next use';
   if (model.device !== 'gpu') return 'This computer, CPU';
   const percent = onGpuPercent(model) ?? 100;
+  if (percent === 0) return 'This computer, partly on the GPU';  // Only the part for pictures
   return percent < 100 ? `This computer, ${percent}% on the GPU` : 'This computer, GPU';
 };

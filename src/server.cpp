@@ -3331,7 +3331,7 @@ void SnapLLMServer::handle_models_extended(const httplib::Request& req, httplib:
     }
 
     const auto place = [](const ModelPlacement& placement) {
-        json entry = {{"device", placement.gpu_layers > 0 ? "gpu" : "cpu"}, {"in_memory", placement.in_memory}};
+        json entry = {{"device", placement.uses_gpu() ? "gpu" : "cpu"}, {"in_memory", placement.in_memory}};
         if (placement.layers > 0) {
             entry["gpu_layers"] = placement.gpu_layers;
             entry["layers"] = placement.layers;
@@ -6108,8 +6108,8 @@ void SnapLLMServer::handle_server_metrics(const httplib::Request&, httplib::Resp
     json gpus = json::array();
     for (const auto& gpu : recent_gpu_memory().devices) {
         json entry = {{"name", gpu.name}};
-        entry["total_mb"] = gpu.total_mb > 0 ? json(gpu.total_mb) : json();
-        entry["free_mb"] = gpu.total_mb > 0 ? json(gpu.free_mb) : json();
+        entry["total_mb"] = gpu.total_mb ? json(*gpu.total_mb) : json();
+        entry["free_mb"] = gpu.free_mb ? json(*gpu.free_mb) : json();
         gpus.push_back(std::move(entry));
     }
 

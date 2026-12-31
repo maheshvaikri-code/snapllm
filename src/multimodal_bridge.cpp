@@ -178,7 +178,8 @@ bool MultimodalBridge::load_model(const MultimodalConfig& config) {
     {
         std::lock_guard<std::mutex> identity_lock(impl_->identity_mutex);
         impl_->model_name = registered_name;
-        impl_->placement = placement_of(model_params.n_gpu_layers, llama_model_n_layer(impl_->model));
+        impl_->placement = placement_of(impl_->model, model_params.n_gpu_layers);
+        impl_->placement.companion_on_gpu = mtmd_params.use_gpu && llama_supports_gpu_offload();
     }
 
     return true;

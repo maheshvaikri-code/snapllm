@@ -394,7 +394,7 @@ bool VPIDBridge::load_and_dequantize_model(
         
         // Track VRAM usage for this model
         model_vram_usage_[model_name] = model_size_for_vram;
-        placements_[model_name] = placement_of(n_gpu_layers, llama_model_n_layer(model));
+        placements_[model_name] = placement_of(model, n_gpu_layers);
         total_vram_used_ += model_size_for_vram;
         LogLine() << "  [VRAM Tracking] Model '" << model_name << "' estimated usage "
                   << model_size_for_vram << " MB. Estimated total: " << total_vram_used_

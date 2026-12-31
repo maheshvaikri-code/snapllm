@@ -5,6 +5,7 @@
 #include "llama.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -14,16 +15,22 @@
 
 namespace snapllm {
 
-GpuMemory detect_gpu_memory() {
+namespace {
+std::atomic<bool> models_were_loaded{false};
+
+GpuMemory ask_gpus(bool only_names) {
+
     GpuMemory memory;
     constexpr std::size_t bytes_per_mb = 1024U * 1024U;
     const auto add = [&](ggml_backend_dev_t device) {
+        const std::string name = ggml_backend_dev_description(device);
+        memory.devices.push_back({name, std::nullopt, std::nullopt});
+        if (only_names) return;
         std::size_t free_bytes = 0;
         std::size_t total_bytes = 0;
         ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
-        const std::string name = ggml_backend_dev_description(device);
-        memory.devices.push_back({name, 0, total_bytes / bytes_per_mb});
-        if (total_bytes == 0) {  // The driver did not tell
+        const bool told = total_bytes > 0;
+        if (!told) {  // The driver did not tell
             free_bytes = total_bytes = kUnknownGpuMb * bytes_per_mb;
             memory.reported = false;
         }
@@ -32,7 +39,11 @@ GpuMemory detect_gpu_memory() {
         free_bytes = free_bytes > SIZE_MAX / 2 ? 0 : std::min(free_bytes, total_bytes);
         memory.total_mb += total_bytes / bytes_per_mb;
         if (memory.first_total_mb == 0) memory.first_total_mb = memory.total_mb;
-        if (memory.devices.back().total_mb > 0) memory.devices.back().free_mb = free_bytes / bytes_per_mb;
+        if (told) {
+            memory.devices.back().total_mb = total_bytes / bytes_per_mb;
+            // Some drivers for Vulkan do not know what is in use. ggml then says that all is free
+            if (free_bytes < total_bytes || gpu_support() != "Vulkan") memory.devices.back().free_mb = free_bytes / bytes_per_mb;
+        }
         memory.free_mb += free_bytes / bytes_per_mb;
         memory.usable_mb += usable_gpu_mb(free_bytes / bytes_per_mb);
         memory.name += (memory.name.empty() ? "" : " + ") + name;
@@ -65,6 +76,13 @@ GpuMemory detect_gpu_memory() {
     return memory;
 }
 
+}  // namespace
+
+GpuMemory detect_gpu_memory() {
+    models_were_loaded = true;  // Only loading asks here
+    return ask_gpus(false);
+}
+
 GpuMemory recent_gpu_memory() {
     static std::mutex mutex;
     static GpuMemory memory;
@@ -72,23 +90,32 @@ GpuMemory recent_gpu_memory() {
     std::lock_guard<std::mutex> lock(mutex);
     const auto now = std::chrono::steady_clock::now();
     if (asked == std::chrono::steady_clock::time_point{} || now - asked > std::chrono::seconds(2)) {
-        memory = detect_gpu_memory();
+        const std::string support = gpu_support();
+        memory = ask_gpus((support == "CUDA" || support == "ROCm") && !models_were_loaded);
         asked = now;
     }
     return memory;
 }
 
 std::string gpu_support() {
-    for (std::size_t i = 0; i < ggml_backend_reg_count(); ++i) {
-        const std::string name = ggml_backend_reg_name(ggml_backend_reg_get(i));
-        if (name == "MTL" || name == "Metal") return "Metal";
-        if (name == "CUDA" || name == "Vulkan" || name == "ROCm") return name;
-    }
+    // Not from the list of ggml: Vulkan is missing there if there is no driver
+#if defined(SNAPLLM_HAS_ROCM)
+    return "ROCm";
+#elif defined(SNAPLLM_HAS_CUDA)
+    return "CUDA";
+#elif defined(SNAPLLM_HAS_VULKAN)
+    return "Vulkan";
+#elif defined(SNAPLLM_HAS_METAL)
+    return "Metal";
+#else
     return "";
+#endif
 }
 
-ModelPlacement placement_of(int gpu_layers, int layers_without_output) {
-    const int layers = std::max(layers_without_output, 0) + 1;
+ModelPlacement placement_of(const llama_model* model, int gpu_layers) {
+    models_were_loaded = true;
+    // Counted like llama.cpp does for the GPU: with those that guess further tokens, and one for the output
+    const int layers = llama_model_n_layer(model) + llama_model_n_layer_nextn(model) + 1;
     if (!llama_supports_gpu_offload()) return {0, layers};
     return {gpu_layers < 0 ? layers : std::min(gpu_layers, layers), layers};
 }

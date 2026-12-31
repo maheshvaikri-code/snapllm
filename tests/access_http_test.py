@@ -4125,9 +4125,9 @@ def check_gpu_options(binary, home, model):
                   "says where the model is: " + name, (loaded, gpu))
             check(layers > 2 and (gpu["support"] or not gpu["devices"]), "layers and support", (loaded, gpu))
             for device in gpu["devices"]:
-                check(device["name"] and (device["total_mb"] is None or 0 <= device["free_mb"] <= device["total_mb"]), "memory of a GPU", device)
+                check(device["name"] and (device["free_mb"] is None or 0 <= device["free_mb"] <= device["total_mb"]), "memory of a GPU", device)
             text = server.call("GET", "/api/v1/metrics", key=ADMIN)[1]
-            check(("snapllm_gpu_memory_bytes{" in text) == any(device["total_mb"] for device in gpu["devices"]), "GPU memory for Prometheus", gpu)
+            check(("snapllm_gpu_memory_bytes{" in text) == any(device["free_mb"] is not None for device in gpu["devices"]), "GPU memory for Prometheus", gpu)
         finally:
             server.stop()
         log = (folder / "server.log").read_text(encoding="utf-8", errors="replace")
