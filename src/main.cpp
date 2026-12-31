@@ -52,9 +52,6 @@ using json = nlohmann::json;
 #include <termios.h>
 #include <unistd.h>
 #include <cerrno>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 #endif
 
 // Get default workspace path based on OS
@@ -236,13 +233,7 @@ static int restart_process(char* argv[]) {
     (void)argv;
     return 1;
 #else
-    std::string executable = "/proc/self/exe";
-#ifdef __APPLE__
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    executable.assign(size, '\0');
-    _NSGetExecutablePath(executable.data(), &size);
-#endif
+    const std::string executable = snapllm::program_path();
     // Do not leak sockets, model files, or device handles into the new image.
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator("/dev/fd", error)) {
@@ -278,6 +269,7 @@ public:
 private:
     // Docker ends a container 10 seconds after it asked it to stop
     static constexpr std::chrono::seconds kPatience{8};
+    static constexpr std::chrono::seconds kPatienceWithOthers{6};   // So that the rest can end in order
 
     void watch() {
         std::optional<std::chrono::steady_clock::time_point> asked;
@@ -285,7 +277,9 @@ private:
             if (stop_signal != 0) {
                 if (!asked) asked = std::chrono::steady_clock::now();
                 server_.stop();        // Again each time, in case it was not listening yet
-                if (std::chrono::steady_clock::now() - *asked > kPatience) {
+                const auto waited = std::chrono::steady_clock::now() - *asked;
+                if (waited > kPatienceWithOthers) server_.cut_off_other_servers();
+                if (waited > kPatience) {
                     server_.save_usage();
                     std::cerr << "[Server] Requests that were still running have been cut off" << std::endl;
                     std::_Exit(0);     // All files are complete at any time
@@ -446,7 +440,7 @@ void print_usage() {
     std::cout << "  --restore FILE            Restore a backup at the next start of the server\n";
     std::cout << "  --host HOST               Server host (default: 127.0.0.1)\n";
     std::cout << "  --port PORT               Server port (default: 6930)\n";
-    std::cout << "  --ui-dir PATH             Web UI files directory (default: auto-detect)\n";
+    std::cout << "  --ui-dir PATH             Web UI files directory (default: ui, next to the folder of the program)\n";
     std::cout << "  SNAPLLM_API_KEY           Optional stable API key (generated automatically off loopback)\n";
     std::cout << "  --tls-cert FILE           Answer https:// with this certificate and its chain, in PEM format\n";
     std::cout << "  --tls-key FILE            Its private key, without a passphrase\n";
@@ -588,6 +582,27 @@ static std::string port_problem_at_start(int argc, char** argv, const std::strin
     return port_problem(host, port, kPortPatience);
 }
 
+/// Two servers would overwrite each other's keys, usage and settings. Returns false if there is another one.
+static bool lock_settings(security::FileLock& lock, const std::string& config_path) {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::path(config_path).parent_path();
+    std::error_code ignored;
+    fs::create_directories(folder, ignored);
+    using State = security::FileLock::State;
+    State state = lock.take(folder / ".lock");
+    for (int i = 0; i < 50 && state == State::Busy; ++i) {   // One that is ending needs up to 8 seconds
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        state = lock.take(folder / ".lock");
+    }
+    if (state == State::Busy) {
+        std::cerr << "[Server] Another SnapLLM uses the settings in " << folder.string() << ". Stop it, or give this one a folder "
+                     "of its own with SNAPLLM_CONFIG_PATH=/other/folder/config.json\n";
+        return false;
+    }
+    if (state == State::Failed) std::cerr << "[Server] Warning: cannot write to " << folder.string() << ", so changes will not be kept\n";
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--version") {
         std::cout << "SnapLLM " << SNAPLLM_VERSION << '\n';
@@ -716,6 +731,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    security::FileLock config_lock;    // Until the program ends
     // All of this must happen before the settings are read
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -737,6 +753,7 @@ int main(int argc, char** argv) {
                 std::cerr << "[Server] " << problem << "\n";
                 return 1;
             }
+            if (!lock_settings(config_lock, config_path)) return 1;
             copy_settings_before_new_version(config_path);
             finish_restore(config_path);
             break;
@@ -1121,7 +1138,7 @@ int main(int argc, char** argv) {
         std::string status;
         if (!daemon_status(status)) error = port_problem(server_host, server_port, kPortPatience);
         if (!error.empty()) { std::cerr << error << "\n"; return 1; }
-        if (!daemon_start(argv[0], child_args, error)) { std::cerr << error << "\n"; return 1; }
+        if (!daemon_start(program_path(), child_args, error)) { std::cerr << error << "\n"; return 1; }
         std::cout << "SnapLLM daemon started (pid file: " << daemon_pid_path() << ")\n";
         return 0;
     }
@@ -1197,35 +1214,21 @@ int main(int argc, char** argv) {
         }
         // Auto-detect Web UI directory if not explicitly set
         if (ui_dir.empty()) {
-            // Check relative to executable: ../ui/ (release package layout: bin/snapllm + ui/)
+            // Next to the folder of the program, as in the downloads. Not in the current folder: whoever can
+            // write there could show a page that gets the key of the user
             namespace fs = std::filesystem;
             std::error_code ec;
-            fs::path exe_path = fs::canonical("/proc/self/exe", ec);
-#ifdef _WIN32
-            {
-                char buf[MAX_PATH];
-                GetModuleFileNameA(nullptr, buf, MAX_PATH);
-                exe_path = fs::path(buf);
-            }
-#endif
-            if (!exe_path.empty()) {
-                auto ui_candidate = exe_path.parent_path().parent_path() / "ui";
-                if (fs::is_directory(ui_candidate, ec)) {
-                    ui_dir = ui_candidate.string();
-                }
-            }
-            // Also check ./ui/ relative to cwd
-            if (ui_dir.empty() && fs::is_directory("ui", ec)) {
-                ui_dir = fs::canonical("ui", ec).string();
-            }
+            const fs::path program = program_path();
+            const auto candidate = program.parent_path().parent_path() / "ui";
+            if (!program.empty() && fs::is_directory(candidate, ec)) ui_dir = candidate.string();
         }
 
         const bool api_key_from_environment = !server_api_key.empty();
         const auto api_key_path = get_api_key_path(config_path);
         if (!security::is_loopback_host(server_host) && server_api_key.empty()) {
             server_api_key = load_or_generate_api_key(api_key_path);
-            std::cout << "[Server] Runtime API key: " << server_api_key << "\n"
-                      << "[Server] It is kept in " << api_key_path.string() << "\n";
+            // Not the key itself, because others may read what a server writes
+            std::cout << "[Server] The admin API key is in " << api_key_path.string() << "\n";
         }
 
         ServerConfig config;

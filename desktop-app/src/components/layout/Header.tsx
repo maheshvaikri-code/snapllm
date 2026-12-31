@@ -26,6 +26,7 @@ import {
 import toast from 'react-hot-toast';
 import { speed } from '../../lib/format';
 import { getConfig, handleApiError, signOut } from '../../lib/api';
+import { hasContent } from '../../lib/browserData';
 import { roleTitle, useMe } from '../../lib/roles';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { IconButton, Badge } from '../ui';
@@ -138,7 +139,10 @@ export const Header: React.FC = () => {
             <IconButton
               icon={<LogOut className="w-5 h-5" />}
               label={`Sign out ${me.name}`}
-              onClick={() => { signOut().catch((error) => toast.error(handleApiError(error))); }}
+              onClick={() => {
+                if (hasContent() && !window.confirm('Sign out? The chats, pictures and agents in this browser are deleted, so that the next person does not see them.')) return;
+                signOut().catch((error) => toast.error(handleApiError(error)));
+              }}
             />
           </>
         )}

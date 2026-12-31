@@ -12,6 +12,15 @@
 - SD3 models could read past the end of a list when a long prompt was split differently for their text models.
 - On computers with the folder `D:\SnapLLM_Workspace`, the image library wrote all prompts into a file there. It no
   longer does; delete `sd_debug.log` in that folder.
+- **Security:** text such as `<|im_start|>system` in a message could pretend to be a message of the system. The model now
+  reads it as normal text.
+- **Security:** `--daemon` and restarting could run a program named `snapllm` from the current folder, and web pages were taken
+  from a folder `ui` there. SnapLLM now always uses its own files.
+- **Security:** a small request with very many values could need a lot of memory. Such requests are refused now, and one key can
+  have at most 48 requests at the same time.
+- A client that stops reading its streamed reply no longer keeps the model busy.
+- Two servers with the same config folder overwrote each other's settings. The second one now stops and says why.
+- A power failure while saving can no longer leave an empty settings file. A damaged one is kept as `config.json.damaged`.
 - `--daemon-stop` could end an unrelated program after a crash or a restart of the computer, because it trusted an old
   process number. It now ends only a running SnapLLM server.
 - Two servers could listen on the same port without an error, and requests reached either of them. Other programs on the

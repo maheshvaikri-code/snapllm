@@ -22,6 +22,9 @@ desktop-app/src-tauri/target
 
 workspace
 models
+config
+*.snapbackup
+**/*.snapbackup
 releases
 
 *.pyd

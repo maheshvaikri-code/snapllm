@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -33,9 +34,11 @@ public:
     void set_limit(size_t slots);
     void set_group_limit(size_t requests);
 
-    /// Waits for a place, without a timeout forever. Returns false if there was none.
+    /// Waits for a place, without a timeout forever. Returns false if there was none, or if
+    /// `wanted` says that nobody waits for it any more.
     bool acquire(const std::string& group = {},
-                 std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+                 std::optional<std::chrono::milliseconds> timeout = std::nullopt,
+                 const std::function<bool()>& wanted = {});
     /// `group` must be the one that was acquired.
     void release(const std::string& group = {});
     State state() const;

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "snapllm/outgoing_posts.h"
 #include "snapllm/sign_on_rules.h"
 
 #include <atomic>
@@ -26,6 +27,9 @@ class SignOn {
 public:
     /// `secrets` encrypts the client secret in the file and must outlive this object.
     SignOn(std::filesystem::path path, encryption::SecretBox& secrets);
+
+    /// Ends the questions to the provider, for the end of the program.
+    void cancel() { posts_.cancel(); }
 
     Settings settings() const;
     bool enabled() const;
@@ -123,6 +127,7 @@ private:
     std::optional<Provider> provider_;
     std::unordered_map<std::string, Session> sessions_;  ///< By the hash of the cookie
     std::atomic<int> busy_{0};
+    OutgoingPosts posts_;
 };
 
 }  // namespace snapllm::sign_on

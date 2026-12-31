@@ -1,5 +1,3 @@
-#include "http_library.h"  // First: it sets up the Windows socket headers
-
 #include "snapllm/sign_on.h"
 #include "snapllm/json_input.h"
 #include "snapllm/log_line.h"
@@ -7,7 +5,6 @@
 #include "snapllm/remote_address.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
-#include "trusted_certificates.h"
 
 #include "nlohmann/json.hpp"
 
@@ -42,10 +39,9 @@ struct Reply {
 };
 
 /// Asks the login provider. Only over https, except on this computer.
-Reply ask(const std::string& address, const httplib::Headers& headers, const std::string& form = {}) {
+Reply ask(OutgoingPosts& posts, const std::string& address, OutgoingPosts::Headers headers, const std::string& form = {}) {
     Reply reply;
-    const size_t question = std::min(address.find('?'), address.size());
-    const auto url = parse_server_url(address.substr(0, question), reply.problem);
+    const auto url = parse_server_url(address.substr(0, address.find('?')), reply.problem);
     if (!url) {
         reply.problem = "The provider gave an address that is not valid";
         return reply;
@@ -54,49 +50,17 @@ Reply ask(const std::string& address, const httplib::Headers& headers, const std
         reply.problem = "The provider must use https://";
         return reply;
     }
-#ifndef SNAPLLM_HAS_HTTPS
-    if (url->https) {
-        reply.problem = "This build of SnapLLM cannot use https:// addresses";
-        return reply;
-    }
-#endif
-    const auto ip = resolve_allowed(*url, true, reply.problem);
-    if (!ip) return reply;
-
-    httplib::Client client(url->origin());
-    trust_like_this_computer(client);
-    client.set_direct_hostname_addr_map({{url->host, *ip}});
-    client.set_follow_location(false);
-    client.set_connection_timeout(5);
-    client.set_read_timeout(10);
-    client.set_write_timeout(10);
-
-    httplib::Request request;
-    request.method = form.empty() ? "GET" : "POST";
-    // Unlike parse_server_url, keep the path exactly as it is
-    const size_t path = address.find('/', address.find("://") + 3);
-    request.path = path == std::string::npos ? "/" : address.substr(path);
-    request.headers = headers;
-    request.set_header("Accept", "application/json");
-    request.set_header("User-Agent", "SnapLLM");
-    if (!form.empty()) {
-        request.body = form;
-        request.set_header("Content-Type", "application/x-www-form-urlencoded");
-    }
-    request.response_handler = [&](const httplib::Response& response) {
-        reply.status = response.status;
-        return true;
-    };
-    request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
-        if (reply.body.size() + length > kMaxReplyBytes) return false;
-        reply.body.append(data, length);
-        return true;
-    };
-    const auto result = client.send(request);
-    if (!result) {
-        reply.problem = "No connection to " + url->host + ": " + httplib::to_string(result.error());
-        reply.status = 0;
-    }
+    headers.emplace_back("Accept", "application/json");
+    OutgoingPosts::Options options;
+    options.method = form.empty() ? "GET" : "POST";
+    options.content_type = form.empty() ? "" : "application/x-www-form-urlencoded";
+    options.keep_bytes = kMaxReplyBytes;
+    options.longest = std::chrono::seconds(10);
+    auto answer = posts.post(address, headers, form, options);
+    reply.problem = answer.problem;
+    if (answer.status != 0 && !answer.complete) reply.problem = "The reply of " + url->host + " was too long or took too long";
+    else reply.status = answer.status;
+    reply.body = std::move(answer.body);
     return reply;
 }
 
@@ -403,7 +367,7 @@ std::optional<SignOn::Provider> SignOn::provider(const Settings& settings, bool 
 
     std::string address = settings.issuer;
     while (!address.empty() && address.back() == '/') address.pop_back();
-    const Reply reply = ask(address + "/.well-known/openid-configuration", {});
+    const Reply reply = ask(posts_, address + "/.well-known/openid-configuration", {});
     const json found = parse_json_input(reply.body);
     if (reply.status != 200 || !found.is_object()) {
         if (known && !fresh) return known;      // Its addresses rarely change
@@ -566,15 +530,15 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     std::string form = "grant_type=authorization_code&code=" + url_encode(code) +
         "&redirect_uri=" + url_encode(current.callback_url()) +
         "&code_verifier=" + url_encode(saved["verifier"].get<std::string>());
-    httplib::Headers headers;
+    OutgoingPosts::Headers headers;
     if (current.client_secret.empty() || found->secret_in_body) {
         form += "&client_id=" + url_encode(current.client_id);
         if (!current.client_secret.empty()) form += "&client_secret=" + url_encode(current.client_secret);
     } else {
-        headers.emplace("Authorization", "Basic " + encryption::to_base64(
+        headers.emplace_back("Authorization", "Basic " + encryption::to_base64(
             url_encode(current.client_id) + ":" + url_encode(current.client_secret)));
     }
-    const Reply tokens = ask(found->token, headers, form);
+    const Reply tokens = ask(posts_, found->token, headers, form);
     encryption::wipe(form);
     const json received = parse_json_input(tokens.body);
     if (tokens.status != 200 || !received.is_object()) {
@@ -587,7 +551,7 @@ SignOn::Result SignOn::finish(const std::string& code, const std::string& state,
     const std::string access_token = text_of(received, "access_token");
     if (!found->userinfo.empty() && !access_token.empty() &&
         std::all_of(access_token.begin(), access_token.end(), [](char c) { return c > 0x20 && c < 0x7f; })) {
-        const Reply reply = ask(found->userinfo, {{"Authorization", "Bearer " + access_token}});
+        const Reply reply = ask(posts_, found->userinfo, {{"Authorization", "Bearer " + access_token}});
         // A signed reply is not JSON. The ID token has to be enough then.
         if (reply.status == 200 && json::accept(reply.body)) {
             userinfo = reply.body;

@@ -65,6 +65,7 @@
 #include "client_address.h"
 #include "metrics.h"
 #include "audit_log.h"
+#include "running_requests.h"
 #include "batches.h"
 #include "model_manager.h"
 #include "document_store.h"
@@ -202,6 +203,8 @@ public:
      */
     void stop();
     /// Writes what was counted but not saved yet.
+    /// Ends the requests to other servers, so that their replies do not hold up the end.
+    void cut_off_other_servers();
     void save_usage();
 
     /**
@@ -257,9 +260,15 @@ private:
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::timed_mutex audit_read_mutex_;      ///< One search of all files at a time
     std::unique_ptr<AuditLog> audit_log_;
-    /// Programs can use tools very often, which must not push out the entries about changes
+    /// Everything that people without the role admin can cause often: calls of tools, documents, refused requests.
+    /// It must not push out the entries about changes
     std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    RunningRequests running_requests_;
+    WrongKeyCounter all_wrong_keys_{100};     ///< Entries about them, of all addresses together
+    WrongKeyCounter refused_changes_{20};     ///< Entries per caller
+    WrongKeyCounter everyday_changes_{120};   ///< Entries per caller
+    WrongKeyCounter operator_changes_{60};    ///< Per operator; more are refused, so that each one has its entry
     std::vector<Network> trusted_proxies_;
     std::mutex refused_keys_mutex_;
     std::map<std::string, std::chrono::steady_clock::time_point> refused_keys_;  ///< Last report, per key and reason
@@ -298,7 +307,9 @@ private:
     std::atomic<size_t> batches_waiting_{0};  ///< Of the waiting requests, those of batches
     std::atomic<size_t> batches_here_{0};     ///< Requests of batches with a model on this computer
     /// Chats name their model as `group`, because they are computed together.
-    bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {});
+    bool acquire_inference_gate(int timeout_ms = 30000, const std::string& group = {}, const std::function<bool()>& wanted = {});
+    /// The same for a request that is refused otherwise. It does not wait for a client that has left.
+    bool wait_for_turn(const httplib::Request& req, httplib::Response& res, const std::string& group = {});
     void release_inference_gate(const std::string& group = {});
     void apply_chat_limits(int parallel_chats, int chat_memory);
 
@@ -473,6 +484,7 @@ private:
     void handle_saved_replies_clear(const httplib::Request& req, httplib::Response& res);
     /// Records a finished request in the audit log if it was meant to change something.
     void audit_request(const httplib::Request& req, const httplib::Response& res);
+    void record_change(AuditEntry entry);
 
     // Single sign-on (server_sign_on.cpp)
     void handle_auth_methods(const httplib::Request& req, httplib::Response& res);

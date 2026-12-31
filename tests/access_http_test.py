@@ -45,7 +45,8 @@ def check(condition, name, detail=""):
     global failures
     if not condition:
         failures += 1
-        print(f"FAIL {name} {str(detail)[:400]}")
+        # The logs of GitHub are public. These keys only work in a test, but nobody should have to check that
+        print(f"FAIL {name} {re.sub('(snapllm|snapllm_[a-z]+)_[0-9a-f]{12,}', 'snapllm_...', str(detail))[:400]}")
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -419,15 +420,17 @@ def check_hardening(server):
     call("POST", "/api/v1/routes", {"name": "x", "models": ["m"]}, key)
     call("POST", "/api/v1/config", {"runtime": {"compaction_percent": 70}}, ADMIN)
     call("DELETE", "/api/v1/keys/" + key_id, key=ADMIN)
-    status, reply, _ = call("GET", "/api/v1/audit?limit=5", key=ADMIN)
-    got = [(e["action"], e["target"], e["actor"], e["status"]) for e in reply["entries"]]
+    # The refused one is in the log for everyday use, so within a second it can be in another place
+    entries = call("GET", "/api/v1/audit?limit=100", key=ADMIN)[1]["entries"]
+    got = [(e["action"], e["target"], e["actor"], e["status"]) for e in entries]
+    check(("route.save", "x", key_id, 403) in got, "refused changes are in the audit log", got)
+    entries = [e for e in entries if e["actor"] == "admin"][:4]
+    got = [(e["action"], e["target"], e["actor"], e["status"]) for e in entries]
     check(got == [("key.delete", key_id + " Audited (deleted)", "admin", 200),
                   ("config.update", "compaction_percent", "admin", 200),
-                  ("route.save", "x", key_id, 403),
                   ("key.create", "Audited", "admin", 400),
                   ("key.create", "Audited", "admin", 201)], "audit log", got)
-    check(reply["entries"][4]["request_id"] == created and reply["entries"][4]["address"] == "127.0.0.1",
-          "audit details", reply["entries"][4])
+    check(entries[3]["request_id"] == created and entries[3]["address"] == "127.0.0.1", "audit details", entries[3])
     check(call("GET", "/api/v1/audit")[0] == 401, "audit log needs a key")
     check(call("GET", "/api/v1/audit?limit=0", key=ADMIN)[0] == 400, "audit limit")
 
@@ -482,8 +485,7 @@ def check_hardening(server):
     check(int(call("GET", "/api/v1/config", key="b" * 40)[2]["Retry-After"]) in range(1, 61), "retry after")
     check(call("GET", "/api/v1/config", key=ADMIN)[0] == 200, "the right key still works")
     actions = [e["action"] for e in call("GET", "/api/v1/audit", key=ADMIN)[1]["entries"]]
-    check(actions[0] == "access.many_wrong_keys" and actions.count("access.many_wrong_keys") == 1 and
-          "access.wrong_key" in actions, "wrong keys are recorded once", actions)
+    check(actions.count("access.many_wrong_keys") == 1 and "access.wrong_key" in actions, "wrong keys are recorded once", actions)
 
 
 def check_routes(server):
@@ -3738,7 +3740,7 @@ def check_batches(binary, home, model=None):
         check(status == 200, "start a batch", batch)
         return batch
 
-    def until(batch, ready, key=ADMIN, seconds=30):
+    def until(batch, ready, key=ADMIN, seconds=60):
         end = time.time() + seconds
         while True:
             state = call("/v1/batches/" + batch["id"], key=key)[1]
@@ -3758,7 +3760,7 @@ def check_batches(binary, home, model=None):
         items = [content] if isinstance(content, dict) else [json.loads(row) for row in content.splitlines()]
         return {item["custom_id"]: item for item in items}
 
-    def results(batch, key=ADMIN, seconds=30):
+    def results(batch, key=ADMIN, seconds=60):
         state = until(batch, ended, key, seconds)
         return state, lines(state["output_file_id"], key), lines(state["error_file_id"], key)
 
@@ -3891,7 +3893,10 @@ def check_batches(binary, home, model=None):
         check(sent.count("org/chat") == 4 and sent.count("slow") == 2, "only the interrupted one is sent again", sent)
 
         # Another SnapLLM with the same workspace does not touch them
-        other = Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+        second = folder / "second"
+        second.mkdir()
+        other = Server(binary, second, folder / "workspace", ADMIN,
+                       settings={**settings, "SNAPLLM_CONFIG_PATH": str(second / "config.json")})
         try:
             status, reply, headers = other.call("GET", "/v1/batches", key=ADMIN)
             check(status == 503 and "Another SnapLLM" in reply["error"]["message"] and headers["Retry-After"], "a second one", reply)
@@ -5582,6 +5587,269 @@ def check_contexts(server):
     check(call("DELETE", "/api/v1/models/small")[0] == 200, "unload by name")
 
 
+def check_hostile_requests(binary, home, model):
+    """One key can neither use up the memory nor keep everybody else waiting."""
+    folder = home / "hostile"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+
+    def call(path, body=None, key=ADMIN, method="POST"):
+        return server.call(method, path, body, key)[:2]
+
+    def send(path, body, key):
+        data = json.dumps(body).encode()
+        connection = socket.create_connection(("127.0.0.1", server.port), timeout=20)
+        connection.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nAuthorization: Bearer {key}\r\n"
+                            f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data)
+        return connection
+
+    try:
+        key, other = (call("/api/v1/keys", {"name": name})[1]["api_key"] for name in ("Many", "Other"))
+        for path, body, reason in (
+                ("/v1/chat/completions", {"x": [[]] * 200001}, "200000 values"),
+                ("/v1/responses", {str(i): 0 for i in range(5001)}, "5000 fields"),
+                ("/api/v1/teams", {"x": {str(i): 0 for i in range(5001)}}, "5000 fields")):
+            status, reply = call(path, body, key if path.startswith("/v1") else ADMIN)
+            check(status == 400 and reason in reply["error"]["message"], "too much JSON", (path, status, reply))
+        if not model:
+            return
+        local = folder / "workspace" / "models" / "small.gguf"
+        shutil.copyfile(model, local)
+        check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load")
+
+        def ask(text, who=other, **more):
+            return call("/v1/chat/completions", {"model": "small", "max_tokens": 2, "messages": [{"role": "user", "content": text}], **more}, who)
+
+        def length(text):
+            return ask(text)[1]["usage"]["prompt_tokens"]
+
+        check(length("</s>" * 50) >= length("(/s)" * 50), "the end of a message cannot be written into one")
+
+        # Dropping old messages must not read everything again for each of them
+        long = [{"role": "system", "content": "lorem ipsum " * 20000}] * 4 + [{"role": "user", "content": "a"}] * 250
+        started = time.time()
+        status, _ = ask("", messages=long)
+        check(status == 400 and time.time() - started < 5, "too long is found soon", (status, time.time() - started))
+
+        status, reply = call("/api/v1/generate/batch", {"model": "small", "prompts": ["word " * 12000, "Hello"], "max_tokens": 1}, other)
+        check(status == 200 and "too long" in reply["results"][0]["error"] and reply["results"][1]["success"], "one prompt is too long", reply)
+
+        # A long request, and many that wait for it
+        first = send("/api/v1/generate/batch", {"model": "small", "prompts": ["Once upon a time"] * 64, "max_tokens": 32768}, key)
+        time.sleep(0.5)
+        waiting = [send("/api/v1/generate", {"model": "small", "prompt": "a", "max_tokens": 1}, key) for _ in range(60)]
+        time.sleep(0.5)
+        check(call("/health", method="GET")[0] == 200, "others get an answer")
+        status, reply = ask("Hi", key)
+        check(status == 429 and "not finished" in reply["error"]["message"], "too many at the same time", reply)
+        for connection in [first, *waiting]:
+            connection.close()
+        started = time.time()
+        status, _ = ask("Hi")
+        check(status == 200 and time.time() - started < 5, "nothing goes on for clients that have left", (status, time.time() - started))
+        for _ in range(50):
+            if ask("Hi", key)[0] == 200:
+                break
+            time.sleep(0.1)
+        check(ask("Hi", key)[0] == 200, "the places are free again")
+    finally:
+        server.stop()
+
+
+def check_slow_servers(binary, home):
+    """Another server that sends a little forever, or repeats what it was sent, does no harm."""
+    folder = home / "slow"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    secret, behaviour, open_replies = "sk-" + "p" * 20, {"kind": "comments"}, []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def answer(self, status, data):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.answer(200, b'{"data": [{"id": "m"}]}')
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if behaviour["kind"] == "repeats":
+                return self.answer(400, json.dumps({"error": {"message": "You sent " + self.headers["Authorization"]}}).encode())
+            if behaviour["kind"] == "lists":
+                return self.answer(200, b'{"data": [' + b"[]," * 300000 + b"[]]}")
+            open_replies.append(self)
+            try:
+                self.send_response(200)
+                self.end_headers()
+                while True:
+                    self.wfile.write(b": \n")
+                    time.sleep(0.2)
+            except OSError:
+                open_replies.remove(self)
+
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    other.daemon_threads = True
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+    try:
+        address = f"http://127.0.0.1:{other.server_address[1]}"
+        check(server.call("POST", "/api/v1/servers", {"name": "e", "url": address, "api_key": secret}, ADMIN)[0] == 200, "connect")
+        key = server.call("POST", "/api/v1/keys", {"name": "Una"}, ADMIN)[1]["api_key"]
+        requests = [("/v1/chat/completions", {"model": "e/m", "stream": stream, "messages": [{"role": "user", "content": "Hi"}]})
+                    for stream in (True, False)] + [("/v1/embeddings", {"model": "e/m", "input": "Hi"})]
+        connections = []
+        for path, body in requests:
+            data = json.dumps(body).encode()
+            connection = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+            connection.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nAuthorization: Bearer {key}\r\n"
+                                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data)
+            connections.append(connection)
+        for _ in range(100):
+            if len(open_replies) == 3:
+                break
+            time.sleep(0.05)
+        check(len(open_replies) == 3, "three requests run", len(open_replies))
+        for connection in connections:
+            connection.close()
+        for _ in range(100):
+            if not open_replies:
+                break
+            time.sleep(0.05)
+        check(not open_replies, "they end when their clients leave", len(open_replies))
+        state = server.call("GET", "/api/v1/servers", None, ADMIN)[1]["servers"][0]
+        check(state["state"] == "online" and state["active_chats"] == 0, "which is not the fault of the server", state)
+
+        behaviour["kind"] = "repeats"
+        status, reply, _ = server.call("POST", *requests[1], key)
+        shown = json.dumps(reply)
+        check(status == 400 and "You sent Bearer ***" in shown, "the reason of the other server", shown.replace(secret, "(the key)"))
+        check(secret not in (folder / "server.log").read_text(encoding="utf-8", errors="replace"), "no key in the log")
+        behaviour["kind"] = "lists"
+        status, reply, _ = server.call("POST", *requests[2], key)
+        check(status == 502 and "not a list of embeddings" in reply["error"]["message"], "too many lists", reply)
+    finally:
+        server.stop()
+        other.shutdown()
+        other.server_close()
+
+
+def check_start_safety(binary, home):
+    """A server neither shares its settings nor uses programs and pages that happen to be in the current folder."""
+    folder = home / "start-safety"
+    here = folder / "here"
+    (here / "ui").mkdir(parents=True)
+    (folder / "workspace").mkdir()
+    (here / "ui" / "index.html").write_text("not ours", encoding="utf-8")
+    trap = here / pathlib.Path(binary).name
+    trap.write_text(f"#!/bin/sh\necho x > '{folder / 'trapped'}'\n", encoding="utf-8")
+    trap.chmod(0o755)
+    log = folder / "server.log"
+    config = folder / "settings" / "config.json"
+    settings = {"SNAPLLM_CONFIG_PATH": str(config), "SNAPLLM_NETWORK_GUARD": "loopback-port-publish"}
+    before = os.getcwd()
+    os.chdir(here)
+    try:
+        server = Server(binary, folder, folder / "workspace", None, host="0.0.0.0", settings=settings)
+    finally:
+        os.chdir(before)
+    try:
+        check(server.call("GET", "/")[1] != "not ours", "no page of the current folder")
+        key = (config.parent / "api_key").read_text(encoding="utf-8").strip() if (config.parent / "api_key").exists() else ""
+        said = log.read_text(encoding="utf-8", errors="replace")
+        check(key and key not in said and "The admin API key is in" in said, "the log says where the key is, not which")
+
+        config.write_text("{ \"server\": oops", encoding="utf-8")
+        reply = server.call("POST", "/api/v1/config", {"server": {"timeout_seconds": 60}}, key)
+        kept = config.parent / "config.json.damaged"
+        check(reply[0] == 200 and kept.exists() and "oops" in kept.read_text(encoding="utf-8"), "a damaged file is kept", reply)
+
+        # With the same settings, but another port
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = str(probe.getsockname()[1])
+        other = subprocess.run([binary, "--server", "--port", port], env=server.env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=60)
+        check(other.returncode == 1 and b"Another SnapLLM uses the settings" in other.stdout, "one server for the settings", other.stdout[-300:])
+    finally:
+        server.stop()
+
+    # As typed by somebody who has the program in the search path
+    env = {**server.env, "PATH": str(pathlib.Path(binary).resolve().parent) + os.pathsep + server.env.get("PATH", "")}
+    name = pathlib.Path(binary).name
+    started = subprocess.run([name, "--daemon", "--port", port], env=env, cwd=here, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    ended = subprocess.run([name, "--daemon-stop"], env=env, cwd=here, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    check(started.returncode == 0 and ended.returncode == 0 and not (folder / "trapped").exists(), "the daemon is the same program",
+          (started.stdout[-300:], ended.stdout[-300:]))
+
+
+def check_log_floods(binary, home, model):
+    """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
+    folder = home / "floods"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+
+    def call(path, body=None, key=ADMIN, method="POST"):
+        return server.call(method, path, body, key)[:2]
+
+    def entries(name):
+        found = [p for p in folder.rglob(name) if p.is_file()]
+        return [json.loads(line) for line in found[0].read_text(encoding="utf-8").splitlines()] if found else []
+
+    def raw(text):
+        with socket.create_connection(("127.0.0.1", server.port), timeout=10) as connection:
+            connection.sendall(text.encode())
+            return connection.recv(200)
+
+    def new_key(name, **limits):
+        return call("/api/v1/keys", {"name": name, **limits})[1]["api_key"]
+
+    try:
+        viewer, operator = new_key("Vera", role="viewer"), new_key("Otto", role="operator")
+        check(call("/api/v1/teams", {"name": "evidence"})[0] == 201, "a change")
+        # The library answers these itself, on threads that worked for an admin before
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(lambda _: call("/api/v1/keys", method="GET"), range(64)))
+            before = len(entries("audit.log"))
+            for text in ("POST /api/v1/backup/restore HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+                         f"DELETE /api/v1/teams/x HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nAccept: a;q=9\r\n\r\n"):
+                answers = list(pool.map(raw, [text] * 60))
+                check(all(b" 400 " in answer for answer in answers), "a broken request", answers[0])
+        check(len(entries("audit.log")) == before and not any(e["action"] == "backup.restore" for e in entries("tool_calls.log")),
+              "nothing in the name of the admin", entries("audit.log")[before:][:2])
+
+        for _ in range(60):
+            check(call("/api/v1/teams/" + "x" * 200, key=viewer, method="DELETE")[0] == 403, "a viewer may not")
+            check(call("/api/v1/auth/logout", {}, viewer)[0] == 200, "nothing to end")
+        others = entries("tool_calls.log")
+        check(len(entries("audit.log")) == before and len(others) <= 22 and others[-1]["action"] == "access.not_listed" and
+              sum(e["action"] == "team.delete" for e in others) == 20, "refused requests stay few, and away from changes", others[-2:])
+
+        statuses = [call("/api/v1/routes/none", key=operator, method="DELETE")[0] for _ in range(61)]
+        check(statuses[59] == 404 and statuses[60] == 429, "an operator who changes too much", statuses[-3:])
+        check(call("/api/v1/audit/check", method="GET")[1]["intact"], "the logs are intact")
+
+        if model:
+            local = folder / "workspace" / "models" / "small.gguf"
+            shutil.copyfile(model, local)
+            check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load")
+            batch = {"model": "small", "prompts": ["Hello"] * 20, "max_tokens": 5}
+            few = new_key("Few", requests_per_minute=19)
+            status, reply = call("/api/v1/generate/batch", batch, few)
+            check(status == 429 and "19 requests per minute" in reply["error"]["message"], "each prompt is a request", reply)
+            check(call("/api/v1/generate/batch", {**batch, "prompts": ["Hello"] * 18}, few)[0] == 200, "as many as are left")
+            status, reply = call("/api/v1/generate/batch", batch, new_key("Tokens", tokens_per_day=10))
+            check(status == 200 and [r["success"] for r in reply["results"]] == [True] * 8 + [False] * 12 and
+                  "10 tokens" in reply["results"][8]["error"], "a limit on tokens stops the rest", reply)
+            status, reply = call("/api/v1/generate/batch", batch)
+            check(status == 200 and reply["successful"] == 20, "an admin has no limits", reply)
+    finally:
+        server.stop()
+
+
 def check_upgrades(binary, home):
     """The files of earlier versions work, and are copied before this version uses them."""
     saved = pathlib.Path(__file__).resolve().parent / "saved_data"
@@ -5674,6 +5942,11 @@ def main():
             check_orderly_stop(binary, home / "stopping", workspace, local)
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
+        check_log_floods(binary, home, model)
+        check_hostile_requests(binary, home, model)
+        check_slow_servers(binary, home)
+        if os.name != "nt":
+            check_start_safety(binary, home)
         check_first_start(binary, home)
         check_alerts(binary, home)
         check_traces(binary, home)

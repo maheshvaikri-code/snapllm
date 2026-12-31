@@ -3,6 +3,7 @@
  * TypeScript client for the SnapLLM daemon and HTTP API
  */
 
+import { forgetContent } from './browserData';
 import axios, { AxiosError } from 'axios';
 import { open } from '@tauri-apps/plugin-dialog';
 
@@ -1487,8 +1488,7 @@ export const signIn = (): void => window.location.assign(`${apiV1()}/auth/login`
 
 export const signOut = async (): Promise<void> => {
   await api.post('/auth/logout', {});
-  // Pictures and answers that the next person at this browser should not see
-  localStorage.removeItem('snapllm_vision_history');
+  forgetContent();  // The next person at this browser should not see it
   window.location.assign('/');
 };
 

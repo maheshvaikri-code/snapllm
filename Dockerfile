@@ -78,7 +78,7 @@ RUN groupadd --system snapllm \
     && chown -R snapllm:snapllm /app /workspace /models
 
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
-COPY --from=ui /src/desktop-app/dist /app/ui
+COPY --from=ui /src/desktop-app/dist /usr/local/ui
 COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/
 
 USER snapllm:snapllm

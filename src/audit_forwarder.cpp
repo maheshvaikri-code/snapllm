@@ -1,5 +1,6 @@
 #include "snapllm/audit_forwarder.h"
 
+#include "snapllm/alert_rules.h"
 #include "snapllm/log_line.h"
 #include "snapllm/saved_file.h"
 #include "snapllm/server_security.h"
@@ -55,7 +56,11 @@ Forwarder::Forwarder(std::filesystem::path path, std::filesystem::path positions
         LogLine(std::cerr) << "[Audit] " << path_.string() << " could not be read, so no entries are sent. " << problem_ << std::endl;
         return;
     }
-    if (const std::string place = place_of(settings_); state && state->place != place) changed_outside_ = place.empty() ? "nothing is set" : place;
+    if (const std::string place = place_of(settings_); state && state->place != place) {
+        // The rest of the address can be a secret, and more people may read the log
+        changed_outside_ = place.empty() ? "nothing is set"
+            : place.substr(0, place.size() - settings_.url.size()) + alerts::shown_address(settings_.url);
+    }
 }
 
 Forwarder::~Forwarder() { stop(); }

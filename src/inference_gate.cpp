@@ -34,13 +34,27 @@ void InferenceGate::admit() {
     if (any) changed_.notify_all();
 }
 
-bool InferenceGate::acquire(const std::string& group, std::optional<std::chrono::milliseconds> timeout) {
+bool InferenceGate::acquire(const std::string& group, std::optional<std::chrono::milliseconds> timeout,
+                            const std::function<bool()>& wanted) {
     std::unique_lock<std::mutex> lock(mutex_);
     const auto self = waiters_.insert(waiters_.end(), {group});
     admit();
     const auto ready = [&] { return self->admitted; };
-    if (timeout) changed_.wait_for(lock, *timeout, ready);
-    else changed_.wait(lock, ready);
+    if (wanted) {
+        constexpr std::chrono::milliseconds kLook{250};
+        const auto start = std::chrono::steady_clock::now();
+        while (!changed_.wait_for(lock, kLook, ready)) {
+            if (timeout && std::chrono::steady_clock::now() - start >= *timeout) break;
+            lock.unlock();
+            const bool go_on = wanted();
+            lock.lock();
+            if (!go_on) break;
+        }
+    } else if (timeout) {
+        changed_.wait_for(lock, *timeout, ready);
+    } else {
+        changed_.wait(lock, ready);
+    }
     const bool admitted = self->admitted;
     waiters_.erase(self);
     if (!admitted) admit();  // It may have held others back

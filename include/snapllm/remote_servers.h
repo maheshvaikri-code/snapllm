@@ -149,6 +149,13 @@ private:
         std::string offline{};          ///< Why there was no answer at all
     };
     struct Reply;
+    /// How long a request may take.
+    struct Patience {
+        int silent_seconds;                       ///< Without anything new
+        std::chrono::seconds longest;             ///< All together
+        std::function<bool()> wanted{};           ///< Whether somebody still waits. Asked on another thread
+    };
+    struct Open;
 
     struct Question {
         std::string path;
@@ -168,7 +175,7 @@ private:
     std::string via(const ChatOptions& options) const;
     Reply send(const RemoteServer& server, const std::string& method, const std::string& path,
                       const std::string& body, const std::string& via, bool cloud_allowed, bool local_only,
-                      int read_seconds, const std::function<bool(const char*, size_t)>& receive,
+                      const Patience& patience, const std::function<bool(const char*, size_t)>& receive,
                       const char* cache_wish = "", const std::string& content_type = "application/json") const;
 
     bool write(std::vector<Slot> slots, std::string& error);
@@ -179,6 +186,7 @@ private:
     void chat_failed(uint64_t revision, const std::string& reason, int busy_seconds);
     void set_status(uint64_t revision, RemoteServerStatus status, bool check_soon = false);
     void monitor();
+    void watch();
 
     std::filesystem::path path_;
     encryption::SecretBox& secrets_;
@@ -191,10 +199,14 @@ private:
     std::atomic<bool> cloud_allowed_{false};
     bool check_now_ = false;
     mutable std::mutex connections_mutex_;
-    mutable std::set<httplib::Client*> connections_;
+    mutable std::set<Open*> connections_;
+    mutable std::condition_variable watch_;
+    bool closing_ = false;              ///< Every request ends now
+    bool watching_ = true;
     bool stopping_ = false;
     std::condition_variable wake_;
     std::thread monitor_;
+    std::thread watcher_;               ///< Ends requests that take too long, or that nobody waits for
 };
 
 }  // namespace snapllm

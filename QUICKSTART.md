@@ -266,6 +266,12 @@ mkdir -p workspace models
 docker compose up --build
 ```
 
+The web UI on your own computer gets a generated key by itself. The log does not show it:
+
+```bash
+docker compose exec snapllm cat /app/.config/snapllm/api_key   # Shows the generated key, for programs that need it
+```
+
 This builds the CPU image and mounts `./models`. To use another folder, set
 `SNAPLLM_HOST_MODELS_PATH` (for example `D:/Models`) before starting. For an
 NVIDIA GPU, add the CUDA profile explicitly:

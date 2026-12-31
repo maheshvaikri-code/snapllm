@@ -5,6 +5,11 @@
 
 namespace snapllm {
 
+/// The file of this program. Empty if the system does not say.
+std::string program_path();
+/// An argument for a command line of Windows, so that the program gets exactly this text.
+std::string windows_quoted(const std::string& argument);
+
 std::string daemon_pid_path();
 bool daemon_start(const std::string& executable, const std::vector<std::string>& args,
                   std::string& error);

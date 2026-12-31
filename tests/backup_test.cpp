@@ -326,6 +326,19 @@ void check_backup(const fs::path& from, const fs::path& to) {
     check(tool_servers_file::read(stored_tools, target_secrets).at(0).api_key == "tools-secret" &&
           stored_tools.find("tools-secret") == std::string::npos, "keys of tool servers work");
 
+    // Where a server listens and keeps its files belongs to the computer, also as names without a section
+    const std::string settings_here = read(target);
+    backup::Backup moved;
+    moved.parts["settings"] = R"({"host":"0.0.0.0","port":1,"root":"/evil","default_models_path":"/evil","deployment_root":"/evil",)"
+                              R"("deployment_models_path":"/evil","server":{"host":"0.0.0.0","timeout_seconds":50}})";
+    check(backup::prepare_restore(moved, {"settings"}, target, target_secrets, error) &&
+          backup::apply_restore(target).result == backup::Applied::Result::Restored, "restore settings " + error);
+    const std::string settings_after = read(target);
+    const json merged = json::parse(settings_after);
+    check(settings_after.find("evil") == std::string::npos && settings_after.find("0.0.0.0") == std::string::npos && !merged.contains("port") &&
+          merged["server"]["port"] == 5555 && merged["server"]["timeout_seconds"] == 50, "the address and folders stay " + settings_after);
+    write(target, settings_here);
+
     // Content that this version cannot read must not replace anything
     for (const std::string& part : all) {
         backup::Backup broken;

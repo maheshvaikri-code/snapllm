@@ -649,6 +649,7 @@ if(BUILD_TESTING)
 
     add_executable(snapllm_server_limits_test
         ${CMAKE_SOURCE_DIR}/tests/server_limits_test.cpp
+        daemon_manager.cpp
         server_limits.cpp
     )
     target_link_libraries(snapllm_server_limits_test PRIVATE snapllm_server_security)

@@ -37,6 +37,8 @@ constexpr size_t kMaxReplyBytes = 64 * 1024 * 1024;
 constexpr uint64_t kMaxPlausibleTokens = 100'000'000;
 constexpr int kConnectSeconds = 5;
 constexpr auto kCheckEvery = std::chrono::seconds(30);
+constexpr auto kLongestCheck = std::chrono::seconds(15);
+constexpr auto kLongestChat = std::chrono::hours(6);
 constexpr int64_t kCheckProviderSeconds = 600;
 constexpr int64_t kCheckOfflineProviderSeconds = 120;
 constexpr int kFailuresBeforePause = 3;
@@ -75,8 +77,14 @@ std::optional<size_t> find_count(const json& object, const char* field) {
     return static_cast<size_t>(value->get<uint64_t>());
 }
 
-/// The explanation in an error reply, short enough to show.
-std::string error_text(const std::string& body) {
+void nobody_waits(ChatStats& stats) {
+    stats.client_left = true;
+    stats.error = "The client has gone";
+    stats.error_status = 499;
+}
+
+/// The explanation in an error reply, short enough to show. Some servers repeat what they got, `secret` included.
+std::string error_text(const std::string& body, const std::string& secret) {
     const json reply = parse_json_input(body);
     std::string text;
     if (const json* error = find(reply, "error")) {
@@ -86,6 +94,7 @@ std::string error_text(const std::string& body) {
     for (char& c : text) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
     }
+    text = security::without_secret(std::move(text), secret);
     constexpr size_t kShown = 300;
     if (text.size() > kShown) {
         size_t end = kShown;
@@ -145,15 +154,17 @@ class ChatStream {
 public:
     using Emit = std::function<bool(const std::string&)>;
     /// `plain` for the text of /v1/completions, which has no reasoning.
-    ChatStream(ChatStats& stats, bool plain, Emit emit) : stats_(stats), plain_(plain), emit_(std::move(emit)) {}
+    ChatStream(ChatStats& stats, bool plain, std::string secret, Emit emit)
+        : stats_(stats), plain_(plain), secret_(std::move(secret)), emit_(std::move(emit)) {}
 
     /// Returns false once nothing more is wanted.
     bool push(const char* data, size_t length) {
         received_ += length;
         if (received_ > kMaxReplyBytes) return fail("sent too much data");
+        size_t from = line_.size();      // What was there has no end of a line
         line_.append(data, length);
         size_t start = 0;
-        for (size_t end; (end = line_.find('\n', start)) != std::string::npos; start = end + 1) {
+        for (size_t end; (end = line_.find('\n', std::max(start, from))) != std::string::npos; start = end + 1) {
             if (!read_line(line_.substr(start, end - start))) return false;
         }
         line_.erase(0, start);
@@ -169,9 +180,11 @@ public:
         if (!stopped_ && error_.empty()) close_reasoning();
     }
 
+    void stop() { stopped_ = true; }                    ///< Nobody waits for more
     bool stopped() const { return stopped_; }           ///< The caller has enough
     const std::string& error() const { return error_; }
     size_t pieces() const { return pieces_; }
+    size_t events() const { return events_; }
     bool has_usage() const { return has_usage_; }
 
 private:
@@ -191,7 +204,7 @@ private:
         const json event = parse_json_input(line);
         if (event.is_discarded()) return fail("sent something that is not a chat reply");
         if (find(event, "error")) {
-            const std::string text = error_text(line);
+            const std::string text = error_text(line, secret_);
             return fail(text.empty() ? "reported an error" : "reported: " + text);
         }
         ++events_;
@@ -250,6 +263,7 @@ private:
 
     ChatStats& stats_;
     const bool plain_;
+    const std::string secret_;
     Emit emit_;
     std::string line_;
     std::string error_;
@@ -271,14 +285,23 @@ struct RemoteServers::Reply {
     std::string problem;        ///< Why there was no answer
     int retry_after = 0;        ///< Seconds, 0 if not given
     std::string content_type;
+    std::string secret;         ///< What the error must not show
+};
+
+struct RemoteServers::Open {
+    httplib::Client& client;
+    const std::function<bool()>& wanted;
+    const Clock::time_point end;
+    bool ended = false;         ///< Took too long, or nobody waits for it
 };
 
 /// Sends a request and passes the body of a successful answer to `receive`.
 RemoteServers::Reply RemoteServers::send(
     const RemoteServer& server, const std::string& method, const std::string& path, const std::string& body,
-    const std::string& via, bool cloud_allowed, bool local_only, int read_seconds,
+    const std::string& via, bool cloud_allowed, bool local_only, const Patience& patience,
     const std::function<bool(const char*, size_t)>& receive, const char* cache_wish, const std::string& content_type) const {
     Reply reply;
+    reply.secret = server.api_key;
     if (!server.unreadable_key.empty()) {
         reply.problem = "The saved API key cannot be decrypted. Enter it again.";
         return reply;
@@ -297,7 +320,11 @@ RemoteServers::Reply RemoteServers::send(
         reply.problem = "This build of SnapLLM cannot use https:// addresses";
         return reply;
     }
-    const auto address = resolve_allowed(*url, server.cloud, reply.problem);
+    const auto address = resolve_soon(*url, server.cloud, [&] {
+        if (patience.wanted && !patience.wanted()) return true;
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        return closing_;
+    }, reply.problem);
     if (!address) return reply;
 
     httplib::Client client(url->origin());
@@ -310,7 +337,7 @@ RemoteServers::Reply RemoteServers::send(
     client.set_follow_location(false);  // It could lead to an address that is not allowed
     client.set_connection_timeout(kConnectSeconds);
     client.set_write_timeout(30);
-    client.set_read_timeout(read_seconds);
+    client.set_read_timeout(patience.silent_seconds);
 
     httplib::Request request;
     request.method = method;
@@ -341,21 +368,29 @@ RemoteServers::Reply RemoteServers::send(
         reply.error_body.append(data, std::min(length, kMaxErrorBytes - reply.error_body.size()));
         return reply.error_body.size() < kMaxErrorBytes;
     };
-    struct Open {                      // For cancel()
+    Open open{client, patience.wanted, Clock::now() + patience.longest};
+    struct Registered {
         const RemoteServers& servers;
-        httplib::Client* client;
-        Open(const RemoteServers& all, httplib::Client* one) : servers(all), client(one) {
+        Open* open;
+        Registered(const RemoteServers& all, Open* one) : servers(all), open(one) {
             std::lock_guard<std::mutex> lock(servers.connections_mutex_);
-            servers.connections_.insert(client);
+            servers.connections_.insert(open);
+            servers.watch_.notify_all();
         }
-        ~Open() {
+        ~Registered() {
             std::lock_guard<std::mutex> lock(servers.connections_mutex_);
-            servers.connections_.erase(client);
+            servers.connections_.erase(open);
         }
-    } open(*this, &client);
+    };
+    std::optional<Registered> registered(std::in_place, *this, &open);
     const auto result = client.send(request);
+    registered.reset();
     reply.complete = static_cast<bool>(result);
     if (reply.status == 0) {
+        if (open.ended) {
+            reply.problem = "It did not answer in time";
+            return reply;
+        }
         switch (result.error()) {
             case httplib::Error::ConnectionTimeout:
             case httplib::Error::Connection:
@@ -379,7 +414,24 @@ RemoteServers::Reply RemoteServers::send(
 
 void RemoteServers::cancel() {
     std::lock_guard<std::mutex> lock(connections_mutex_);
-    for (auto* client : connections_) client->stop();
+    for (auto* open : connections_) open->client.stop();
+}
+
+void RemoteServers::watch() {
+    constexpr std::chrono::milliseconds kLook{500};
+    std::unique_lock<std::mutex> lock(connections_mutex_);
+    while (watching_) {
+        if (connections_.empty()) {
+            watch_.wait(lock);
+            continue;
+        }
+        watch_.wait_for(lock, kLook);
+        for (auto* open : connections_) {
+            // Again each time, because a request that only just begins does not notice it
+            open->ended = open->ended || closing_ || Clock::now() >= open->end || (open->wanted && !open->wanted());
+            if (open->ended) open->client.stop();
+        }
+    }
 }
 
 bool RemoteServers::https_supported() {
@@ -426,6 +478,7 @@ RemoteServers::RemoteServers(std::filesystem::path path, encryption::SecretBox& 
                       << problem_ << std::endl;
         }
     }
+    watcher_ = std::thread([this] { watch(); });
     monitor_ = std::thread([this] { monitor(); });
 }
 
@@ -435,7 +488,18 @@ RemoteServers::~RemoteServers() {
         stopping_ = true;
     }
     wake_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        closing_ = true;
+    }
+    watch_.notify_all();
     monitor_.join();
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        watching_ = false;
+    }
+    watch_.notify_all();
+    watcher_.join();
 }
 
 bool RemoteServers::write(std::vector<Slot> slots, std::string& error) {
@@ -574,7 +638,7 @@ RemoteServerStatus RemoteServers::ask(const RemoteServer& server) const {
     status.state = RemoteServerStatus::State::Offline;
     std::string body;
     const auto start = Clock::now();
-    const Reply reply = send(server, "GET", "/v1/models", {}, instance_id_, cloud_allowed_, false, 10,
+    const Reply reply = send(server, "GET", "/v1/models", {}, instance_id_, cloud_allowed_, false, {10, kLongestCheck},
                              [&](const char* data, size_t length) {
                                  body.append(data, length);
                                  return body.size() <= kMaxListBytes;
@@ -771,7 +835,7 @@ std::optional<RemoteServers::Target> RemoteServers::find_target(
 
 RemoteServers::Failure RemoteServers::failure_of(const Reply& reply) {
     if (reply.status == 0) return {"could not be reached", 502, true, 0, reply.problem};
-    const std::string text = error_text(reply.error_body);
+    const std::string text = error_text(reply.error_body, reply.secret);
     const std::string details = text.empty() ? "" : ": " + text;
     const std::string answered = "answered with status " + std::to_string(reply.status) + details;
     switch (reply.status) {
@@ -840,18 +904,30 @@ void RemoteServers::chat(const std::string& model, const std::vector<ChatMessage
 
     const auto start = Clock::now();
     std::optional<Clock::time_point> first;
-    ChatStream stream(stats, options.plain, [&](const std::string& text) {
+    ChatStream stream(stats, options.plain, server.api_key, [&](const std::string& text) {
         if (!first) {
             first = Clock::now();
             stats.prefill_ms = elapsed_ms(start);
         }
         return callback(text, 0, false);
     });
+    size_t events = 0;
+    auto last_event = Clock::now();
     const Reply reply = send(server, "POST", options.plain ? "/v1/completions" : "/v1/chat/completions",
                              body.dump(-1, ' ', false, json::error_handler_t::replace), via(options),
-                             cloud_allowed_, !options.allow_cloud, timeout_seconds_,
-                             [&](const char* data, size_t length) { return stream.push(data, length); },
+                             cloud_allowed_, !options.allow_cloud, {timeout_seconds_, kLongestChat, options.wanted},
+                             [&](const char* data, size_t length) {
+                                 if (!stream.push(data, length)) return false;
+                                 // Comments that keep the connection open are no reply
+                                 if (std::exchange(events, stream.events()) != stream.events()) last_event = Clock::now();
+                                 return Clock::now() - last_event < std::chrono::seconds(timeout_seconds_);
+                             },
                              !options.save_reply ? "no-store" : !options.use_saved_reply ? "no-cache" : "");
+    if (options.wanted && !options.wanted()) {       // This says nothing about the server
+        stats.client_left = true;
+        if (reply.status == 0) return nobody_waits(stats);
+        stream.stop();
+    }
     if (reply.status != 200) return fail(*target, failure_of(reply), stats);
     stream.finish();
     if (first) stats.generation_ms = elapsed_ms(*first);
@@ -877,17 +953,20 @@ void RemoteServers::ask(const std::string& model, const Question& question,
     std::string received;
     bool too_much = false;
     const Reply reply = send(target->slot.entry.server, "POST", question.path, question.body(target->model), via(options),
-                             cloud_allowed_, !options.allow_cloud, timeout_seconds_,
+                             cloud_allowed_, !options.allow_cloud, {timeout_seconds_, std::chrono::seconds(timeout_seconds_), options.wanted},
                              [&](const char* data, size_t length) {
                                  too_much = received.size() + length > kMaxReplyBytes;
                                  if (!too_much) received.append(data, length);
                                  return !too_much;
                              }, "", question.content_type);
+    const bool gone = !reply.complete && options.wanted && !options.wanted();
+    if (gone && reply.status == 0) return nobody_waits(stats);
     if (reply.status != 200) return fail(*target, failure_of(reply), stats);
     const Failure problem = reply.complete ? read(received, reply) : Failure{};
     // Limits must also count for servers that do not report tokens
     if (stats.prompt_tokens == 0) stats.prompt_tokens = question.bytes / 4 + 1;
     if (target->priced) stats.cost = target->priced->cost(stats.prompt_tokens, 0, 0);
+    if (gone) return nobody_waits(stats);
     if (too_much) return fail(*target, {"sent too much data. Send less at once", 502}, stats);
     if (!reply.complete) return fail(*target, {"stopped in the middle of the reply", 502, true}, stats);
     if (!problem.reason.empty()) return fail(*target, problem, stats);

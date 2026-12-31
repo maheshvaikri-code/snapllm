@@ -31,5 +31,5 @@ of the oldest entry that is kept, the number of entries from before this feature
 - After a crash, the state has an older last number, so entries at the end can be removed unnoticed.
 - Somebody can remove the log and its state, or put a log without checksums there. It then looks new. The check shows since when
   the log is protected, so that this can be compared.
-- If two servers use the same config folder, their entries have the same numbers, which the check reports.
+- Two servers with the same config folder would give their entries the same numbers. The second one therefore does not start.
 - Copies in another place are a decision of their own, see ADR 024.

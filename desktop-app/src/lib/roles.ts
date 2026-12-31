@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { AxiosError } from 'axios';
 import { canSignIn, getMe, getSignOnName, type Me, type Role } from './api';
+import { noticePerson } from './browserData';
 import { useMetricsStore } from '../store';
 
 export const ROLES: Array<{ value: Role; title: string; text: string }> = [
@@ -45,10 +46,16 @@ const PAGES: Record<string, Role[]> = {
 export const canOpen = (role: Role | undefined, path: string): boolean =>
   role === undefined || role === 'admin' || !(path in PAGES) || PAGES[path].includes(role);
 
+const askWho = async (): Promise<Me> => {
+  const me = await getMe();
+  if (noticePerson(me.id)) window.location.reload();
+  return me;
+};
+
 const useIdentity = () => {
   const isConnected = useMetricsStore((state) => state.isConnected);
   const { data, error } = useQuery({
-    queryKey: ['me'], queryFn: getMe, enabled: isConnected, retry: false, refetchInterval: 60000,
+    queryKey: ['me'], queryFn: askWho, enabled: isConnected, retry: false, refetchInterval: 60000,
   });
   // After a session has ended, the last answer is still there
   const unknown = (error as AxiosError | null)?.response?.status === 401;

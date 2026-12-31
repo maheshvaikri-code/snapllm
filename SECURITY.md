@@ -29,6 +29,9 @@ SnapLLM is local-first and listens on loopback by default.
 
 - A non-loopback bind requires `SNAPLLM_API_KEY` with 32–4096 visible ASCII
   characters. Supply it only through the process environment.
+- Without `SNAPLLM_API_KEY`, SnapLLM may create an admin key, and keeps it in a file that only its owner can read. The log
+  names this file but does not show the key.
+- **Shared computers:** signing out deletes the chats, pictures and agents that the web UI keeps in the browser.
 - Connections are not encrypted unless you give SnapLLM a certificate with `--tls-cert` and `--tls-key`
   (TLS 1.2 or later), or use a reverse proxy with HTTPS. Only its owner should be able to read the key file.
 - Non-loopback binds without a certificate also require `SNAPLLM_NETWORK_GUARD=reverse-proxy`, which

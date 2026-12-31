@@ -7,68 +7,9 @@
 #include "trusted_certificates.h"
 
 #include <algorithm>
-#include <atomic>
-#include <condition_variable>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <system_error>
 #include <thread>
 
 namespace snapllm {
-namespace {
-
-constexpr auto kLongestLookup = std::chrono::seconds(5);
-
-/// Like resolve_allowed, which can take minutes and cannot be ended early. A lookup that takes
-/// too long goes on alone and is forgotten.
-std::optional<std::string> resolve_soon(const ServerUrl& url, bool internet, const std::function<bool()>& stopped, std::string& error) {
-    struct Lookup {
-        std::mutex mutex;
-        std::condition_variable done;
-        bool finished = false;
-        std::optional<std::string> address;
-        std::string error;
-    };
-    static std::atomic<int> running{0};
-    constexpr int kMaxRunning = 8;
-    error = "The name of the server could not be looked up in time";
-    if (running.fetch_add(1) >= kMaxRunning) {
-        running.fetch_sub(1);
-        return std::nullopt;
-    }
-    const auto lookup = std::make_shared<Lookup>();
-    try {
-        std::thread([lookup, url, internet] {
-            std::string problem;
-            std::optional<std::string> address;
-            try {
-                address = resolve_allowed(url, internet, problem);
-            } catch (const std::exception& failure) {
-                problem = failure.what();
-            }
-            running.fetch_sub(1);
-            std::lock_guard<std::mutex> lock(lookup->mutex);
-            lookup->address = std::move(address);
-            lookup->error = std::move(problem);
-            lookup->finished = true;
-            lookup->done.notify_all();
-        }).detach();
-    } catch (const std::system_error&) {
-        running.fetch_sub(1);
-        return std::nullopt;
-    }
-    const auto end = std::chrono::steady_clock::now() + kLongestLookup;
-    std::unique_lock<std::mutex> lock(lookup->mutex);
-    while (!lookup->finished) {
-        if (stopped() || std::chrono::steady_clock::now() >= end) return std::nullopt;
-        lookup->done.wait_for(lock, std::chrono::milliseconds(100));
-    }
-    error = lookup->error;
-    return lookup->address;
-}
-
-}  // namespace
 
 struct OutgoingPosts::Sender {
     httplib::Client client;
@@ -94,7 +35,10 @@ void OutgoingPosts::stop() {
 
 OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& headers, const std::string& body,
                                          size_t keep_bytes, std::chrono::seconds longest) {
-    return post(url, headers, body, Options{keep_bytes, longest, true, {}});
+    Options options;
+    options.keep_bytes = keep_bytes;
+    options.longest = longest;
+    return post(url, headers, body, options);
 }
 
 OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& headers, const std::string& body,
@@ -120,11 +64,11 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     if (!ip) return reply;
 
     httplib::Request request;
-    request.method = "POST";
+    request.method = options.method;
     request.path = address->path;
     request.body = body;
     for (const auto& [name, value] : headers) request.set_header(name, value);
-    request.set_header("Content-Type", "application/json");
+    if (!options.content_type.empty()) request.set_header("Content-Type", options.content_type);
     request.set_header("User-Agent", "SnapLLM");
     request.response_handler = [&](const httplib::Response& response) {
         reply.status = response.status;

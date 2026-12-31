@@ -86,6 +86,19 @@ int main() {
         impatient.join();
     }
     {
+        // Nobody waits for a client that has left
+        InferenceGate gate;
+        const auto wanted = [] { return true; };
+        check(gate.acquire({}, 60ms, wanted), "a free place");
+        check(!gate.acquire({}, 60ms, wanted), "the time is over");
+        const auto start = std::chrono::steady_clock::now();
+        check(!gate.acquire({}, 20000ms, [] { return false; }), "the client has left");
+        check(std::chrono::steady_clock::now() - start < 5000ms, "noticed soon");
+        check(gate.state().waiting == 0, "does not wait any more");
+        gate.release();
+        check(gate.acquire({}, 60ms, wanted), "free again");
+    }
+    {
         InferenceGate gate;
         gate.set_limit(2);
         gate.set_group_limit(3);

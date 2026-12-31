@@ -1221,8 +1221,13 @@ test('people sign in with their account, and see why it did not work', async ({ 
 
   await page.getByRole('button', { name: 'Sign in with Google' }).click();
   await expect(page).toHaveURL(/\/chat$/);
+  await page.evaluate(() => localStorage.setItem('snapllm_conversations', '[{"id":"1","title":"Secret","messages":[]}]'));
+  let question = '';
+  page.once('dialog', (dialog) => { question = dialog.message(); return dialog.accept(); });
   await page.getByRole('button', { name: 'Sign out ana@example.com' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible();
+  expect(question).toContain('are deleted');
+  expect(await page.evaluate(() => localStorage.getItem('snapllm_conversations'))).toBeNull();
 });
 
 test('single sign-on is set up, and a person is blocked', async ({ page }) => {

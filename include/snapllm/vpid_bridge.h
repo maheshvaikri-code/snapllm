@@ -356,6 +356,7 @@ public:
      * @param prompt Input prompt text
      * @param max_tokens Maximum tokens to generate
      * @param prompt_tokens Receives the length of the prompt with its chat template
+     * @param wanted Whether somebody still waits for the text. Asked before each token
      * @return Generated text string
      */
     std::string generate_text(
@@ -367,7 +368,8 @@ public:
         float top_p = 0.95f,
         int top_k = 40,
         float repeat_penalty = 1.1f,
-        size_t* prompt_tokens = nullptr
+        size_t* prompt_tokens = nullptr,
+        const std::function<bool()>& wanted = {}
     );
 
     /**
@@ -420,7 +422,8 @@ public:
         float default_temp = 0.8f,
         float default_top_p = 0.95f,
         int default_top_k = 40,
-        float default_repeat_penalty = 1.1f
+        float default_repeat_penalty = 1.1f,
+        const std::function<bool()>& wanted = {}
     );
 
     /**

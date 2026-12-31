@@ -56,17 +56,18 @@ class Spec:
         return part
 
     def problems(self, schema, value, strict, where="body"):
-        """What is wrong with a value. `strict` also reports fields that the schema does not have."""
+        """What is wrong with a value. `strict` also reports fields that the schema does not have.
+        Values are not quoted: they can be keys and passphrases, and the logs of GitHub are public."""
         schema = self.resolve(schema)
         found = []
         if "const" in schema and value != schema["const"]:
-            return [f"{where}: {value!r} instead of {schema['const']!r}"]
+            return [f"{where}: another value instead of {schema['const']!r}"]
         if "enum" in schema and value not in schema["enum"]:
-            return [f"{where}: {value!r} is not one of {schema['enum']}"]
+            return [f"{where}: the value is not one of {schema['enum']}"]
         if "type" in schema:
             types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
             if not any(self.has_type(value, name) for name in types):
-                return [f"{where}: {json.dumps(value)[:60]} is not {' or '.join(types)}"]
+                return [f"{where}: a value of the type {type(value).__name__} is not {' or '.join(types)}"]
         for part in schema.get("allOf", []):
             found += self.problems(part, value, strict, where)
         for word in ("oneOf", "anyOf"):
