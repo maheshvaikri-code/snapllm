@@ -88,8 +88,24 @@ if(SNAPLLM_VULKAN AND SNAPLLM_ROCM)
     message(FATAL_ERROR "Choose one: SNAPLLM_VULKAN or SNAPLLM_ROCM")
 endif()
 if(SNAPLLM_CUDA)
+    # Without a choice of the user, CMake takes the default of the compiler: only GPUs of 2014, for which newer ones
+    # leave their fast instructions unused. ggml has a better list, but only looks if nothing is set.
+    set(SNAPLLM_CUDA_ARCHITECTURES_SET OFF)
+    if(NOT "${CMAKE_CUDA_ARCHITECTURES}$ENV{CUDAARCHS}" STREQUAL "")
+        set(SNAPLLM_CUDA_ARCHITECTURES_SET ON)
+    endif()
     enable_language(CUDA)
+    if(NOT SNAPLLM_CUDA_ARCHITECTURES_SET)
+        unset(CMAKE_CUDA_ARCHITECTURES)
+        unset(CMAKE_CUDA_ARCHITECTURES CACHE)
+    endif()
     find_package(CUDAToolkit QUIET)
+
+    if(MSVC)
+        # Starts without an NVIDIA driver too, and then uses the CPU
+        add_link_options($<HOST_LINK:/DELAYLOAD:nvcuda.dll>)
+        link_libraries(delayimp)
+    endif()
 
     set(GGML_CUDA ON CACHE BOOL "Enable CUDA" FORCE)
     set(GGML_CUDA_F16 ON CACHE BOOL "Enable CUDA FP16" FORCE)

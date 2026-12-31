@@ -175,7 +175,7 @@ until an admin allows them.
 ### Good to Know
 
 - `https://`, both to other servers and login providers and for SnapLLM itself, works in the downloads and the Docker images.
-  [Your own build](DEVELOPER_GUIDE.md#https-in-your-own-build) needs OpenSSL 3; the script for NVIDIA downloads does not include it.
+  [Your own build](DEVELOPER_GUIDE.md#https-in-your-own-build) needs OpenSSL 3.
 - SnapLLM does not split one model over several computers. vLLM and SGLang can do that;
   connect them as a server.
 - Connected servers answer chats, also with pictures, compute embeddings, rank texts, and handle speech. Creating
@@ -759,6 +759,15 @@ source, not Docker.** Docker on macOS cannot use the Apple GPU, so models run on
 the CPU only and are much slower. The download needs an Apple Silicon Mac with
 macOS 14 or later (before 1.18.0: macOS 26). It is not signed by Apple; see
 [Opening it on a Mac](QUICKSTART.md#opening-it-on-a-mac).
+
+### NVIDIA GPUs
+
+Use the `cuda` downloads for Windows and Linux (from the first release after 1.18.1), or [Docker](#docker). At the first start, SnapLLM offers to load
+the files of the NVIDIA CUDA Toolkit that it needs, directly from NVIDIA (430 to 525 MB), and checks them. You only need the graphics
+driver: 528.33 or later on Windows, 525.60 on Linux.
+
+These downloads and the next Docker image contain fast code for all generations since Pascal (GTX 10). Up to 1.18.1, the Docker image had only code for
+the Maxwell generation of 2014, which newer GPUs also run, but slower. **Not measured yet on an NVIDIA GPU**, and GitHub, where they are built, has none. Reports are welcome.
 
 ### GPUs of AMD and Intel
 

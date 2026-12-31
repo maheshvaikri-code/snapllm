@@ -2960,6 +2960,23 @@ curl -X POST http://localhost:6930/v1/messages \
 
 ---
 
+## Build with CUDA
+
+For GPUs of NVIDIA. Install the CUDA Toolkit 12, or let the script load only the needed parts of 12.6 into a folder of your choice. It works on Linux,
+and on Windows in Git Bash:
+
+```bash
+bash scripts/get_cuda.sh build "$HOME/cuda"
+export CUDACXX="$HOME/cuda/bin/nvcc"
+cmake -S . -B build_cuda -DSNAPLLM_CUDA=ON -DCUDAToolkit_ROOT="$HOME/cuda" -DCMAKE_BUILD_TYPE=Release
+cmake --build build_cuda -j 4
+```
+
+- **GPU generations:** a normal build is made for the GPUs in this computer. With `-DGGML_NATIVE=OFF` it is made for all of them, which takes much longer.
+  `-DCMAKE_CUDA_ARCHITECTURES=86-real` chooses one, here RTX 30.
+- **Without a driver** the program does not start on Linux. On Windows it starts and uses the CPU.
+- The downloads contain no files of NVIDIA. `get_cuda.sh` and `get_cuda.ps1` load them at the first start. Reasons: [ADR 031](docs/adr/031-cuda-downloads.md).
+
 ## Build with Vulkan
 
 For GPUs of AMD and Intel. It cannot be combined with CUDA in one program.
