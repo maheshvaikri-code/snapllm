@@ -542,9 +542,9 @@ WrongKeyCounter::Result WrongKeyCounter::add(const std::string& address) {
     }
     Window& window = windows_[address];
     if (window.count == 0 || expired(window)) window = {now, 0};
-    const bool blocked = window.count > kPerMinute;
+    const bool blocked = window.count > per_minute_;
     if (!blocked) ++window.count;
-    const bool over = window.count > kPerMinute;
+    const bool over = window.count > per_minute_;
     return {window.count, over ? static_cast<int64_t>(window.start + 60 - now) : 0,
             !blocked && (window.count == 1 || over)};
 }

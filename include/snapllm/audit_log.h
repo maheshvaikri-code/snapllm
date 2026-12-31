@@ -156,14 +156,16 @@ private:
     std::function<void()> listener_;
 };
 
-/// Counts wrong API keys per client address and minute. A correct key is never held
+/// Counts something per minute, such as wrong API keys per client address. A correct key is never held
 /// up, because many users can share one address, for example behind a proxy.
 class WrongKeyCounter {
 public:
     using Clock = std::function<std::time_t()>;
     static constexpr int kPerMinute = 20;
 
-    explicit WrongKeyCounter(Clock clock = [] { return std::time(nullptr); }) : clock_(std::move(clock)) {}
+    explicit WrongKeyCounter(Clock clock = [] { return std::time(nullptr); }, int per_minute = kPerMinute)
+        : clock_(std::move(clock)), per_minute_(per_minute) {}
+    explicit WrongKeyCounter(int per_minute) : WrongKeyCounter([] { return std::time(nullptr); }, per_minute) {}
 
     struct Result {
         int count = 0;                 ///< In this minute; stops one above the limit
@@ -180,6 +182,7 @@ private:
     };
 
     Clock clock_;
+    const int per_minute_;
     std::mutex mutex_;
     std::map<std::string, Window> windows_;
 };

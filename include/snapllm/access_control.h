@@ -241,7 +241,7 @@ public:
     /// Counts a request of this caller, or says which limit of the key or its team is
     /// reached. A running request may still exceed a token limit, because its length is
     /// not known. `is_new` is false to check the tokens again during a request.
-    std::optional<Refusal> admit(const Caller& caller, bool is_new = true);
+    std::optional<Refusal> admit(const Caller& caller, bool is_new = true, size_t requests = 1);
 
     /// Whose budgets a chat with a cloud model counts against. Limits of 0 mean "no limit".
     struct Payer {

@@ -62,6 +62,7 @@ const ACTIONS: Record<string, string> = {
   'context.delete': 'Deleted a context',
   'access.wrong_key': 'Used a wrong API key',
   'access.many_wrong_keys': 'Used too many wrong API keys',
+  'access.not_listed': 'More entries were left out',
   'access.ended_key': 'Used an API key that has ended',
   'access.key_from_wrong_address': 'Used an API key from an address that is not allowed',
 };
@@ -125,7 +126,7 @@ function CheckResult({ check, onClose }: { check: AuditCheck; onClose: () => voi
         {problems.length > 0 && (
           <ul className="list-disc pl-5">
             {problems.slice(0, 10).map(({ log, text }, index) => (
-              <li key={index}>{log === 'tools' ? 'Used tools: ' : ''}{text}</li>
+              <li key={index}>{log === 'tools' ? 'Everyday use: ' : ''}{text}</li>
             ))}
             {more > 0 && <li>And {more.toLocaleString()} more</li>}
           </ul>

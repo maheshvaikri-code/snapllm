@@ -1705,6 +1705,10 @@ namespace {
 /// Who sent the request that this thread works on. Set when access is checked: the
 /// request itself can replace the key that it was sent with.
 thread_local std::string current_key_id;
+thread_local bool current_is_admin = false;
+/// Whether this request came as far as the check. The library answers some broken ones before, and then only
+/// calls the last handler, on a thread that still knows the caller of an earlier request.
+thread_local bool current_was_routed = false;
 }  // namespace
 
 nlohmann::json SnapLLMServer::https_json() const {
@@ -1729,11 +1733,18 @@ void SnapLLMServer::setup_middleware() {
         {"Referrer-Policy", "no-referrer"}});
     svr_->set_pre_routing_handler([](const httplib::Request&, httplib::Response& res) {
         current_key_id.clear();
+        current_is_admin = false;
+        current_was_routed = true;
         traces::active().reset();
         res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
         return httplib::Server::HandlerResponse::Unhandled;
     });
     svr_->set_post_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+        if (!std::exchange(current_was_routed, false)) {
+            current_key_id.clear();
+            current_is_admin = false;
+            traces::active().reset();
+        }
         audit_request(req, res);
         recorder_.request(req.method, req.path, res.status);
         // The status of a stream is sent before anything can fail, so streams count that themselves
@@ -1767,6 +1778,7 @@ void SnapLLMServer::handle_for(const Caller& caller, const httplib::Request& req
         }
     } background(caller, req);
     current_key_id = caller.key_id;
+    current_is_admin = caller.role == Role::Admin;
     traces::active().reset();
     res.set_header("X-Request-Id", "req_" + security::generate_api_key().substr(0, 24));
     begin_trace(req, res, caller);
@@ -1877,6 +1889,13 @@ Caller SnapLLMServer::with_team(Caller caller) const {
     return caller;
 }
 
+/// What operators may change. Reading and testing are not among it.
+static bool is_operator_change(const httplib::Request& req) {
+    if (req.method != "POST" && req.method != "DELETE") return false;
+    return req.path == "/api/v1/routes" || req.path.rfind("/api/v1/routes/", 0) == 0 ||
+           (req.path.rfind("/api/v1/models/", 0) == 0 && req.path != "/api/v1/models/scan");
+}
+
 static bool is_context_question(const httplib::Request& req) {
     static constexpr std::string_view kStart = "/api/v1/contexts/", kEnd = "/query";
     const std::string_view path = req.path;
@@ -1888,11 +1907,15 @@ static bool is_context_question(const httplib::Request& req) {
 bool SnapLLMServer::count_wrong_key(const std::string& address, const httplib::Request& req, httplib::Response& res) {
     const auto wrong = wrong_keys_.add(address);
     const bool too_many = wrong.retry_after > 0;
-    if (wrong.report) {
-        audit_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
+    const auto all = wrong.report ? all_wrong_keys_.add("") : WrongKeyCounter::Result{};
+    if (all.report && all.retry_after > 0) {
+        tool_log_->add({{}, "access.not_listed", "more wrong keys in this minute, from many addresses", {}, address,
+                        res.get_header_value("X-Request-Id"), 429});
+    } else if (wrong.report && all.retry_after == 0) {
+        tool_log_->add({{}, too_many ? "access.many_wrong_keys" : "access.wrong_key", req.path, {},
                          address, res.get_header_value("X-Request-Id"), too_many ? 429 : 401});
-        if (too_many) alerts_->wrong_keys(address);
     }
+    if (wrong.report && too_many) alerts_->wrong_keys(address);
     if (too_many) res.set_header("Retry-After", std::to_string(wrong.retry_after));
     return too_many;
 }
@@ -1947,6 +1970,7 @@ bool SnapLLMServer::authorize_request(
         return false;
     }
     current_key_id = caller.key_id;
+    current_is_admin = caller.role == Role::Admin;
     if (!caller.personal_key.empty()) usage_->mark_used(caller.personal_key);
     if (is_model_endpoint(req.method, req.path) || is_context_question(req)) begin_trace(req, res, caller);
     if (!role_allows(caller.role, req.method, req.path)) {
@@ -1954,6 +1978,13 @@ bool SnapLLMServer::authorize_request(
         send_error(res, std::string(person ? "Your role (" : "The role of this API key (") + role_name(caller.role) +
                             ") does not allow this", "permission_error", 403);
         return false;
+    }
+    if (caller.role == Role::Operator && is_operator_change(req)) {
+        if (const auto count = operator_changes_.add(caller.key_id); count.retry_after > 0) {
+            res.set_header("Retry-After", std::to_string(count.retry_after));
+            send_error(res, "Too many changes in this minute", "rate_limit_error", 429);
+            return false;
+        }
     }
     if (caller.role != Role::Admin && is_model_endpoint(req.method, req.path)) {
         if (const auto problem = caller.team_problem(); !problem.empty()) {
@@ -2341,6 +2372,14 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/contexts/", "context.delete"},
 };
 
+/// What everybody who uses models may do, to things of their own.
+bool is_everyday_change(const std::string& action) {
+    for (const char* start : {"collection.", "document.", "personal_key.", "sign_out"}) {
+        if (action.rfind(start, 0) == 0) return true;
+    }
+    return false;
+}
+
 /// Who was given which role or team must be easy to find.
 std::string audit_role(const json& body, const ApiKeyStore& keys) {
     if (!body.is_object()) return {};
@@ -2513,13 +2552,15 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
 
 void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Response& res) {
     if (current_key_id.empty()) return;  // Refused keys are recorded where they are checked
+    const bool readable = !is_nested_too_deeply(req.body);   // Nobody else may have checked it: the role comes first
     for (const auto& known : kAuditedRequests) {
         const std::string path = known.path;
         const bool has_target = path.back() == '/';
         if (req.method != known.method ||
             (has_target ? req.path.rfind(path, 0) != 0 : req.path != path)) continue;
         std::string action = known.action;
-        std::string target = has_target ? req.path.substr(path.size()) : audit_target(req, action, *api_keys_);
+        std::string target = has_target ? req.path.substr(path.size()) : readable ? audit_target(req, action, *api_keys_) : "";
+        if (!readable) return record_change({{}, action, target, current_key_id, client_of(req).text, res.get_header_value("X-Request-Id"), res.status});
         if (action.rfind("collection.", 0) == 0) {
             // Only ids: others can read the log, and names may be private
             const auto part = target.find('/');
@@ -2606,10 +2647,28 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 target += " " + person->label() + (person->blocked ? " (blocked)" : " (not blocked)");
             }
         }
-        audit_log_->add({{}, action, target, current_key_id, client_of(req).text,
-                         res.get_header_value("X-Request-Id"), res.status});
+        return record_change({{}, action, target, current_key_id, client_of(req).text,
+                              res.get_header_value("X-Request-Id"), res.status});
+    }
+}
+
+/// Entries that others than admins can cause at will go to the other log, and only so many per minute.
+/// Otherwise anyone with a key could push out the entries about changes, which only keep 25 MB.
+void SnapLLMServer::record_change(AuditEntry entry) {
+    const bool refused = entry.status >= 400;
+    const bool everyday = is_everyday_change(entry.action);
+    if (current_is_admin || (!refused && !everyday)) {
+        audit_log_->add(std::move(entry));
         return;
     }
+    if (entry.action == "sign_out" && !sign_on_->person(entry.actor)) return;  // A key has nothing to end
+    const auto count = (refused ? refused_changes_ : everyday_changes_).add(entry.actor);
+    if (count.retry_after > 0) {
+        if (!count.report) return;
+        entry.action = "access.not_listed";
+        entry.target = refused ? "more refused requests in this minute" : "more changes to documents and own keys in this minute";
+    }
+    tool_log_->add(std::move(entry));
 }
 
 void SnapLLMServer::setup_routes() {
@@ -6444,9 +6503,44 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         }
         if (!guard_local(texts, res)) return;
 
-        // Use parallel batch processing
-        std::vector<snapllm::BatchResult> results = manager_->generate_batch_for_model(
-            current_model, items, default_temp, default_top_p, default_top_k, default_repeat);
+        // Each prompt counts as a request. The first one already did when access was checked
+        const bool limited = caller.role != Role::Admin;
+        if (limited && items.size() > 1) {
+            if (const auto refusal = usage_->admit(caller, true, items.size() - 1)) {
+                res.set_header("Retry-After", std::to_string(refusal->retry_after));
+                send_error(res, refusal->message, "rate_limit_error", 429);
+                return;
+            }
+        }
+
+        // In groups that run at the same time, so that a limit on tokens stops the rest
+        constexpr size_t kGroup = 8;
+        std::vector<snapllm::BatchResult> results;
+        for (size_t from = 0; from < items.size(); from += kGroup) {
+            const size_t count = (std::min)(kGroup, items.size() - from);
+            const auto refusal = limited && from > 0 ? usage_->admit(caller, false) : std::nullopt;
+            if (refusal) {
+                snapllm::BatchResult stopped;
+                stopped.success = false;
+                stopped.error = refusal->message;
+                results.insert(results.end(), items.size() - from, stopped);
+                break;
+            }
+            const auto began = std::chrono::steady_clock::now();
+            const auto group = manager_->generate_batch_for_model(
+                current_model, {items.begin() + static_cast<std::ptrdiff_t>(from), items.begin() + static_cast<std::ptrdiff_t>(from + count)},
+                default_temp, default_top_p, default_top_k, default_repeat);
+            UsageAmount used;
+            used.requests = count;
+            for (const auto& one : group) {
+                if (!one.success) continue;
+                used.input_tokens += one.prompt_tokens;
+                used.output_tokens += one.tokens_generated;
+            }
+            used.latency_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+            record_usage(caller, current_model, used);
+            results.insert(results.end(), group.begin(), group.end());
+        }
 
         auto end_time = std::chrono::high_resolution_clock::now();
         double total_time = std::chrono::duration<double>(end_time - start_time).count();
@@ -6455,7 +6549,6 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         json results_array = json::array();
         int successful = 0;
         int total_generated_tokens = 0;
-        size_t total_prompt_tokens = 0;
         for (size_t i = 0; i < results.size(); ++i) {
             json result_obj = {
                 {"index", static_cast<int>(i)},
@@ -6480,7 +6573,6 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
             if (results[i].success) {
                 successful++;
                 total_generated_tokens += static_cast<int>(results[i].tokens_generated);
-                total_prompt_tokens += results[i].prompt_tokens;
             }
         }
 
@@ -6489,12 +6581,6 @@ void SnapLLMServer::handle_generate_batch(const httplib::Request& req, httplib::
         // Update aggregate metrics
         total_requests_.fetch_add(static_cast<uint64_t>(items.size()));
         total_tokens_ += total_generated_tokens;
-        UsageAmount used;
-        used.requests = items.size();
-        used.input_tokens = total_prompt_tokens;
-        used.output_tokens = static_cast<uint64_t>(total_generated_tokens);
-        used.latency_ms = total_time * 1000.0;
-        record_usage(caller, current_model, used);
 
         json response = {
             {"status", "success"},

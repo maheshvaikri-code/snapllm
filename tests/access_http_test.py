@@ -5583,6 +5583,70 @@ def check_contexts(server):
     check(call("DELETE", "/api/v1/models/small")[0] == 200, "unload by name")
 
 
+def check_log_floods(binary, home, model):
+    """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
+    folder = home / "floods"
+    (folder / "workspace" / "models").mkdir(parents=True)
+    server = Server(binary, folder, folder / "workspace", ADMIN)
+
+    def call(path, body=None, key=ADMIN, method="POST"):
+        return server.call(method, path, body, key)[:2]
+
+    def entries(name):
+        found = [p for p in folder.rglob(name) if p.is_file()]
+        return [json.loads(line) for line in found[0].read_text(encoding="utf-8").splitlines()] if found else []
+
+    def raw(text):
+        with socket.create_connection(("127.0.0.1", server.port), timeout=10) as connection:
+            connection.sendall(text.encode())
+            return connection.recv(200)
+
+    def new_key(name, **limits):
+        return call("/api/v1/keys", {"name": name, **limits})[1]["api_key"]
+
+    try:
+        viewer, operator = new_key("Vera", role="viewer"), new_key("Otto", role="operator")
+        check(call("/api/v1/teams", {"name": "evidence"})[0] == 201, "a change")
+        # The library answers these itself, on threads that worked for an admin before
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(lambda _: call("/api/v1/keys", method="GET"), range(64)))
+            before = len(entries("audit.log"))
+            for text in ("POST /api/v1/backup/restore HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+                         f"DELETE /api/v1/teams/x HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nAccept: a;q=9\r\n\r\n"):
+                answers = list(pool.map(raw, [text] * 60))
+                check(all(b" 400 " in answer for answer in answers), "a broken request", answers[0])
+        check(len(entries("audit.log")) == before and not any(e["action"] == "backup.restore" for e in entries("tool_calls.log")),
+              "nothing in the name of the admin", entries("audit.log")[before:][:2])
+
+        for _ in range(60):
+            check(call("/api/v1/teams/" + "x" * 200, key=viewer, method="DELETE")[0] == 403, "a viewer may not")
+            check(call("/api/v1/auth/logout", {}, viewer)[0] == 200, "nothing to end")
+        others = entries("tool_calls.log")
+        check(len(entries("audit.log")) == before and len(others) <= 22 and others[-1]["action"] == "access.not_listed" and
+              sum(e["action"] == "team.delete" for e in others) == 20, "refused requests stay few, and away from changes", others[-2:])
+
+        statuses = [call("/api/v1/routes/none", key=operator, method="DELETE")[0] for _ in range(61)]
+        check(statuses[59] == 404 and statuses[60] == 429, "an operator who changes too much", statuses[-3:])
+        check(call("/api/v1/audit/check", method="GET")[1]["intact"], "the logs are intact")
+
+        if model:
+            local = folder / "workspace" / "models" / "small.gguf"
+            shutil.copyfile(model, local)
+            check(call("/api/v1/models/load", {"model_id": "small", "file_path": str(local)})[0] == 201, "load")
+            batch = {"model": "small", "prompts": ["Hello"] * 20, "max_tokens": 5}
+            few = new_key("Few", requests_per_minute=19)
+            status, reply = call("/api/v1/generate/batch", batch, few)
+            check(status == 429 and "19 requests per minute" in reply["error"]["message"], "each prompt is a request", reply)
+            check(call("/api/v1/generate/batch", {**batch, "prompts": ["Hello"] * 18}, few)[0] == 200, "as many as are left")
+            status, reply = call("/api/v1/generate/batch", batch, new_key("Tokens", tokens_per_day=10))
+            check(status == 200 and [r["success"] for r in reply["results"]] == [True] * 8 + [False] * 12 and
+                  "10 tokens" in reply["results"][8]["error"], "a limit on tokens stops the rest", reply)
+            status, reply = call("/api/v1/generate/batch", batch)
+            check(status == 200 and reply["successful"] == 20, "an admin has no limits", reply)
+    finally:
+        server.stop()
+
+
 def check_upgrades(binary, home):
     """The files of earlier versions work, and are copied before this version uses them."""
     saved = pathlib.Path(__file__).resolve().parent / "saved_data"
@@ -5675,6 +5739,7 @@ def main():
             check_orderly_stop(binary, home / "stopping", workspace, local)
         check_key_sharing(binary, home)
         check_upgrades(binary, home)
+        check_log_floods(binary, home, model)
         check_first_start(binary, home)
         check_alerts(binary, home)
         check_traces(binary, home)

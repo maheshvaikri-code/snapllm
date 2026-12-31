@@ -226,8 +226,8 @@ with status 403. When a limit is reached, the answer is 429 with a `Retry-After`
 - Days and months follow the clock and time zone of the server.
 - A reply that is being written when a token limit is reached is still finished,
   so usage can end above the limit.
-- `requests_per_minute` counts a whole batch as one request. The usage report
-  counts each of its prompts.
+- With `/api/v1/generate/batch`, each prompt counts as a request. A limit on tokens is checked again after every 8 prompts, and
+  the rest then has the error.
 - Without an admin key (possible only on loopback), a program on the same computer
   can leave out its key and has full access. Limits then apply only to programs
   that send their key.
@@ -849,6 +849,11 @@ curl "http://localhost:6930/api/v1/audit?limit=50" \
 - The log is kept in `audit.log` next to the config file, one JSON object per line. At
   5 MB a new file is started, and the four before it are kept. It contains no keys,
   prompts or replies.
+- **Everyday use is a log of its own,** `tool_calls.log`, so that nobody without the role `admin` can push out the entries about
+  changes. It has used tools, wrong keys, refused requests, and what people do with their own documents, keys and sessions. The page and the API show both.
+- **In `tool_calls.log`, one person or key gets at most 20 refused requests and 120 changes per minute,** and wrong keys
+  100 for all addresses together. After that comes one entry `access.not_listed`. The requests themselves are answered as always.
+- The changes of operators to models and routes are always recorded. To keep that log safe too, each operator can make 60 per minute. More get status 429.
 
 **Has the log been changed?** Each entry has a number and a checksum, made with the
 [encryption key](#other-servers) of this computer. **Check for tampering** on the Audit Log page, or this request, looks at all entries:
@@ -874,8 +879,8 @@ curl http://localhost:6930/api/v1/audit/check -H "Authorization: Bearer $SNAPLLM
   `SNAPLLM_ENCRYPTION_KEY_FILE` if others can open the config folder.
 - **Two things need a second place.** Somebody can replace the log as a whole, state included, and it then looks new. And after a
   crash of SnapLLM, the end can be cut off unnoticed. So send [copies](#copies-in-another-place) to another computer, or note `protected_since`
-  and `last_number` there: the first must stay the same, and the second must never be smaller. Used tools are a log of their
-  own, with their own numbers.
+  and `last_number` there: the first must stay the same, and the second must never be smaller. The log of everyday use
+  has its own numbers.
 
 #### Copies in Another Place
 

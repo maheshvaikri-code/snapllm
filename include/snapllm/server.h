@@ -257,9 +257,14 @@ private:
     std::mutex arrange_mutex_;  ///< So that chats arriving together see each other
     std::timed_mutex audit_read_mutex_;      ///< One search of all files at a time
     std::unique_ptr<AuditLog> audit_log_;
-    /// Programs can use tools very often, which must not push out the entries about changes
+    /// Everything that people without the role admin can cause often: calls of tools, documents, refused requests.
+    /// It must not push out the entries about changes
     std::unique_ptr<AuditLog> tool_log_;
     WrongKeyCounter wrong_keys_;
+    WrongKeyCounter all_wrong_keys_{100};     ///< Entries about them, of all addresses together
+    WrongKeyCounter refused_changes_{20};     ///< Entries per caller
+    WrongKeyCounter everyday_changes_{120};   ///< Entries per caller
+    WrongKeyCounter operator_changes_{60};    ///< Per operator; more are refused, so that each one has its entry
     std::vector<Network> trusted_proxies_;
     std::mutex refused_keys_mutex_;
     std::map<std::string, std::chrono::steady_clock::time_point> refused_keys_;  ///< Last report, per key and reason
@@ -473,6 +478,7 @@ private:
     void handle_saved_replies_clear(const httplib::Request& req, httplib::Response& res);
     /// Records a finished request in the audit log if it was meant to change something.
     void audit_request(const httplib::Request& req, const httplib::Response& res);
+    void record_change(AuditEntry entry);
 
     // Single sign-on (server_sign_on.cpp)
     void handle_auth_methods(const httplib::Request& req, httplib::Response& res);

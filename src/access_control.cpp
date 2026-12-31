@@ -797,7 +797,7 @@ void UsageStore::record(const std::string& key_id, const std::string& model,
     wake_.notify_all();
 }
 
-std::optional<UsageStore::Refusal> UsageStore::admit(const Caller& caller, bool is_new) {
+std::optional<UsageStore::Refusal> UsageStore::admit(const Caller& caller, bool is_new, size_t requests) {
     struct Quota {
         const std::string& id;
         const ApiKeyLimits& limits;
@@ -832,15 +832,15 @@ std::optional<UsageStore::Refusal> UsageStore::admit(const Caller& caller, bool 
         if (quota.limits.requests_per_minute == 0) continue;
         auto& times = recent_[quota.id];
         while (!times.empty() && times.front() <= now - 60) times.pop_front();
-        if (times.size() >= quota.limits.requests_per_minute) {
+        if (times.size() + requests > quota.limits.requests_per_minute) {
             return Refusal{std::string(quota.who) + " may send " + std::to_string(quota.limits.requests_per_minute) +
                                " requests per minute",
-                           std::max<int64_t>(1, static_cast<int64_t>(times.front() + 60 - now))};
+                           times.empty() ? 60 : std::max<int64_t>(1, static_cast<int64_t>(times.front() + 60 - now))};
         }
     }
     // Only now, so that a request that the team refuses does not count for the key
     for (const auto& quota : quotas) {
-        if (quota.limits.requests_per_minute > 0) recent_[quota.id].push_back(now);
+        if (quota.limits.requests_per_minute > 0) recent_[quota.id].insert(recent_[quota.id].end(), requests, now);
     }
     return std::nullopt;
 }
