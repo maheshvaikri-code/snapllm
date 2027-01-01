@@ -99,7 +99,8 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **For everybody** (new) | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
-| **Easy first start** (new) | Suggests a model that fits your computer. One click downloads it, another one loads it |
+| **Easy first start** (new) | One click downloads a model that fits your computer, another one loads it |
+| **Models for your computer** (new) | SnapLLM looks at your graphics card, memory and disk, and suggests models with the speed to expect. The same advice is next to each file from Hugging Face. [Details](DEVELOPER_GUIDE.md#models-for-this-computer) |
 | **Model downloads** (new) | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. [Details](DEVELOPER_GUIDE.md#downloading-models) |
 | **Ask your documents** (new) | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
@@ -896,10 +897,13 @@ sequenceDiagram
     participant Folder as Models folder
 
     You->>UI: Open the Dashboard
-    UI->>Server: Which models are there, and how much memory?
+    UI->>Server: Which models are there?
     Server->>Folder: Look for model files
-    Server-->>UI: None, 16 GB
-    UI-->>You: Suggests a model that fits
+    Server-->>UI: None
+    UI->>Server: Which ones can this computer run?
+    Server->>Server: Look at graphics card, memory, its speed, and disk
+    Server-->>UI: The best one, a faster one, a better but slower one
+    UI-->>You: Suggestions with size and speed
     You->>UI: Download
     UI->>Server: This file, please
     Server->>Hub: Size, version and checksum?

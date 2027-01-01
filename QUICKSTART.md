@@ -50,7 +50,8 @@ A GPU is not required, but much faster: NVIDIA with CUDA, AMD and Intel with Vul
 
 ### Getting Models
 
-A model is one file in the GGUF format. These are free (Apache 2.0) and published by Qwen:
+A model is one file in the GGUF format. SnapLLM suggests some for your computer and can download them, see [Loading Your First Model](#loading-your-first-model).
+To choose yourself, here are some examples. They are free (Apache 2.0) and published by Qwen:
 
 | Model | Size | For computers with |
 |---|---|---|
@@ -294,7 +295,7 @@ access controls in front of SnapLLM.
 ### In the web UI
 
 1. Open `http://localhost:6930`. With a download, it opens by itself.
-2. Click **Download** below the suggested model. SnapLLM saves it in the models folder and checks it.
+2. SnapLLM suggests models that your computer can run, with the speed to expect. Click **Download** below **Best for this computer**.
 3. Click **Load and chat**.
 
 For other models, use **Get a model** on the Models page. In Docker, see [Downloads in Docker](DEVELOPER_GUIDE.md#downloads-in-docker).

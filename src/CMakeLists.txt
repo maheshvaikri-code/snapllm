@@ -38,6 +38,8 @@ set(SNAPLLM_SOURCES
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
     model_hub.cpp               # Models on Hugging Face
+    model_advice.cpp            # Which models this computer can run
+    computer.cpp                # Its memory, and how fast it is
     model_downloads.cpp         # Downloads them into the models folder
     server_downloads.cpp        # Endpoints for that
     server_certificate.cpp      # Answers https:// itself
@@ -207,7 +209,7 @@ if(WIN32)
     # Windows socket library for HTTP server
     target_link_libraries(snapllm PUBLIC ws2_32)
 else()
-    target_link_libraries(snapllm PRIVATE pthread)
+    target_link_libraries(snapllm PRIVATE pthread ${CMAKE_DL_LIBS})  # The latter for the NVIDIA driver
 endif()
 
 # =============================================================================
@@ -663,6 +665,12 @@ if(BUILD_TESTING)
         target_link_libraries(snapllm_model_hub_test PRIVATE pthread)
     endif()
     add_test(NAME model_hub COMMAND snapllm_model_hub_test)
+
+    add_library(snapllm_test_nvml SHARED ${CMAKE_SOURCE_DIR}/tests/test_nvml.c)
+    add_executable(snapllm_model_advice_test ${CMAKE_SOURCE_DIR}/tests/model_advice_test.cpp)
+    target_link_libraries(snapllm_model_advice_test PRIVATE snapllm)
+    add_dependencies(snapllm_model_advice_test snapllm_test_nvml)
+    add_test(NAME model_advice COMMAND snapllm_model_advice_test $<TARGET_FILE:snapllm_test_nvml>)
 
     add_executable(snapllm_server_limits_test
         ${CMAKE_SOURCE_DIR}/tests/server_limits_test.cpp

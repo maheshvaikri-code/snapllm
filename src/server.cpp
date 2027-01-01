@@ -21,6 +21,7 @@
 #include <unistd.h>
 #endif
 
+#include "snapllm/computer.h"
 #include "snapllm/cpu_threads.h"
 #include "snapllm/gpu_offload.h"
 #include "snapllm/server.h"
@@ -285,19 +286,6 @@ static std::string get_default_workspace() {
         return std::string(home) + "/SnapLLM_Workspace";
     }
     return "/tmp/SnapLLM_Workspace";
-#endif
-}
-
-/// Memory of this computer, or 0 if the system does not say.
-static uint64_t total_memory_bytes() {
-#ifdef _WIN32
-    MEMORYSTATUSEX memory;
-    memory.dwLength = sizeof(memory);
-    return GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
-#else
-    const long pages = sysconf(_SC_PHYS_PAGES);
-    const long page_size = sysconf(_SC_PAGESIZE);
-    return pages > 0 && page_size > 0 ? static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size) : 0;
 #endif
 }
 
@@ -945,9 +933,10 @@ void SnapLLMServer::record_chat_metrics(const Caller& caller, const std::string&
     record_usage(caller, model_id, amount);
     if (model_id.empty() || stats.generation_ms <= 0.0) return;
     if (stats.error.empty()) recorder_.chat(model_id, stats.prefill_ms / 1000.0, amount.latency_ms / 1000.0);
+    const double per_second = static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms;
+    if (stats.error.empty() && stats.generated_tokens >= 64) learn_speed(model_id, per_second);
     std::lock_guard<std::mutex> lock(model_metrics_mutex_);
-    model_metrics_[model_id].last_tokens_per_second =
-        static_cast<double>(stats.generated_tokens) * 1000.0 / stats.generation_ms;
+    model_metrics_[model_id].last_tokens_per_second = per_second;
 }
 
 ChatOptions SnapLLMServer::default_chat_options() const {
@@ -2875,7 +2864,7 @@ void SnapLLMServer::setup_routes() {
     });
     svr_->Get("/api/v1/config/recommendations", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
-        const uint64_t memory = total_memory_bytes();
+        const uint64_t memory = computer_memory();
         const size_t total_ram_mb = memory > 0 ? static_cast<size_t>(memory / (1024 * 1024)) : 32768;
         size_t recommended_budget = (total_ram_mb * 70) / 100;  // 70% of RAM
         int max_concurrent = static_cast<int>(total_ram_mb / 8192);  // 8GB per model estimate
@@ -3011,6 +3000,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/model-downloads/files", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_downloads_files(req, res);
+    });
+    svr_->Get("/api/v1/model-downloads/suggestions", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_model_suggestions(req, res);
     });
     svr_->Delete(R"(/api/v1/model-downloads/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
@@ -5977,7 +5970,7 @@ void SnapLLMServer::handle_scan_folder(const httplib::Request& req, httplib::Res
             {"path", path},
             {"count", models.size()},
             {"models", models},
-            {"total_memory_bytes", total_memory_bytes()}
+            {"total_memory_bytes", computer_memory()}
         };
 
         send_json(res, dump_response(response));

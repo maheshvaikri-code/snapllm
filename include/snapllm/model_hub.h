@@ -35,6 +35,7 @@ struct Repository {
     std::string id;                    ///< Such as "Qwen/Qwen3-4B-GGUF"
     std::string commit;                ///< Of the files below, which then cannot change
     std::string license;               ///< May be empty
+    std::string architecture;          ///< Such as "qwen3", may be empty
     bool gated = false;                ///< Only for people who accepted its conditions there
     std::vector<Choice> choices;       ///< From small to large
 };
@@ -49,6 +50,8 @@ struct Found {
 bool is_repository_name(const std::string& text);
 /// A file name that every system can store, and that leads to no other folder.
 bool is_file_name(const std::string& text);
+/// Repositories also have small files that help a model guess faster. Alone, they cannot chat.
+bool is_helper_file(const std::string& name);
 bool is_checksum(const std::string& text);
 bool is_commit(const std::string& text);
 

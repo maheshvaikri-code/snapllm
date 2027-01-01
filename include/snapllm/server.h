@@ -61,6 +61,7 @@
 
 #pragma once
 
+#include "snapllm/model_advice.h"
 #include "access_control.h"
 #include "client_address.h"
 #include "metrics.h"
@@ -581,6 +582,12 @@ private:
     void handle_downloads_get(const httplib::Request& req, httplib::Response& res);
     void handle_downloads_search(const httplib::Request& req, httplib::Response& res);
     void handle_downloads_files(const httplib::Request& req, httplib::Response& res);
+    std::filesystem::path models_folder() const;
+    void handle_model_suggestions(const httplib::Request& req, httplib::Response& res);
+    /// What this server may use, with the speed of earlier chats.
+    advice::Computer computer_for_models();
+    void learn_speed(const std::string& model, double tokens_per_second);
+    advice::SpeedHistory speed_history_;
     void handle_download_start(const httplib::Request& req, httplib::Response& res);
     void handle_download_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void start_audit_forwarding(const std::filesystem::path& folder);

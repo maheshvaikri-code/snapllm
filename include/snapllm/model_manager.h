@@ -135,6 +135,8 @@ public:
     bool is_loaded(const std::string& name) const;
     bool unload_model_bool(const std::string& name);  // Returns bool version for MCB
     ModelType get_model_type(const std::string& name) const;
+    /// The file of a model, or nothing if it is not on this computer.
+    std::string path_of(const std::string& name) const;
 
     /** Rebalance GPU residency and recover the active model after eviction. */
     bool rebalance_gpu();

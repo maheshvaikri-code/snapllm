@@ -60,7 +60,8 @@ GpuMemory ask_gpus(bool only_names) {
         const auto device = ggml_backend_dev_get(i);
         const auto type = ggml_backend_dev_type(device);
         if (type == GGML_BACKEND_DEVICE_TYPE_GPU) {
-            const char* id = id_of(device);  // Two drivers can show the same card
+            // Two drivers can show the same card, but not with CUDA or ROCm. Those also ask for the memory here
+            const char* id = only_names ? nullptr : id_of(device);
             const bool known = id && std::any_of(dedicated.begin(), dedicated.end(), [&](ggml_backend_dev_t other) {
                 const char* other_id = id_of(other);
                 return other_id && std::strcmp(id, other_id) == 0;
@@ -72,6 +73,7 @@ GpuMemory ask_gpus(bool only_names) {
             integrated.push_back(device);
         }
     }
+    memory.shared = dedicated.empty() ? !integrated.empty() : gpu_support() == "Metal";
     for (const auto device : dedicated.empty() ? integrated : dedicated) add(device);
     return memory;
 }

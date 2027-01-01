@@ -4,16 +4,16 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download, ExternalLink, Search } from 'lucide-react';
 import { getModelFiles, handleApiError, searchModels, startModelDownload } from '../../lib/api';
-import { formatSize, isTooLarge, suggestModels } from '../../lib/firstModel';
+import { fitText, fitWarning, formatSize } from '../../lib/firstModel';
 import { Alert, Button, Input, Modal, Spinner } from '../ui';
+import ModelChoices from './ModelChoices';
 
 interface Props {
-  memory?: number;
   freeBytes: number | null;
   onClose: () => void;
 }
 
-export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
+export default function FindModelDialog({ freeBytes, onClose }: Props) {
   const queryClient = useQueryClient();
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
@@ -30,9 +30,9 @@ export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
   const second = files.data?.files.find(({ projector }) => projector);
 
   const start = useMutation({
-    mutationFn: async (file: string) => {
-      await startModelDownload(repository, file);
-      if (second && withSecond) await startModelDownload(repository, second.file);
+    mutationFn: async ({ from, file }: { from: string; file: string }) => {
+      await startModelDownload(from, file);
+      if (from === repository && second && withSecond) await startModelDownload(from, second.file);
     },
     onSuccess: onClose,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['modelDownloads'] }),
@@ -46,11 +46,10 @@ export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
     start.reset();
     setRepository(name);
   };
-  const suggested = suggestModels(memory);
-  const list = query ? found.data?.map((model) => ({
+  const list = found.data?.map((model) => ({
     repository: model.repository,
     text: [model.license && `License: ${model.license}`, `${model.downloads.toLocaleString('en-US')} downloads`].filter(Boolean).join(' · '),
-  })) : suggested.map(({ repository: name, text: about }, i) => ({ repository: name, text: `${i === 0 ? 'Suggested. ' : ''}${about}` }));
+  }));
 
   return (
     <Modal isOpen onClose={onClose} size="lg" title={repository ? 'Choose a file' : 'Get a model'}
@@ -63,6 +62,9 @@ export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
           </form>
           {found.isFetching && <p role="status" className="flex items-center gap-2 text-surface-500"><Spinner size="sm" /> Searching...</p>}
           {query && found.error && <Alert variant="error">{handleApiError(found.error)}</Alert>}
+          {!query && start.error && <Alert variant="error">{handleApiError(start.error)}</Alert>}
+          {!query && <ModelChoices onDownload={(model) => start.mutate({ from: model.repository, file: model.file })}
+            starting={start.isPending ? start.variables.file : undefined} />}
           {list?.length === 0 && <p role="status" className="text-surface-500">No model with this name has files in the GGUF format.</p>}
           {!!list?.length && (
             <ul aria-label="Models" className="divide-y divide-surface-200 dark:divide-surface-700 max-h-96 overflow-y-auto">
@@ -93,11 +95,14 @@ export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
           {files.data?.needs_consent && (
             <Alert variant="warning">Its makers want you to accept their conditions first. Do that on Hugging Face, download the file there, and move it into your models folder.</Alert>
           )}
-          {files.data && !files.data.needs_consent && models.length === 0 && <p className="text-surface-500">It has no files that SnapLLM can use.</p>}
-          {files.data && !files.data.needs_consent && models.length > 0 && (
+          {files.data && !files.data.needs_consent && !files.data.supported && (
+            <Alert variant="warning">This version of SnapLLM cannot run this kind of model yet.</Alert>
+          )}
+          {files.data && !files.data.needs_consent && files.data.supported && models.length === 0 && <p className="text-surface-500">It has no files that SnapLLM can use.</p>}
+          {files.data && !files.data.needs_consent && files.data.supported && models.length > 0 && (
             <>
               <p className="text-sm text-surface-600 dark:text-surface-300">
-                The same model in several sizes. Larger files give slightly better answers, but need more memory. A file with Q4_K_M in its name is a good choice.
+                The same model in several sizes. Larger files give slightly better answers, but need more memory.
               </p>
               {second && (
                 <label className="flex items-start gap-2 text-sm text-surface-700 dark:text-surface-200">
@@ -106,20 +111,20 @@ export default function FindModelDialog({ memory, freeBytes, onClose }: Props) {
                 </label>
               )}
               <ul aria-label="Files" className="divide-y divide-surface-200 dark:divide-surface-700 max-h-96 overflow-y-auto">
-                {models.map(({ file, size_bytes, parts }) => {
+                {models.map(({ file, size_bytes, parts, suggested, fit }) => {
+                  const warning = fit ? fitWarning(fit) : '';
                   const noSpace = freeBytes !== null && size_bytes > freeBytes;
                   return (
                     <li key={file} className="py-3 flex flex-wrap items-center gap-3">
                       <div className="flex-1 min-w-[12rem]">
                         <p className="font-medium break-all text-surface-900 dark:text-white">{file.split('/').pop()}</p>
-                        <p className="text-sm text-surface-600 dark:text-surface-300">{formatSize(size_bytes)}{parts > 1 && ` in ${parts} files`}</p>
+                        {suggested && <p className="text-sm font-medium text-brand-700 dark:text-brand-300">Best for this computer</p>}
+                        <p className="text-sm text-surface-600 dark:text-surface-300">{[`${formatSize(size_bytes)}${parts > 1 ? ` in ${parts} files` : ''}`, fit && fitText(fit)].filter(Boolean).join(' · ')}</p>
                         {noSpace ? <p className="text-sm text-warning-700 dark:text-warning-400">Your disk has only {formatSize(freeBytes)} free</p>
-                          : isTooLarge(size_bytes, memory) && (
-                            <p className="text-sm text-warning-700 dark:text-warning-400">Probably too large for this computer, which has {Math.round(memory! / 1024 ** 3)} GB of memory</p>
-                          )}
+                          : warning && <p className="text-sm text-warning-700 dark:text-warning-400">{warning}</p>}
                       </div>
-                      <Button size="sm" variant="secondary" disabled={noSpace || start.isPending} isLoading={start.isPending && start.variables === file}
-                        onClick={() => start.mutate(file)} aria-label={`Download ${file.split('/').pop()}`}>
+                      <Button size="sm" variant={suggested ? 'primary' : 'secondary'} disabled={noSpace || start.isPending} isLoading={start.isPending && start.variables.file === file}
+                        onClick={() => start.mutate({ from: repository, file })} aria-label={`Download ${file.split('/').pop()}`}>
                         <Download className="w-4 h-4" aria-hidden /> Download
                       </Button>
                     </li>

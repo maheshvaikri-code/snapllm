@@ -68,6 +68,7 @@ struct GpuMemory {
     std::size_t usable_mb = 0;       // Free, without what each GPU keeps for conversations
     std::size_t total_mb = 0;        // 0 without a GPU
     std::size_t first_total_mb = 0;  // Of the first GPU, which image models use alone
+    bool shared = false;             // It uses the memory of the computer, as in a Mac
     bool reported = true;            // False if a GPU did not tell, so its numbers are assumed
     std::string name;
     std::vector<GpuDevice> devices;

@@ -67,6 +67,10 @@ void test_replies() {
     assert(parts->choices.size() == 3);
     assert(parts->choices[0].path() == "q/x-00001-of-00002.gguf" && parts->choices[0].size() == 11);
     assert(parts->choices[2].projector && !parts->choices[1].projector);
+    // Small files that only help a model are no models
+    assert(read(file("mtp-x-Q4_0.gguf", "5", sum) + "," + file("dflash-x.gguf", "5", sum) + "," + file("q/eagle3-x.gguf", "5", sum) + "," + file("x.imatrix.gguf", "5", sum) +
+                "," + file("x-mtp.gguf", "5", sum))->choices.size() == 1);
+    assert(read("", ", \"gguf\": {\"architecture\": \"qwen3\"}")->architecture == "qwen3" && read("", ", \"gguf\": 5")->architecture.empty());
 }
 
 }  // namespace

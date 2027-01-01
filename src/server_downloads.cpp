@@ -2,11 +2,15 @@
 
 #include "snapllm/server.h"
 
+#include "snapllm/computer.h"
+#include "snapllm/gpu_offload.h"
 #include "snapllm/log_line.h"
 #include "snapllm/remote_address.h"
 
+#include "llama-arch.h"
 #include "nlohmann/json.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -35,6 +39,34 @@ json download_json(const ModelDownloads::Shown& shown) {
     return {{"id", shown.id}, {"repository", shown.repository}, {"file", shown.file}, {"path", shown.path}, {"state", state_name(shown.state)},
             {"size_bytes", shown.size}, {"received_bytes", shown.received}, {"bytes_per_second", shown.per_second},
             {"problem", shown.problem.empty() ? json() : json(shown.problem)}};
+}
+
+/// Free space for models, or nothing if the system does not say
+std::optional<uint64_t> free_space(const std::filesystem::path& folder) {
+    std::error_code error;
+    const auto disk = std::filesystem::space(folder, error);
+    if (!error) return disk.available;
+    // The folder is only created by the first download
+    const auto above = std::filesystem::space(folder.parent_path(), error);
+    return error ? std::nullopt : std::optional<uint64_t>(above.available);
+}
+
+const char* place_name(advice::Place place) {
+    switch (place) {
+        case advice::Place::Gpu: return "gpu";
+        case advice::Place::PartlyGpu: return "partly_gpu";
+        case advice::Place::Processor: return "processor";
+        case advice::Place::Nowhere: break;
+    }
+    return "too_large";
+}
+
+json fit_json(const advice::Fit& fit) {
+    json result = {{"runs_on", place_name(fit.place)}, {"tight", fit.tight}, {"speed", nullptr}, {"tokens_per_second", nullptr}};
+    if (!fit.runs()) return result;
+    result["speed"] = fit.speed() == advice::Speed::Fast ? "fast" : fit.speed() == advice::Speed::Good ? "good" : "slow";
+    result["tokens_per_second"] = static_cast<int>((std::max)(1.0, fit.tokens_per_second));
+    return result;
 }
 
 const char* error_type(int status) {
@@ -67,10 +99,7 @@ void SnapLLMServer::start_downloads(const std::filesystem::path& folder) {
 }
 
 void SnapLLMServer::handle_downloads_get(const httplib::Request&, httplib::Response& res) {
-    const auto folder = [this] {
-        std::shared_lock<std::shared_mutex> lock(config_mutex_);
-        return std::filesystem::path(config_.default_models_path);
-    }();
+    const auto folder = models_folder();
     std::error_code error;
     const auto disk = std::filesystem::space(folder, error);
     std::string problem = !downloads_ ? kOff : !RemoteServers::https_supported() && !std::getenv("SNAPLLM_HUGGING_FACE_URL")
@@ -104,12 +133,66 @@ void SnapLLMServer::handle_downloads_files(const httplib::Request& req, httplib:
     if (const auto failure = downloads_->look(req.get_param_value("repository"), found); failure.status != 0) {
         return send_error(res, failure.message, error_type(failure.status), failure.status);
     }
-    json list = json::array();
+    const bool supported = found.architecture.empty() || llm_arch_from_string(found.architecture) != LLM_ARCH_UNKNOWN;
+    const advice::Computer computer = computer_for_models();
+    std::vector<advice::Offer> offers;
     for (const auto& choice : found.choices) {
-        list.push_back({{"file", choice.path()}, {"size_bytes", choice.size()}, {"parts", choice.files.size()}, {"projector", choice.projector}});
+        if (choice.projector) break;       // They come last
+        offers.push_back({choice.path(), choice.size(), advice::judge(computer, choice.size(), advice::share_read(found.id))});
+    }
+    const auto best = supported ? advice::best_of(offers, free_space(models_folder())) : std::nullopt;
+    json list = json::array();
+    for (size_t i = 0; i < found.choices.size(); ++i) {
+        const auto& choice = found.choices[i];
+        list.push_back({{"file", choice.path()}, {"size_bytes", choice.size()}, {"parts", choice.files.size()}, {"projector", choice.projector},
+                        {"suggested", best == i}, {"fit", i < offers.size() ? fit_json(offers[i].fit) : json()}});
     }
     send_json(res, dump({{"status", "success"}, {"repository", found.id}, {"license", found.license.empty() ? json() : json(found.license)},
-                         {"needs_consent", found.gated}, {"files", std::move(list)}}));
+                         {"needs_consent", found.gated}, {"supported", supported}, {"files", std::move(list)}}));
+}
+
+std::filesystem::path SnapLLMServer::models_folder() const {
+    std::shared_lock<std::shared_mutex> lock(config_mutex_);
+    return config_.default_models_path;
+}
+
+advice::Computer SnapLLMServer::computer_for_models() {
+    advice::Computer computer = this_computer(config_.gpu_layers != 0, config_.vram_budget_mb);
+    computer.correction = speed_history_.correction();
+    return computer;
+}
+
+void SnapLLMServer::learn_speed(const std::string& model, double tokens_per_second) {
+    const std::string path = manager_->path_of(model);
+    if (path.empty() || path.find("-of-") != std::string::npos) return;    // On another server, or in several files
+    const auto gate = inference_gate_.state();
+    if (gate.active > 1 || gate.grouped > 1) return;                       // Others made it slower
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    const auto placement = manager_->get_bridge()->placement(model);
+    if (error || !placement) return;
+    const auto expected = advice::judge(this_computer(placement->uses_gpu(), 0), size, advice::share_read(path));
+    const bool as_expected = expected.place == advice::Place::Gpu ? placement->gpu_layers >= placement->layers
+                                                                  : expected.place == advice::Place::Processor;
+    if (as_expected) speed_history_.add(tokens_per_second, expected.tokens_per_second);
+}
+
+void SnapLLMServer::handle_model_suggestions(const httplib::Request&, httplib::Response& res) {
+    const advice::Computer computer = computer_for_models();
+    json list = json::array();
+    for (const auto& [role, model, fit] : advice::suggest(computer, free_space(models_folder()))) {
+        list.push_back({{"role", role == advice::Role::Best ? "best" : role == advice::Role::Faster ? "faster" : "better"},
+                        {"name", model->name}, {"text", model->text}, {"repository", model->repository}, {"file", model->file},
+                        {"size_bytes", model->size}, {"license", "apache-2.0"},
+                        {"url", hub::kAddress + hub::file_path(model->repository, "main", model->file) + "?download=true"}, {"fit", fit_json(fit)}});
+    }
+    json gpu;
+    if (!computer.gpu.empty()) {
+        gpu = {{"name", computer.gpu}, {"shares_memory", computer.gpu_shares_memory},
+               {"memory_bytes", computer.gpu_memory > 0 ? json(computer.gpu_memory) : json()}};
+    }
+    send_json(res, dump({{"status", "success"}, {"suggestions", std::move(list)},
+                         {"computer", {{"memory_bytes", computer.memory > 0 ? json(computer.memory) : json()}, {"gpu", std::move(gpu)}}}}));
 }
 
 void SnapLLMServer::handle_download_start(const httplib::Request& req, httplib::Response& res) {
@@ -121,10 +204,7 @@ void SnapLLMServer::handle_download_start(const httplib::Request& req, httplib::
         if (!value.is_string()) return send_error(res, "'" + name + "' must be a string");
     }
     if (!body.contains("repository") || !body.contains("file")) return send_error(res, "'repository' and 'file' are required");
-    const auto folder = [this] {
-        std::shared_lock<std::shared_mutex> lock(config_mutex_);
-        return std::filesystem::path(config_.default_models_path);
-    }();
+    const auto folder = models_folder();
     ModelDownloads::Shown added;
     if (const auto failure = downloads_->add(body["repository"].get<std::string>(), body["file"].get<std::string>(), folder, added); failure.status != 0) {
         return send_error(res, failure.message, error_type(failure.status), failure.status);
