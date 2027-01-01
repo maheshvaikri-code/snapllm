@@ -1433,9 +1433,8 @@ https://github.com/user-attachments/assets/d6d964f9-0883-407d-bb8a-d935501dbb9d
 
 - [SnapLLM Desktop App Demo (Vimeo)](https://vimeo.com/1157629276?fl=ip&fe=ec)
 - [SnapLLM Server and API Demo (Vimeo)](https://vimeo.com/1157624031?fl=ip&fe=ec)
-- [How to Start the Local Server](video/How_To_Start_Server_Locally.mp4)
+- [Start the Local Server, Load a Model and Chat](video/How_To_Start_Server_Locally.mp4)
 - [Image Generation Demo](video/ImageGenerationDemo.mp4)
-- [Inference Demo](video/20260208_184422.mp4)
 
 ---
 

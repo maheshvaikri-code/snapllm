@@ -137,9 +137,8 @@ This key may change everything. Make a separate key for each app on the **API Ke
 
 - [The web UI, with switching models and creating pictures](https://vimeo.com/1157629276) (1 minute)
 - [The server and its API](https://vimeo.com/1157624031) (8 minutes)
-- [Starting the server without Docker](https://github.com/maheshvaikri-code/snapllm/blob/main/video/How_To_Start_Server_Locally.mp4)
-- [Creating a picture](https://github.com/maheshvaikri-code/snapllm/blob/main/video/ImageGenerationDemo.mp4)
-- [Chatting with a model](https://github.com/maheshvaikri-code/snapllm/blob/main/video/20260208_184422.mp4)
+- [Starting on Windows without Docker, loading a model and chatting](https://github.com/maheshvaikri-code/snapllm/blob/main/video/How_To_Start_Server_Locally.mp4) (1 minute)
+- [Creating a picture](https://github.com/maheshvaikri-code/snapllm/blob/main/video/ImageGenerationDemo.mp4) (1 minute)
 
 They show earlier versions, so some pages look different now.
 
