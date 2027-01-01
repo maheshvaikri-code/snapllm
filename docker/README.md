@@ -2,23 +2,10 @@
 
 # SnapLLM
 
-[![Release](https://img.shields.io/github/v/release/maheshvaikri-code/snapllm?label=release&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/ci.yml)
-[![CodeQL](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/codeql.yml?branch=main&label=CodeQL&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/codeql.yml)
-[![Docker pulls](https://img.shields.io/docker/pulls/maheshvaikri/snapllm?style=flat-square)](https://hub.docker.com/r/maheshvaikri/snapllm)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/LICENSE)
-[![Stars](https://img.shields.io/github/stars/maheshvaikri-code/snapllm?style=flat-square)](https://github.com/maheshvaikri-code/snapllm)
-
-[![NVIDIA: CUDA](https://img.shields.io/badge/NVIDIA-CUDA_12-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#nvidia-gpus)
-[![AMD: Vulkan or ROCm](https://img.shields.io/badge/AMD-Vulkan_%7C_ROCm-ED1C24?style=flat-square&logo=amd&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel)
-[![Intel: Vulkan](https://img.shields.io/badge/Intel-Vulkan-0071C5?style=flat-square&logo=intel&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel)
-[![Apple Silicon: Metal](https://img.shields.io/badge/Apple_Silicon-Metal-555555?style=flat-square&logo=apple&logoColor=white)](https://github.com/maheshvaikri-code/snapllm/blob/main/QUICKSTART.md#opening-it-on-a-mac)
-
-[![Windows, Linux and macOS](https://img.shields.io/badge/runs_on-Windows_%7C_Linux_%7C_macOS-informational?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/releases)
-[![Docker: amd64 and arm64](https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://hub.docker.com/r/maheshvaikri/snapllm)
-[![API: OpenAI and Anthropic](https://img.shields.io/badge/API-OpenAI_%7C_Anthropic-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm#api-reference)
-[![Tools: MCP](https://img.shields.io/badge/tools-MCP-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md#tools-from-mcp-servers)
-[![llama.cpp b13666](https://img.shields.io/badge/llama.cpp-b13666-orange?style=flat-square)](https://github.com/ggml-org/llama.cpp)
+| [![Release](https://img.shields.io/github/v/release/maheshvaikri-code/snapllm?label=release&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/releases) | [![CI](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/ci.yml) | [![CodeQL](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/codeql.yml?branch=main&label=CodeQL&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/codeql.yml) | [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/LICENSE) |
+|---|---|---|---|
+| [![NVIDIA: CUDA](https://img.shields.io/badge/NVIDIA-CUDA_12-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#nvidia-gpus) | [![AMD: Vulkan or ROCm](https://img.shields.io/badge/AMD-Vulkan_%7C_ROCm-ED1C24?style=flat-square&logo=amd&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel) | [![Intel: Vulkan](https://img.shields.io/badge/Intel-Vulkan-0071C5?style=flat-square&logo=intel&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel) | [![Apple Silicon: Metal](https://img.shields.io/badge/Apple_Silicon-Metal-555555?style=flat-square&logo=apple&logoColor=white)](https://github.com/maheshvaikri-code/snapllm/blob/main/QUICKSTART.md#opening-it-on-a-mac) |
+| [![Tools: MCP](https://img.shields.io/badge/tools-MCP-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md#tools-from-mcp-servers) | [![API: OpenAI and Anthropic](https://img.shields.io/badge/API-OpenAI_%7C_Anthropic-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm#api-reference) | [![llama.cpp b13666](https://img.shields.io/badge/llama.cpp-b13666-orange?style=flat-square)](https://github.com/ggml-org/llama.cpp) | [![Docker: amd64 and arm64](https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://hub.docker.com/r/maheshvaikri/snapllm) |
 
 **Run AI models on your own computer or server, with a web UI and an API that works with apps made for OpenAI and Anthropic.**
 
