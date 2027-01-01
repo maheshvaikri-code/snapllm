@@ -7,6 +7,7 @@
 // Needs `npm --prefix desktop-app ci` first, except for --sbom. Libraries in `external`
 // are listed in external/libraries.json; those of the web UI come from its lock file.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -120,9 +121,7 @@ const sbom = () => {
       purl: `pkg:npm/${entry.name.replaceAll('@', '%40')}@${entry.version}`,
     })),
   ];
-  return JSON.stringify({
-    bomFormat: 'CycloneDX',
-    specVersion: '1.6',
+  const list = {
     version: 1,
     metadata: {
       component: {
@@ -131,6 +130,12 @@ const sbom = () => {
     },
     components,
     dependencies: [{ ref: self, dependsOn: components.map((component) => component['bom-ref']) }],
+  };
+  // GitHub signs only lists with a serial number. This one is made from the content: the same list has the same number
+  const hash = crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex');
+  const serial = [hash.slice(0, 8), hash.slice(8, 12), `8${hash.slice(13, 16)}`, `8${hash.slice(17, 20)}`, hash.slice(20, 32)].join('-');
+  return JSON.stringify({
+    bomFormat: 'CycloneDX', specVersion: '1.6', serialNumber: `urn:uuid:${serial}`, ...list,
   }, null, 2) + '\n';
 };
 
