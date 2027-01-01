@@ -6090,7 +6090,7 @@ def check_log_floods(binary, home, model):
 def check_upgrades(binary, home):
     """The files of earlier versions work, and are copied before this version uses them."""
     saved = pathlib.Path(__file__).resolve().parent / "saved_data"
-    for name in ("1.18.1", "next"):
+    for name in ("1.18.1", "1.19.0"):
         folder = home / ("saved-" + name)
         shutil.copytree(saved / name, folder)
         for path in folder.iterdir():
@@ -6102,7 +6102,7 @@ def check_upgrades(binary, home):
             try:
                 check(server.call("GET", "/api/v1/config", key=ADMIN)[1]["timeout_seconds"] == 45,
                       "earlier settings are used", name)
-                if name == "next":
+                if name == "1.19.0":
                     key = "snapllm_e9fac6f51800847a188ea8352058164a8f9d6de0fe31c4ff331979031b0a1075"
                     check(server.call("GET", "/v1/models", key=key)[0] == 200, "earlier keys work")
                     check(server.call("GET", "/api/v1/servers", key=ADMIN)[1]["servers"][0]["name"] == "gpu",
@@ -6130,7 +6130,7 @@ def check_upgrades(binary, home):
     folder = home / "missing-team"
     folder.mkdir()
     for name in ("sign_on.json", "encryption_key"):
-        shutil.copyfile(saved / "next-teams" / name, folder / name)
+        shutil.copyfile(saved / "1.19.0-teams" / name, folder / name)
         (folder / name).chmod(0o600)
     server = Server(binary, folder, folder / "workspace", ADMIN, settings={"SNAPLLM_CONFIG_PATH": str(folder / "config.json")})
     try:

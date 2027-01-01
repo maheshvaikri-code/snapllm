@@ -70,16 +70,16 @@ There are many more on [Hugging Face](https://huggingface.co/models?sort=trendin
 Download the latest release from the [Releases](https://github.com/maheshvaikri-code/snapllm/releases) page.
 
 Choose:
-- `snapllm-X.X.X-windows-x64-cuda.zip` for Windows with an NVIDIA GPU (after 1.18.1)
-- `snapllm-X.X.X-linux-x64-cuda.tar.gz` for Linux with an NVIDIA GPU (after 1.18.1)
+- `snapllm-X.X.X-windows-x64-cuda.zip` for Windows with an NVIDIA GPU
+- `snapllm-X.X.X-linux-x64-cuda.tar.gz` for Linux with an NVIDIA GPU
 - `snapllm-X.X.X-macos-arm64.tar.gz` for Macs with Apple Silicon (uses the GPU)
 - `snapllm-X.X.X-windows-x64-vulkan.zip` or `snapllm-X.X.X-linux-x64-vulkan.tar.gz` with a GPU
-  of AMD or Intel (after 1.18.1)
+  of AMD or Intel
 - `snapllm-X.X.X-windows-x64-cpu.zip` or `snapllm-X.X.X-linux-x64-cpu.tar.gz` without a GPU
 
 The `cuda` downloads need some files of the NVIDIA CUDA Toolkit, which are not included. At the first start, SnapLLM offers to load them
 from NVIDIA (about 430 MB on Windows, 525 MB on Linux), and checks that they are the right ones. NVIDIA has its
-[own licence](https://docs.nvidia.com/cuda/eula/) for them. Version 1.18.1 and earlier: use the Docker image for NVIDIA GPUs.
+[own licence](https://docs.nvidia.com/cuda/eula/) for them.
 
 ### Step 2: Extract
 
@@ -118,7 +118,7 @@ mkcert -cert-file cert.pem -key-file key.pem localhost
 ```
 
 On Windows, use `run_server.bat` with the same options. Then open `https://localhost:6930`. See
-[HTTPS](DEVELOPER_GUIDE.md#https) for other computers and real certificates. Downloads up to 1.18.1 cannot do this.
+[HTTPS](DEVELOPER_GUIDE.md#https) for other computers and real certificates.
 
 ### Opening it on a Mac
 
@@ -206,7 +206,7 @@ build_gpu\bin\snapllm.exe --server --port 6930
 You should see:
 ```
 ================================================================
-  SnapLLM HTTP Server v1.18.1
+  SnapLLM HTTP Server v1.19.0
 ================================================================
   Listening on: http://127.0.0.1:6930
   Workspace:    C:\Users\YourName\SnapLLM_Workspace  (Windows)
@@ -233,7 +233,7 @@ curl http://localhost:6930/health
 
 Response:
 ```json
-{"status": "ok", "version": "1.18.1"}
+{"status": "ok", "version": "1.19.0"}
 ```
 
 ---
@@ -258,6 +258,8 @@ curl -H "Authorization: Bearer $SNAPLLM_API_KEY" \
 require the configured key. Requests with an unexpected Host are rejected.
 Browser origins are exact-match allowlisted with repeatable `--cors-origin`
 options or the comma-separated `SNAPLLM_CORS_ORIGINS` environment variable.
+
+To run SnapLLM in Docker without its source code, follow [SnapLLM in Docker](docker/README.md).
 
 The included Compose configuration publishes the service only on host loopback
 and creates an API key if you do not set `SNAPLLM_API_KEY`:
@@ -299,8 +301,6 @@ access controls in front of SnapLLM.
 3. Click **Load and chat**.
 
 For other models, use **Get a model** on the Models page. In Docker, see [Downloads in Docker](DEVELOPER_GUIDE.md#downloads-in-docker).
-
-Up to 1.18.1, the Dashboard does not show these steps. Use **Models > Load Model** there.
 
 ### Via Command Line (at startup)
 
@@ -441,9 +441,7 @@ curl -X POST http://localhost:6930/v1/chat/completions \
 
 ## Using the Web UI
 
-The downloads contain the web UI. Start the server and open `http://localhost:6930`. In Docker
-images up to 1.18.1 it is missing; there, `docker compose up --build` offers it at
-`http://localhost:9780`.
+The downloads and the Docker images contain the web UI. Start the server and open `http://localhost:6930`.
 
 ### Run the server in the background
 

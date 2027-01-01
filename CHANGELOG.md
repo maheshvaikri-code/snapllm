@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.19.0
+
+**The most important changes**
+
+- **Easy start:** SnapLLM suggests models that fit your computer, and downloads them with one click.
+- **More GPUs:** downloads for NVIDIA on Windows and Linux, and for AMD and Intel through Vulkan.
+- **More to do with models:** documents, pictures in chats, speech, tools from MCP servers, batches, and JSON that fits a schema.
+- **Several models, servers and providers:** routes choose by order, load, price, speed or percent, also with vLLM, SGLang, Ollama and
+  cloud providers.
+- **For teams:** API keys with roles, limits and budgets, single sign-on, usage and costs, guardrails, alerts and an audit log.
+- **Security:** HTTPS without a proxy, encrypted data and backups, and several fixes. Please update.
+
+**Before you upgrade**
+
+- `/v1/chat/completions` sends one JSON reply unless the request has `"stream": true`. Apps that relied on streaming must ask for it.
+- Saved contexts are encrypted after the first start, and older versions do not find them any more. Copy them first if you may want
+  to go back: see [Upgrading and Going Back](docs/UPGRADING.md).
+- The new downloads for GPUs of NVIDIA, AMD and Intel have not been tried on real cards yet. Reports are welcome.
+
+**All changes**
 
 - **Security:** a prompt for a picture could name any `.safetensors` or `.ckpt` file on the computer with
   `<lora:path:1>`, and the server mixed it into the loaded image model. This is now normal text.
@@ -230,6 +249,8 @@
   admins. The web UI shows each role only its pages. Existing keys stay users.
 - Releases get checksums, a list of everything inside (SBOM), and a signed proof of origin that
   `gh attestation verify` checks. The same goes for Docker images.
+- The page on Docker Hub explains how to run the images, with NVIDIA GPUs, Compose, updates and solutions for problems.
+- Docker images can keep their settings in a Docker volume. SnapLLM was not allowed to write into a new one.
 - Docker images contain the web UI, at `http://localhost:6930`. For another address, set
   `SNAPLLM_CORS_ORIGINS`.
 - Downloads and Docker images include the licenses of all bundled software.

@@ -41,6 +41,13 @@ const versionedText = {
   'package_release.bat': [`set "VERSION=${expected}"`],
   'package_release.sh': [`VERSION="\${1:-${expected}}"`],
   'QUICKSTART.md': [`SnapLLM HTTP Server v${expected}`],
+  'docker/README.md': [
+    `maheshvaikri/snapllm:${expected}\n`,
+    `maheshvaikri/snapllm:${expected}-cuda\n`,
+    `| \`${expected}\`, \`latest\``,
+    `image: maheshvaikri/snapllm:${expected} `,
+  ],
+  'README.md': [`maheshvaikri/snapllm:${expected}\n`],
   'docs/openapi.json': [`"version": "${expected}"`],
   'docs/API.ison': [`version ${expected}`, `version "${expected}"`],
 };

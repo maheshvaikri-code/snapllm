@@ -20,7 +20,7 @@ test('the chats of 1.18.1 are still there', async ({ page }) => {
   const problems: string[] = [];
   page.on('pageerror', (error) => problems.push(error.message));
 
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/models/', (route) => route.fulfill({ json: { status: 'success', models: [], count: 0, current_model: null } }));
   for (let visit = 0; visit < 2; visit++) {
     await page.goto('/chat');

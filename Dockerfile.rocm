@@ -53,7 +53,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends hipblas rocblas
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN groupadd --system snapllm && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
-    && mkdir -p /workspace /models && chown -R snapllm:snapllm /app /workspace /models
+    && mkdir -p /workspace /models /app/.config/snapllm && chown -R snapllm:snapllm /app /workspace /models
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
 COPY --from=ui /src/desktop-app/dist /usr/local/ui
 COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/snapllm/

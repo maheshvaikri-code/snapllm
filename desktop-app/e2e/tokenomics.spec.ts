@@ -15,7 +15,7 @@ test('the dashboard shows what tokens cost and what own models save', async ({ p
     row(3, 'key_1', 'openrouter/large', 600_000, 0, 200_000, 6),
     row(1, 'key_1', 'openrouter/free', 200_000, 0, 0),
   ];
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/usage?**', (route) => route.fulfill({
     json: { from: day(29), to: day(0), server_date: day(0), rows },
   }));

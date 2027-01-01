@@ -3074,6 +3074,16 @@ cmake --build build_cuda -j 4
   for Windows and Linux and for all GPU generations, and publishes nothing. The page of the run shows their size and how long they took. The files are at its
   bottom for 7 days, for people who are signed in, with `test` and the commit in their names. The button appears once the workflow is on `main`.
 
+## Publishing the Docker Images
+
+A release tag such as `v1.19.0` starts `.github/workflows/docker-publish.yml`. It publishes the CPU image as `<version>` and `latest`, and
+the NVIDIA image as `<version>-cuda` and `cuda`. The protected GitHub environment `docker-publish` needs the secrets `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN`.
+
+[docker/README.md](docker/README.md) is also the page on Docker Hub, and the workflow puts it there after the images. The token must be allowed to
+read, write and delete for this; otherwise the run shows a warning, and you can paste the file there yourself. Links must be complete addresses,
+because Docker Hub does not know the other files. CI runs the first command and the Compose file of the page.
+
 ## Build with Vulkan
 
 For GPUs of AMD and Intel. It cannot be combined with CUDA in one program.

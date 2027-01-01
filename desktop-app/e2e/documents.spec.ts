@@ -16,7 +16,7 @@ async function connect(page: Page, { models = [model('tiny'), model('nomic', 'em
     const body = request.method() === 'POST' ? request.postDataJSON() : null;
     const reply = (json: object, status = 200) => route.fulfill({ status, json });
     const [, area, id, part, item] = path.split('/');
-    if (path === '/health') return reply({ status: 'ok', version: '1.18.1' });
+    if (path === '/health') return reply({ status: 'ok', version: '1.19.0' });
     if (path === '/me') return reply({ id: 'me', name: 'Me', role });
     if (path === '/config') return reply({ status: 'success', default_models_path: '/home/me/Models', auth: { required: false }, scheduler: {} });
     if (path === '/models/scan') return reply({ models: scan });

@@ -59,7 +59,7 @@ test('all public UI routes render without runtime errors', async ({ page }) => {
   await page.route('**/health', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
-    body: JSON.stringify({ status: 'ok', version: '1.18.1' }),
+    body: JSON.stringify({ status: 'ok', version: '1.19.0' }),
   }));
   // The Models page reports a failed folder scan in the console, so without
   // this the result depends on how quickly the missing daemon is noticed.
@@ -304,7 +304,7 @@ test('contexts page lists chats separately from documents', async ({ page }) => 
   let chats: unknown[] = [];
   const reply = (route: Route, body: unknown) =>
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/contexts', (route) => reply(route, { status: 'success', contexts: [], count: 0, unreadable: 1 }));
   await page.route('**/api/v1/contexts/stats', (route) => reply(route, {
     status: 'success', stats: { total_contexts: 0 }, chat_sessions: chats,
@@ -334,7 +334,7 @@ test('contexts page explains reused documents, cut-off answers and errors', asyn
   };
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 1, current_model: 'demo',
     models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
@@ -388,7 +388,7 @@ test('API keys page creates a key, shows it once and validates limits', async ({
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   const keys: Array<Record<string, unknown>> = [];
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 1, current_model: 'demo',
     models: [{ id: 'demo', name: 'demo', type: 'llm', active: true, status: 'loaded' }],
@@ -471,7 +471,7 @@ test('a key expires, is tied to addresses and gets renewed', async ({ page }) =>
   ];
   let address: string | null = '192.168.1.7';
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/teams', (route) => route.fulfill({ json: { teams: [] } }));
   await page.route('**/api/v1/keys', (route) => {
     if (route.request().method() === 'GET') {
@@ -563,7 +563,7 @@ test('people make their own keys, and an admin can stop them', async ({ page }) 
   const keys: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
   let until = now + 30 * 86400;
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/me', (route) => route.fulfill({ json: me }));
   await page.route('**/api/v1/me/keys', (route) => {
     if (route.request().method() === 'GET') {
@@ -646,7 +646,7 @@ test('a team is created, paused and deleted', async ({ page }) => {
   const amount = { requests: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, total_tokens: 0, latency_ms: 0, cost: 0 };
   const teams: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/teams', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { teams } });
     sent = route.request().postDataJSON();
@@ -693,7 +693,7 @@ test('a webhook is added, tested, changed and deleted', async ({ page }) => {
   let webhooks: Array<Record<string, unknown>> = [];
   let percent = 80;
   const sent: Array<Record<string, unknown>> = [];
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/alerts', (route) => {
     if (route.request().method() === 'POST') percent = route.request().postDataJSON().warn_at_percent;
     return route.fulfill({ json: { warn_at_percent: percent, webhooks, https_supported: true, recent: [
@@ -748,7 +748,7 @@ test('guardrails are turned on, changed and tried', async ({ page }) => {
     rules: Object.fromEntries(names.map((name) => [name, 'off'])),
     counts: Object.fromEntries(names.map((name) => [name, { masked: 0, blocked: name === 'cards' ? 1 : 0 }])),
   };
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/guardrails', (route) => {
     if (route.request().method() === 'POST') {
       const { rules, ...others } = route.request().postDataJSON();
@@ -799,7 +799,7 @@ test('guardrails are turned on, changed and tried', async ({ page }) => {
 test('routes page creates, reorders, renames and deletes a route', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/models/', (route) => reply(route, {
     status: 'success', count: 2, current_model: 'small',
     models: ['small', 'big'].map((id) => ({ id, name: id, type: 'llm', status: 'loaded' })),
@@ -912,7 +912,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
     team_id: key === 'admin' ? null : 'team_1', team_name: key === 'admin' ? null : 'Support',
   });
   let csvUrl = '';
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/usage?**', (route) => {
     if (route.request().url().includes('format=csv')) {
       csvUrl = route.request().url();
@@ -950,7 +950,7 @@ test('usage page filters by key and downloads a CSV file', async ({ page }) => {
 test('servers page connects, edits and deletes a server', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   let servers: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
   await page.route('**/api/v1/servers', (route) => {
@@ -1035,7 +1035,7 @@ test('settings create and restore a backup', async ({ page }) => {
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   let instance = 'one';
   let restored: Record<string, unknown> = {};
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/config', (route) => reply(route, {
     status: 'success', instance_id: instance, port: 6930, restart_supported: true,
   }));
@@ -1047,7 +1047,7 @@ test('settings create and restore a backup', async ({ page }) => {
   await page.route('**/api/v1/backup/check', (route) => (
     route.request().postDataJSON().passphrase === 'several random words'
       ? reply(route, {
-        created_at: 1767225600, snapllm_version: '1.18.1',
+        created_at: 1767225600, snapllm_version: '1.19.0',
         parts: [{ name: 'settings', count: null }, { name: 'keys', count: 1 }, { name: 'usage', count: 5 }],
       })
       : reply(route, { error: { message: 'The passphrase is wrong, or the backup is damaged' } }, 400)));
@@ -1089,7 +1089,7 @@ test('servers page connects a cloud provider with prices and a budget', async ({
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   let servers: Array<Record<string, unknown>> = [];
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/config', (route) => reply(route, { status: 'success', cloud_providers: false }));
   await page.route('**/api/v1/servers', (route) => {
     if (route.request().method() === 'GET') return reply(route, { status: 'success', servers, https_supported: true });
@@ -1142,7 +1142,7 @@ test('a viewer sees monitoring pages but nothing to change', async ({ page }) =>
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   let role = 'viewer';
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/me', (route) => reply(route, { id: 'key_1', name: 'Wall screen', role }));
   await page.route('**/api/v1/routes', (route) => reply(route, {
     routes: [{ name: 'fast', mode: 'order', active_model: 'demo', models: [{ name: 'demo', loaded: true }] }],
@@ -1195,7 +1195,7 @@ test('a viewer sees monitoring pages but nothing to change', async ({ page }) =>
 
 test('a key gets a role, and limits only if they matter', async ({ page }) => {
   let sent: Record<string, unknown> = {};
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/keys', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { keys: [], key_required: true, server_date: '2026-01-30' } });
     sent = route.request().postDataJSON();
@@ -1218,7 +1218,7 @@ test('a key gets a role, and limits only if they matter', async ({ page }) => {
 
 test('people sign in with their account, and see why it did not work', async ({ page }) => {
   let signedIn = false;
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/auth/methods', (route) => route.fulfill({ json: { single_sign_on: { name: 'Google' } } }));
   await page.route('**/api/v1/me', (route) => (signedIn
     ? route.fulfill({ json: { id: 'person_1', name: 'ana@example.com', role: 'user', signed_in: true } })
@@ -1256,7 +1256,7 @@ test('single sign-on is set up, and a person is blocked', async ({ page }) => {
   let sent: Record<string, unknown> = {};
   let blocked = false;
   const scim = { enabled: false, url: 'https://ai.example.com/scim/v2', accounts: 0, last_request: null };
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/sign-on', (route) => {
     if (route.request().method() === 'POST') {
       sent = route.request().postDataJSON();
@@ -1328,7 +1328,7 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   let files: object[] = [];
   let loaded = false;
   let request: unknown;
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
   await page.route('**/api/v1/model-downloads/suggestions', (route) => route.fulfill({ json: SUGGESTIONS }));
   await page.route('**/api/v1/model-downloads', (route) => route.fulfill({
@@ -1380,7 +1380,7 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   let files: object[] = [];
   const started: unknown[] = [];
   const searches: (string | null)[] = [];
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
   await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({ json: { status: 'success', count: 0, current_model: null, models: [] } }));
   await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: files, total_memory_bytes: 16 * GB } }));
@@ -1475,7 +1475,7 @@ test('a model is downloaded with one click, or found by its name', async ({ page
 });
 
 test('without a model, a user is told whom to ask', async ({ page }) => {
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/me', (route) => route.fulfill({ json: { name: 'App', role: 'user' } }));
   await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({ json: { status: 'success', models: [], count: 0, current_model: null } }));
   await page.goto('/chat');
@@ -1495,7 +1495,7 @@ test('saved answers are set up, and answering again asks for a new one', async (
   let runtime: Record<string, unknown> = { save_replies: false, saved_replies_minutes: 60, saved_replies_mb: 64 };
   let replies = 3;
   const chats: { messages: { role: string; content: string }[]; wish?: string }[] = [];
-  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => reply(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/config', (route) => {
     if (route.request().method() === 'POST') runtime = { ...runtime, ...route.request().postDataJSON().runtime };
     return reply(route, { status: 'success', instance_id: 'one', port: 6930, updated_fields: [], ...runtime });
@@ -1562,7 +1562,7 @@ test('traces are set up, tested and turned off', async ({ page }) => {
     enabled: false, url: '', percent: 100, headers: [], headers_unreadable: false, sends_to: null, last_success: null, problem: null, waiting: 0, sent: 0, dropped: 0,
     https_supported: true,
   };
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/me', (route) => route.fulfill({ json: { id: 'admin', name: 'Admin', role: 'admin' } }));
   await page.route('**/api/v1/traces', (route) => {
     if (route.request().method() === 'POST') {
@@ -1611,7 +1611,7 @@ test('copies of the audit log are set up, tested and turned off', async ({ page 
     enabled: false, format: 'opentelemetry', url: '', headers: [], headers_unreadable: false, sends_to: null, last_success: null, problem: null,
     waiting: 0, sent: 0, lost: 0, https_supported: true,
   };
-  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/me', (route) => route.fulfill({ json: { id: 'admin', name: 'Admin', role } }));
   await page.route('**/api/v1/audit?*', (route) => route.fulfill({ json: { entries: [] } }));
   await page.route('**/api/v1/audit/forwarding', (route) => {

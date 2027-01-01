@@ -74,7 +74,7 @@ WORKDIR /app
 
 RUN groupadd --system snapllm \
     && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
-    && mkdir -p /workspace /models \
+    && mkdir -p /workspace /models /app/.config/snapllm \
     && chown -R snapllm:snapllm /app /workspace /models
 
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
