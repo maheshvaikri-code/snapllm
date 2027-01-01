@@ -190,31 +190,10 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
 
-  # Shows docker/README.md as the page on Docker Hub. The images are out by then, so a failure is only a warning.
+  # The images are out by then, so a failure is only a warning
   describe:
     needs: [prepare, publish-cpu, publish-cuda]
-    runs-on: ubuntu-latest
-    environment: docker-publish
-    steps:
-      - *image-name
-      - *checkout
-      - name: Update the page on Docker Hub
-        shell: bash
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          repository="${IMAGE#"$REGISTRY"/}"
-          export DOCKERHUB_USERNAME="${repository%%/*}"
-          update() {
-            token="$(jq -n '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}' \
-              | curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/auth/token | jq -er .access_token)" || return 1
-            echo "::add-mask::$token"
-            ( umask 077; echo "Authorization: Bearer $token" > "$RUNNER_TEMP/header" )
-            jq -n --rawfile page docker/README.md \
-              '{description: "Run AI models on your own computer, with a web UI and an OpenAI-compatible API", full_description: $page}' \
-              | curl -fsS -o /dev/null -X PATCH -H "@$RUNNER_TEMP/header" -H 'Content-Type: application/json' --data @- \
-                "https://hub.docker.com/v2/repositories/$repository/"
-          }
-          update || echo "::warning::The page on Docker Hub was not updated. Paste docker/README.md there, or give the token the right to change it."
-          rm -f "$RUNNER_TEMP/header"
+    uses: ./.github/workflows/docker-page.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit

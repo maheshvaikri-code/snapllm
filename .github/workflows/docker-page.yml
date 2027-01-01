@@ -1,0 +1,44 @@
+name: Update the Docker Hub page
+
+# Shows docker/README.md as the page on Docker Hub. docker-publish.yml does this after each release.
+# To correct the page in between, start it by hand on main.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment: docker-publish
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+      - name: Update the page on Docker Hub
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          DOCKERHUB_USERNAME="$(printf '%s' "$DOCKERHUB_USERNAME" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "Invalid Docker Hub username" >&2; exit 1; }
+          update() {
+            token="$(jq -n '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}' \
+              | curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/auth/token | jq -er .access_token)" || return 1
+            echo "::add-mask::$token"
+            ( umask 077; echo "Authorization: Bearer $token" > "$RUNNER_TEMP/header" )
+            jq -n --rawfile page docker/README.md \
+              '{description: "Run AI models on your own computer, with a web UI and an OpenAI-compatible API", full_description: $page}' \
+              | curl -fsS -o /dev/null -X PATCH -H "@$RUNNER_TEMP/header" -H 'Content-Type: application/json' --data @- \
+                "https://hub.docker.com/v2/repositories/$DOCKERHUB_USERNAME/snapllm/"
+          }
+          update || echo "::warning::The page on Docker Hub was not updated. Paste docker/README.md there, or give the token the right to change it."
+          rm -f "$RUNNER_TEMP/header"

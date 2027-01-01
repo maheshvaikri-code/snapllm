@@ -1,17 +1,49 @@
+![SnapLLM](https://raw.githubusercontent.com/maheshvaikri-code/snapllm/main/logo_files/SnapLLM_Small_transparent_320x103.png)
+
 # SnapLLM
+
+[![Release](https://img.shields.io/github/v/release/maheshvaikri-code/snapllm?label=release&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/ci.yml)
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/codeql.yml?branch=main&label=CodeQL&style=flat-square)](https://github.com/maheshvaikri-code/snapllm/actions/workflows/codeql.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/maheshvaikri/snapllm?style=flat-square)](https://hub.docker.com/r/maheshvaikri/snapllm)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/LICENSE)
+[![Stars](https://img.shields.io/github/stars/maheshvaikri-code/snapllm?style=flat-square)](https://github.com/maheshvaikri-code/snapllm)
+
+[![NVIDIA: CUDA](https://img.shields.io/badge/NVIDIA-CUDA_12-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#nvidia-gpus)
+[![AMD: Vulkan or ROCm](https://img.shields.io/badge/AMD-Vulkan_%7C_ROCm-ED1C24?style=flat-square&logo=amd&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel)
+[![Intel: Vulkan](https://img.shields.io/badge/Intel-Vulkan-0071C5?style=flat-square&logo=intel&logoColor=white)](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel)
+[![Apple Silicon: Metal](https://img.shields.io/badge/Apple_Silicon-Metal-555555?style=flat-square&logo=apple&logoColor=white)](https://github.com/maheshvaikri-code/snapllm/blob/main/QUICKSTART.md#opening-it-on-a-mac)
+
+[![Windows, Linux and macOS](https://img.shields.io/badge/runs_on-Windows_%7C_Linux_%7C_macOS-informational?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/releases)
+[![Docker: amd64 and arm64](https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://hub.docker.com/r/maheshvaikri/snapllm)
+[![API: OpenAI and Anthropic](https://img.shields.io/badge/API-OpenAI_%7C_Anthropic-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm#api-reference)
+[![Tools: MCP](https://img.shields.io/badge/tools-MCP-8A2BE2?style=flat-square)](https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md#tools-from-mcp-servers)
+[![llama.cpp b13666](https://img.shields.io/badge/llama.cpp-b13666-orange?style=flat-square)](https://github.com/ggml-org/llama.cpp)
 
 **Run AI models on your own computer or server, with a web UI and an API that works with apps made for OpenAI and Anthropic.**
 
-- **Private:** chats stay on your computer. Cloud providers are off until you allow them.
-- **Easy to start:** SnapLLM suggests models that fit your hardware, and downloads them with one click.
-- **More than chat:** ask about documents and pictures, create images, and turn speech into text.
-- **Ready for teams:** API keys with limits, single sign-on, usage and costs, and an audit log.
+**Private.** Chats stay on your computer. Cloud providers are off until you allow them.
 
 [Source code](https://github.com/maheshvaikri-code/snapllm) ·
 [Documentation](https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md) ·
 [Demo videos](#demo-videos) ·
 [Changes](https://github.com/maheshvaikri-code/snapllm/blob/main/CHANGELOG.md) ·
 [Report a problem](https://github.com/maheshvaikri-code/snapllm/issues)
+
+## What you can do
+
+| Goal | With SnapLLM |
+|---|---|
+| **Start easily** | SnapLLM suggests models that fit your hardware, and downloads them from Hugging Face with one click |
+| **Chat and documents** | Ask about PDF, Word, web and text files, and about pictures. Answers name the pages they are based on |
+| **Pictures and speech** | Create pictures, turn recordings into text or subtitles, and have texts read aloud |
+| **Connect your apps** | Works with apps made for OpenAI and Anthropic, and with tools from MCP servers. Embeddings, ranking, batches and JSON that fits a schema |
+| **Use several servers** | One address for local models, vLLM, SGLang, Ollama, other SnapLLM servers and cloud providers. Routes choose by order, load, price, speed or percent |
+| **Work as a team** | API keys with roles, limits and budgets, single sign-on, usage and costs, alerts, guardrails and an audit log |
+| **Run it safely** | HTTPS, encrypted documents and backups, metrics for Prometheus and traces for OpenTelemetry |
+
+**Models:** Llama, Qwen, Gemma, Mistral, Phi, DeepSeek and other GGUF models. Stable Diffusion 1.5, SDXL, SD3 and FLUX for pictures.
+Qwen3-ASR, Qwen3-TTS and Soprano for speech.
 
 ## Which image?
 
@@ -20,9 +52,21 @@
 | `1.19.0`, `latest` | Any computer, without a GPU | Intel/AMD (`amd64`) and ARM (`arm64`) |
 | `1.19.0-cuda`, `cuda` | NVIDIA GPUs | Intel/AMD (`amd64`) |
 
-- **Mac:** Docker cannot use the Apple GPU. The [Mac download](https://github.com/maheshvaikri-code/snapllm/releases) is much faster.
-- **GPUs of AMD and Intel:** use the [Vulkan download](https://github.com/maheshvaikri-code/snapllm/releases).
-- **ARM:** needs ARMv8.2 with dot product support, such as AWS Graviton2 or later, or Raspberry Pi 5.
+The ARM image needs ARMv8.2 with dot product support, such as AWS Graviton2 or later, or Raspberry Pi 5.
+
+### Which one for my graphics card?
+
+| Your hardware | Best choice | In Docker |
+|---|---|---|
+| **NVIDIA** (GTX 10 or later) | CUDA | `1.19.0-cuda`, see [With an NVIDIA GPU](#with-an-nvidia-gpu) |
+| **AMD** on Linux | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases), without Docker | Build the ROCm image, see [With an AMD GPU](#with-an-amd-gpu) |
+| **AMD** on Windows | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases) | CPU only |
+| **Intel** Arc and graphics in the processor | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases) | CPU only |
+| **Apple Silicon** | Mac [download](https://github.com/maheshvaikri-code/snapllm/releases), with Metal | CPU only, because Docker on a Mac cannot use the GPU |
+| **No graphics card** | The normal image | `1.19.0` |
+
+CUDA, Vulkan and ROCm are made and checked on GitHub, which has no such graphics cards. SnapLLM 1.19.0 was not tried on real cards of
+AMD and Intel, and its NVIDIA image not yet either. [Tell us](https://github.com/maheshvaikri-code/snapllm/issues) how it runs on yours.
 
 Use a version number instead of `latest`, so that SnapLLM only changes when you want it.
 
@@ -66,6 +110,29 @@ docker run -d --name snapllm --restart unless-stopped --gpus all \
 ```
 
 The **Metrics** page shows whether SnapLLM found the GPU, and what to do if not.
+
+## With an AMD GPU
+
+There is no finished image for AMD. On Linux with the `amdgpu` driver, build one with ROCm from the source code, and start it:
+
+```bash
+docker build -t snapllm:1.19.0-rocm -f Dockerfile.rocm https://github.com/maheshvaikri-code/snapllm.git#v1.19.0
+```
+
+```bash
+docker run -d --name snapllm --restart unless-stopped \
+  --device /dev/kfd --device /dev/dri \
+  --group-add $(getent group render | cut -d: -f3) \
+  -p 127.0.0.1:6930:6930 \
+  -v snapllm-models:/models \
+  -v snapllm-data:/workspace \
+  -v snapllm-config:/app/.config/snapllm \
+  snapllm:1.19.0-rocm
+```
+
+It is built for Radeon RX 6800/6900 (`gfx1030`), RX 7000, RX 9000 and the graphics of Ryzen AI 300 processors. The
+[Vulkan download](https://github.com/maheshvaikri-code/snapllm/releases) works on more cards and needs only the graphics driver, so try it first. More in
+[GPUs of AMD and Intel](https://github.com/maheshvaikri-code/snapllm#gpus-of-amd-and-intel).
 
 ## With Docker Compose
 

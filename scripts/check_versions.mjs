@@ -46,6 +46,8 @@ const versionedText = {
     `maheshvaikri/snapllm:${expected}-cuda\n`,
     `| \`${expected}\`, \`latest\``,
     `image: maheshvaikri/snapllm:${expected} `,
+    `snapllm.git#v${expected}\n`,
+    `snapllm:${expected}-rocm\n`,
   ],
   'README.md': [`maheshvaikri/snapllm:${expected}\n`],
   'docs/openapi.json': [`"version": "${expected}"`],
