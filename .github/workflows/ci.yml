@@ -510,6 +510,8 @@ jobs:
         run: |
           node scripts/third_party.mjs --check
           node scripts/third_party.mjs --sbom "$RUNNER_TEMP/sbom.cdx.json"
+          # Without these, actions/attest does not sign it, and a release stops at its last step
+          jq -e '.bomFormat == "CycloneDX" and .specVersion and (.serialNumber | test("^urn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$RUNNER_TEMP/sbom.cdx.json"
       - name: Version consistency
         working-directory: ${{ github.workspace }}
         run: node scripts/check_versions.mjs

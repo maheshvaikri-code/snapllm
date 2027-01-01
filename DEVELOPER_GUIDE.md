@@ -3074,6 +3074,14 @@ cmake --build build_cuda -j 4
   for Windows and Linux and for all GPU generations, and publishes nothing. The page of the run shows their size and how long they took. The files are at its
   bottom for 7 days, for people who are signed in, with `test` and the commit in their names. The button appears once the workflow is on `main`.
 
+## Publishing the Downloads
+
+A release tag such as `v1.19.0` starts `.github/workflows/release.yml`. It builds the downloads, which takes more than two hours with CUDA, signs them
+and creates the release.
+
+If all downloads were built but publishing failed, correct the cause on `main`. Then start Release under Actions on `main`, with the tag and the number
+of the failed run. It publishes the downloads of that run, and only if they carry its signature for the commit of the tag. GitHub keeps them for one day.
+
 ## Publishing the Docker Images
 
 A release tag such as `v1.19.0` starts `.github/workflows/docker-publish.yml`. It publishes the CPU image as `<version>` and `latest`, and
