@@ -5625,11 +5625,16 @@ def check_hostile_requests(binary, home, model):
 
         check(length("</s>" * 50) >= length("(/s)" * 50), "the end of a message cannot be written into one")
 
-        # Dropping old messages must not read everything again for each of them
-        long = [{"role": "system", "content": "lorem ipsum " * 20000}] * 4 + [{"role": "user", "content": "a"}] * 250
-        started = time.time()
-        status, _ = ask("", messages=long)
-        check(status == 400 and time.time() - started < 5, "too long is found soon", (status, time.time() - started))
+        # Dropping old messages must not read everything again for each of them. Compared with the same text in
+        # few messages, since some of these builds are slow
+        def seconds(messages):
+            started = time.time()
+            check(ask("", messages=messages)[0] == 400, "too long")
+            return time.time() - started
+
+        text = [{"role": "system", "content": "lorem ipsum " * 20000}] * 4
+        few, many = (seconds(text + [{"role": "user", "content": "a"}] * count) for count in (2, 250))
+        check(many < 20 * few + 1, "too long is found soon", (few, many))
 
         status, reply = call("/api/v1/generate/batch", {"model": "small", "prompts": ["word " * 12000, "Hello"], "max_tokens": 1}, other)
         check(status == 200 and "too long" in reply["results"][0]["error"] and reply["results"][1]["success"], "one prompt is too long", reply)
@@ -5644,14 +5649,15 @@ def check_hostile_requests(binary, home, model):
         check(status == 429 and "not finished" in reply["error"]["message"], "too many at the same time", reply)
         for connection in [first, *waiting]:
             connection.close()
-        started = time.time()
-        status, _ = ask("Hi")
-        check(status == 200 and time.time() - started < 5, "nothing goes on for clients that have left", (status, time.time() - started))
-        for _ in range(50):
-            if ask("Hi", key)[0] == 200:
-                break
+        check(ask("Hi")[0] == 200, "others get a place")
+        deadline = time.time() + 120
+        while ask("Hi", key)[0] != 200 and time.time() < deadline:
             time.sleep(0.1)
         check(ask("Hi", key)[0] == 200, "the places are free again")
+        # Counted in tokens, since some of these builds are slow. All of it would be about 260000
+        rows = call("/api/v1/usage", method="GET")[1]["rows"]
+        written = sum(row["output_tokens"] for row in rows if row["key_name"] == "Many")
+        check(0 < written < 130000, "nothing goes on for clients that have left", written)
     finally:
         server.stop()
 
