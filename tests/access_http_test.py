@@ -5925,7 +5925,9 @@ def check_model_downloads(binary, home):
         hub.go_on.set()
         server = begin()
         check(finish("slow.gguf")["state"] == "done" and (models / "slow.gguf").read_bytes() == hub.files["slow.gguf"], "after a restart")
-        check([headers.get("Range") for path, headers in hub.requests if path.startswith("/cdn/slow.gguf")][-1] == f"bytes={half}-", "from its middle")
+        # Windows ends the server at once, so its last few kilobytes were not written yet
+        asked = [headers.get("Range") or "bytes=0-" for path, headers in hub.requests if path.startswith("/cdn/slow.gguf")][-1]
+        check(half - 100000 < int(asked[6:-1]) <= half, "from its middle", (asked, half))
 
         log = [(e["action"], e["target"], e["status"]) for e in server.call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
         for entry in (("model.download", "org/tiny good.gguf", 202), ("model.download_remove", "org/tiny slow.gguf", 200)):
