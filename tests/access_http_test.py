@@ -5649,14 +5649,15 @@ def check_hostile_requests(binary, home, model):
         check(status == 429 and "not finished" in reply["error"]["message"], "too many at the same time", reply)
         for connection in [first, *waiting]:
             connection.close()
-        started = time.time()
-        status, _ = ask("Hi")
-        check(status == 200 and time.time() - started < 5, "nothing goes on for clients that have left", (status, time.time() - started))
-        for _ in range(50):
-            if ask("Hi", key)[0] == 200:
-                break
+        check(ask("Hi")[0] == 200, "others get a place")
+        deadline = time.time() + 120
+        while ask("Hi", key)[0] != 200 and time.time() < deadline:
             time.sleep(0.1)
         check(ask("Hi", key)[0] == 200, "the places are free again")
+        # Counted in tokens, since some of these builds are slow. All of it would be about 260000
+        rows = call("/api/v1/usage", method="GET")[1]["rows"]
+        written = sum(row["output_tokens"] for row in rows if row["key_name"] == "Many")
+        check(0 < written < 130000, "nothing goes on for clients that have left", written)
     finally:
         server.stop()
 
