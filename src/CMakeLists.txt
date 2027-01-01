@@ -744,12 +744,14 @@ if(BUILD_TESTING)
     # Named keys, limits and usage through a real server; needs no model
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
-        add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
-        set_tests_properties(access_http PROPERTIES TIMEOUT 420)  # Takes 1 minute, but 3 on small computers
+        foreach(part basics limits features servers)
+            add_test(NAME access_http_${part} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli> --part ${part})
+            set_tests_properties(access_http_${part} PROPERTIES TIMEOUT 420)  # Each takes much less, also on small computers
+        endforeach()
         # Both compute with a model on all cores. At the same time, their threads block each other
         # and each takes several times as long.
-        set_tests_properties(access_http context_model PROPERTIES RESOURCE_LOCK inference)
+        set_tests_properties(access_http_basics context_model PROPERTIES RESOURCE_LOCK inference)
     endif()
 
     add_executable(snapllm_prefetch_engine_test

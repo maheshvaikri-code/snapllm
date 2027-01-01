@@ -6120,78 +6120,93 @@ def check_upgrades(binary, home):
         server.stop()
 
 
+# Without a model, each can run on its own: access_http_test.py <snapllm> --part limits
+PARTS = ("basics", "limits", "features", "servers")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
-    model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    part = sys.argv[3] if len(sys.argv) == 4 and sys.argv[2] == "--part" else None
+    if part not in (None, *PARTS):
+        sys.exit("The parts are " + ", ".join(PARTS))
+    model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 and not part else None
+
+    def wanted(name):
+        return part in (None, name)
+
     home = pathlib.Path(tempfile.mkdtemp(prefix="snapllm-access-"))
     workspace = home / "workspace"
     (workspace / "models").mkdir(parents=True)
     try:
-        server = Server(binary, home, workspace, ADMIN)
-        try:
-            check_access(server)
-            check_routes(server)
-            check_teams(server)
-            check_hardening(server)
-            check_roles(server)
-            check_documented_roles(server)
+        if wanted("basics"):
+            server = Server(binary, home, workspace, ADMIN)
+            try:
+                check_access(server)
+                check_routes(server)
+                check_teams(server)
+                check_hardening(server)
+                check_roles(server)
+                check_documented_roles(server)
+                if model:
+                    local = workspace / "models" / "small.gguf"
+                    shutil.copyfile(model, local)
+                    rows, working_key = check_accounting(server, local)
+            finally:
+                server.stop()
+            gpu = os.environ.get("SNAPLLM_TEST_GPU")    # Or all of this could pass on the CPU without a word
+            if model and gpu:
+                log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
+                check(f"using device {gpu} " in log and re.search(r"offloaded (\d+)/\1 layers to GPU", log), "the model runs on " + gpu)
+            hybrid_home = home / "hybrid"
+            (hybrid_home / "workspace" / "models").mkdir(parents=True)
+            server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)
+            try:
+                check_hybrid_model(server, hybrid_home / "workspace" / "models")
+            finally:
+                server.stop()
             if model:
-                local = workspace / "models" / "small.gguf"
-                shutil.copyfile(model, local)
-                rows, working_key = check_accounting(server, local)
-        finally:
-            server.stop()
-        gpu = os.environ.get("SNAPLLM_TEST_GPU")    # Or all of this could pass on the CPU without a word
-        if model and gpu:
-            log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
-            check(f"using device {gpu} " in log and re.search(r"offloaded (\d+)/\1 layers to GPU", log), "the model runs on " + gpu)
-        hybrid_home = home / "hybrid"
-        (hybrid_home / "workspace" / "models").mkdir(parents=True)
-        server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)
-        try:
-            check_hybrid_model(server, hybrid_home / "workspace" / "models")
-        finally:
-            server.stop()
-        if model:
-            check_orderly_stop(binary, home / "stopping", workspace, local)
-        check_key_sharing(binary, home)
-        check_upgrades(binary, home)
-        check_log_floods(binary, home, model)
-        check_hostile_requests(binary, home, model)
-        check_slow_servers(binary, home)
-        check_model_downloads(binary, home)
-        if os.name != "nt":
-            check_start_safety(binary, home)
-        check_first_start(binary, home)
-        check_alerts(binary, home)
-        check_traces(binary, home)
-        check_audit_forwarding(binary, home)
-        check_start_and_stop(binary, home)
-        check_https(binary, home)
-        check_guardrails(binary, home)
-        check_speech(binary, home)
-        check_tool_servers(binary, home)
-        check_saved_replies(binary, home, model)
-        if model:
-            check_gpu_options(binary, home, model)
-        check_pictures(binary, home, model)
-        check_batches(binary, home, model)
-        check_key_access(binary, home)
-        check_completions(binary, home)
-        other_home = home / "servers"
-        other_home.mkdir()
-        server = Server(binary, other_home, other_home / "workspace", ADMIN)
-        try:
-            check_servers(server)
-            check_remote_embeddings(server)
-            check_sharing(server)
-            check_price_and_speed(server)
-            check_split(server)
-            check_cloud(server)
-            check_sign_on(server)
-            check_backup(server, other_home)
-        finally:
-            server.stop()
+                check_orderly_stop(binary, home / "stopping", workspace, local)
+        if wanted("limits"):
+            check_key_sharing(binary, home)
+            check_upgrades(binary, home)
+            check_log_floods(binary, home, model)
+            check_hostile_requests(binary, home, model)
+            check_slow_servers(binary, home)
+            check_model_downloads(binary, home)
+            if os.name != "nt":
+                check_start_safety(binary, home)
+            check_first_start(binary, home)
+            check_alerts(binary, home)
+            check_traces(binary, home)
+            check_audit_forwarding(binary, home)
+        if wanted("features"):
+            check_start_and_stop(binary, home)
+            check_guardrails(binary, home)
+            check_speech(binary, home)
+            check_tool_servers(binary, home)
+            check_saved_replies(binary, home, model)
+            if model:
+                check_gpu_options(binary, home, model)
+            check_pictures(binary, home, model)
+            check_batches(binary, home, model)
+            check_key_access(binary, home)
+            check_completions(binary, home)
+        if wanted("servers"):
+            check_https(binary, home)
+            other_home = home / "servers"
+            other_home.mkdir()
+            server = Server(binary, other_home, other_home / "workspace", ADMIN)
+            try:
+                check_servers(server)
+                check_remote_embeddings(server)
+                check_sharing(server)
+                check_price_and_speed(server)
+                check_split(server)
+                check_cloud(server)
+                check_sign_on(server)
+                check_backup(server, other_home)
+            finally:
+                server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
               b"box-secret" not in stored and b"cloud-secret" not in stored and
@@ -6224,33 +6239,34 @@ def main():
             finally:
                 server.stop()
 
-        # Without an admin key any program on this computer has full access,
-        # whatever key it sends, but a named key keeps its limits.
-        server = Server(binary, home, workspace, None)
-        try:
-            check(server.call("GET", "/api/v1/keys")[0] == 200, "local without key")
-            check(server.call("GET", "/api/v1/keys", key="sk-anything")[0] == 200, "local with made-up key")
-            if model:
-                check_documents_again(server, *collection, workspace)
-            check(server.call("GET", "/api/v1/keys")[1]["key_required"] is False, "key not required")
-            _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Dee"})
-            check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")
-            server.call("DELETE", "/api/v1/keys/" + made["key"]["id"])
-            check(server.call("GET", "/v1/models", key=made["api_key"])[0] == 401, "deleted key locally")
-            before = server.call("GET", "/api/v1/config")[1]
-            if before["restart_supported"]:
-                started = time.time()
-                check(server.call("POST", "/api/v1/server/restart")[0] == 202, "restart")
-                after = before
-                while after["instance_id"] == before["instance_id"] and time.time() - started < 30:
-                    time.sleep(0.2)
-                    try:
-                        after = server.call("GET", "/api/v1/config")[1]
-                    except OSError:
-                        pass  # Between the two servers
-                check(after["instance_id"] != before["instance_id"], "back after a restart")
-        finally:
-            server.stop()
+        if wanted("basics"):
+            # Without an admin key any program on this computer has full access,
+            # whatever key it sends, but a named key keeps its limits.
+            server = Server(binary, home, workspace, None)
+            try:
+                check(server.call("GET", "/api/v1/keys")[0] == 200, "local without key")
+                check(server.call("GET", "/api/v1/keys", key="sk-anything")[0] == 200, "local with made-up key")
+                if model:
+                    check_documents_again(server, *collection, workspace)
+                check(server.call("GET", "/api/v1/keys")[1]["key_required"] is False, "key not required")
+                _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Dee"})
+                check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")
+                server.call("DELETE", "/api/v1/keys/" + made["key"]["id"])
+                check(server.call("GET", "/v1/models", key=made["api_key"])[0] == 401, "deleted key locally")
+                before = server.call("GET", "/api/v1/config")[1]
+                if before["restart_supported"]:
+                    started = time.time()
+                    check(server.call("POST", "/api/v1/server/restart")[0] == 202, "restart")
+                    after = before
+                    while after["instance_id"] == before["instance_id"] and time.time() - started < 30:
+                        time.sleep(0.2)
+                        try:
+                            after = server.call("GET", "/api/v1/config")[1]
+                        except OSError:
+                            pass  # Between the two servers
+                    check(after["instance_id"] != before["instance_id"], "back after a restart")
+            finally:
+                server.stop()
         if model:
             # Image and vision models are too large for this test
             documented.check_unanswered({
