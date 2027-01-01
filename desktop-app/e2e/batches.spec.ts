@@ -9,7 +9,7 @@ const job = (more = {}) => ({
 });
 
 async function connect(page: Page, role: string) {
-  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.18.1' }));
+  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.19.0' }));
   await page.route('**/api/v1/me', (route) => json(route, { id: 'x', name: 'Ann', role }));
   await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => json(route, {
     status: 'success', count: 2, current_model: 'tiny',

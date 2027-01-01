@@ -415,7 +415,7 @@ void check_copies(const fs::path& folder) {
 
 /// Files in tests/saved_data must stay readable for ever.
 void check_saved_data(const fs::path& folder) {
-    const fs::path saved = fs::path(SNAPLLM_SAVED_DATA) / "next";
+    const fs::path saved = fs::path(SNAPLLM_SAVED_DATA) / "1.19.0";
     fs::copy(saved, folder, fs::copy_options::recursive);
     encryption::SecretBox secrets(folder);
     const std::string api_key = "snapllm_e9fac6f51800847a188ea8352058164a8f9d6de0fe31c4ff331979031b0a1075";
@@ -439,7 +439,7 @@ void check_saved_data(const fs::path& folder) {
 
 /// The same for the formats with teams.
 void check_saved_teams(const fs::path& folder) {
-    fs::copy(fs::path(SNAPLLM_SAVED_DATA) / "next-teams", folder, fs::copy_options::recursive);
+    fs::copy(fs::path(SNAPLLM_SAVED_DATA) / "1.19.0-teams", folder, fs::copy_options::recursive);
     const ApiKeyStore keys(folder / "keys.json");
     const auto app = keys.find("snapllm_c1b5e617be5acaffabba4de473a175728ed8cc76e6ec8e8c8c78731fa0df83c4");
     const auto team = app ? keys.team(app->limits.team) : std::nullopt;

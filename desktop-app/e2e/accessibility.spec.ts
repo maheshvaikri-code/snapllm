@@ -13,7 +13,7 @@ async function connect(page: Page, theme: 'light' | 'dark' = 'light') {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
   const none = { requests: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, failed_requests: 0 };
   const replies: Array<[RegExp, object]> = [
-    [/\/health$/, { status: 'ok', version: '1.18.1' }],
+    [/\/health$/, { status: 'ok', version: '1.19.0' }],
     [/\/api\/v1\/me$/, { id: 'admin', name: 'Admin', role: 'admin', signed_in: true, personal_keys: true }],
     [/\/api\/v1\/config$/, { status: 'success', default_models_path: '/models', workspace_root: '/workspace', auth: { required: false }, scheduler: {} }],
     [/\/api\/v1\/models\/(\?.*)?$/, {

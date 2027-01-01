@@ -86,9 +86,8 @@ flowchart LR
 Chats stay on your computer unless you connect another server. Cloud providers are off
 until an admin allows them.
 
-> **Which version has what?** This page describes the `main` branch. Features marked
-> **(new)** are not in the 1.18.1 downloads and images yet. To use them, build from
-> source or with Docker Compose, as described under [Installation](#installation).
+> **Coming from 1.18?** Most of the features below are new in 1.19.0. See the
+> [changelog](CHANGELOG.md) and [what to know before upgrading](docs/UPGRADING.md).
 
 ---
 
@@ -98,73 +97,73 @@ until an admin allows them.
 
 | Feature | What it does |
 |---------|--------------|
-| **For everybody** (new) | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
-| **Easy first start** (new) | One click downloads a model that fits your computer, another one loads it |
-| **Models for your computer** (new) | SnapLLM looks at your graphics card, memory and disk, and suggests models with the speed to expect. The same advice is next to each file from Hugging Face. [Details](DEVELOPER_GUIDE.md#models-for-this-computer) |
-| **Model downloads** (new) | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. [Details](DEVELOPER_GUIDE.md#downloading-models) |
-| **Ask your documents** (new) | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
+| **For everybody** | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
+| **Easy first start** | One click downloads a model that fits your computer, another one loads it |
+| **Models for your computer** | SnapLLM looks at your graphics card, memory and disk, and suggests models with the speed to expect. The same advice is next to each file from Hugging Face. [Details](DEVELOPER_GUIDE.md#models-for-this-computer) |
+| **Model downloads** | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. [Details](DEVELOPER_GUIDE.md#downloading-models) |
+| **Ask your documents** | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
-| **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
-| **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba (new) |
-| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan (new) or ROCm (new, AMD on Linux), Apple Silicon with Metal, or the CPU. SnapLLM asks the GPU how much memory is free, and the Metrics page shows it. A chat model that does not fit runs partly on the CPU |
+| **Several chats at once** | Chats with the same model are computed together, 4 by default |
+| **Conversations stay in memory** | A follow-up reads only the new message. Several conversations per model, and also with Qwen3.5, LFM2 and Mamba |
+| **Uses your hardware** | NVIDIA GPUs with CUDA, GPUs of AMD and Intel with Vulkan or ROCm (AMD on Linux), Apple Silicon with Metal, or the CPU. SnapLLM asks the GPU how much memory is free, and the Metrics page shows it. A chat model that does not fit runs partly on the CPU |
 | **Long documents** | Read a document once, save it, and ask about it later, even after a restart |
 | **Text, vision, images** | GGUF chat models, vision models, and Stable Diffusion |
-| **Pictures in chats** (new) | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
-| **Speech** (new) | Record something or choose a sound file, and a model writes it down, also as subtitles. Another one reads texts aloud. [Details](DEVELOPER_GUIDE.md#speech-api) |
+| **Pictures in chats** | Paste or drop a picture into a chat and ask about it. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
+| **Speech** | Record something or choose a sound file, and a model writes it down, also as subtitles. Another one reads texts aloud. [Details](DEVELOPER_GUIDE.md#speech-api) |
 
 ### Working with apps
 
 | Feature | What it does |
 |---------|--------------|
-| **Tools for models** (new) | Connect MCP servers for files, calendars or databases. In Chat you allow each call; programs such as Claude Code use one address for all tools. [Details](DEVELOPER_GUIDE.md#tools-from-mcp-servers) |
-| **Large files in the background** (new) | Up to 50,000 requests in one file, answered while nobody chats, also after a restart. Works like the Batch API of OpenAI, with local models, connected servers and allowed providers. [Details](DEVELOPER_GUIDE.md#batches) |
-| **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` (new) |
-| **Responses API** (new) | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
-| **Suggestions for editors** (new) | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
-| **Pictures for OpenAI apps** (new) | `/v1/images/generations` creates pictures with your own image models. [Details](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
-| **Questions about pictures** (new) | Apps send pictures in the format of OpenAI or Anthropic, to a vision model here or on a connected server. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
-| **Speech for OpenAI apps** (new) | `/v1/audio/transcriptions` and `/v1/audio/speech`, with models on this computer or on connected servers. [Details](DEVELOPER_GUIDE.md#speech-api) |
-| **Guaranteed JSON** (new) | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
-| **Document search** (new) | Programs can fill and search collections too, or add one to a chat with `collection` |
-| **Embeddings** (new) | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
-| **Faster repeated text** (new) | Changed code, quotes and JSON are written several words at a time, up to 4 times as fast in our test. [Details](DEVELOPER_GUIDE.md#writing-repeated-text-faster) |
-| **Saved answers** (new) | The same request again gets the same answer at once, without costs. Off at first, and separate for each API key. [Details](DEVELOPER_GUIDE.md#saved-answers) |
-| **Ranking** (new) | `/v1/rerank` sorts texts by how well they answer a question, in the format of Cohere and Jina. [Details](DEVELOPER_GUIDE.md#ranking) |
-| **API description** (new) | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
-| **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming (new) |
-| **Routes** (new) | A name such as `fast` stands for a list of models. If one fails, the next one answers |
-| **Cheapest or fastest** (new) | A route picks the model with the lowest price, or the one with the quickest replies lately. SnapLLM measures them itself. [Details](DEVELOPER_GUIDE.md#model-routes) |
-| **Trying a new model** (new) | A route splits new conversations by percent, for example 90% to your current model and 10% to a new one. A conversation stays with its model. [Details](DEVELOPER_GUIDE.md#trying-a-new-model) |
-| **Sharing load** (new) | A route spreads chats over several servers and keeps each conversation where it is in memory |
-| **Other servers** (new) | Models of vLLM, SGLang, Ollama or another SnapLLM as `server/model` |
-| **Cloud providers** (new) | Paid models with prices, monthly budgets, and a permission for each key |
+| **Tools for models** | Connect MCP servers for files, calendars or databases. In Chat you allow each call; programs such as Claude Code use one address for all tools. [Details](DEVELOPER_GUIDE.md#tools-from-mcp-servers) |
+| **Large files in the background** | Up to 50,000 requests in one file, answered while nobody chats, also after a restart. Works like the Batch API of OpenAI, with local models, connected servers and allowed providers. [Details](DEVELOPER_GUIDE.md#batches) |
+| **OpenAI API** | `/v1/chat/completions` with streaming. Tool calls, `stop` and `max_completion_tokens` |
+| **Responses API** | `/v1/responses`, the newer format of OpenAI, with streaming, reasoning, tools and JSON. [Details](DEVELOPER_GUIDE.md#responses-api) |
+| **Suggestions for editors** | `/v1/completions` goes on with a text, or fills the gap at the cursor with a code model. [Details](DEVELOPER_GUIDE.md#completions-for-editors) |
+| **Pictures for OpenAI apps** | `/v1/images/generations` creates pictures with your own image models. [Details](DEVELOPER_GUIDE.md#pictures-for-openai-apps) |
+| **Questions about pictures** | Apps send pictures in the format of OpenAI or Anthropic, to a vision model here or on a connected server. [Details](DEVELOPER_GUIDE.md#pictures-in-chats) |
+| **Speech for OpenAI apps** | `/v1/audio/transcriptions` and `/v1/audio/speech`, with models on this computer or on connected servers. [Details](DEVELOPER_GUIDE.md#speech-api) |
+| **Guaranteed JSON** | With a JSON schema, a local model can only write answers that fit it. Required tool calls work the same way. [Details](DEVELOPER_GUIDE.md#json-answers) |
+| **Document search** | Programs can fill and search collections too, or add one to a chat with `collection` |
+| **Embeddings** | `/v1/embeddings` turns texts into vectors, so that a program can search documents by meaning. [Details](DEVELOPER_GUIDE.md#embeddings) |
+| **Faster repeated text** | Changed code, quotes and JSON are written several words at a time, up to 4 times as fast in our test. [Details](DEVELOPER_GUIDE.md#writing-repeated-text-faster) |
+| **Saved answers** | The same request again gets the same answer at once, without costs. Off at first, and separate for each API key. [Details](DEVELOPER_GUIDE.md#saved-answers) |
+| **Ranking** | `/v1/rerank` sorts texts by how well they answer a question, in the format of Cohere and Jina. [Details](DEVELOPER_GUIDE.md#ranking) |
+| **API description** | An [OpenAPI file](docs/openapi.json) for Postman, client generators and other tools. Tests compare it with the real replies |
+| **Anthropic API** | `/v1/messages`, also for Claude Code. Separate blocks for tools and thinking when streaming |
+| **Routes** | A name such as `fast` stands for a list of models. If one fails, the next one answers |
+| **Cheapest or fastest** | A route picks the model with the lowest price, or the one with the quickest replies lately. SnapLLM measures them itself. [Details](DEVELOPER_GUIDE.md#model-routes) |
+| **Trying a new model** | A route splits new conversations by percent, for example 90% to your current model and 10% to a new one. A conversation stays with its model. [Details](DEVELOPER_GUIDE.md#trying-a-new-model) |
+| **Sharing load** | A route spreads chats over several servers and keeps each conversation where it is in memory |
+| **Other servers** | Models of vLLM, SGLang, Ollama or another SnapLLM as `server/model` |
+| **Cloud providers** | Paid models with prices, monthly budgets, and a permission for each key |
 
 ### Security and operation
 
 | Feature | What it does |
 |---------|--------------|
-| **Control over tools** (new) | Nothing is allowed at first. A tool whose description changes pauses until an admin has seen it. Permissions for each key and team, and an entry in the audit log for each call |
-| **Teams** (new) | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
-| **Guardrails** (new) | Masks API keys, card numbers, email addresses or your own words before a model in the cloud gets a request, or refuses it. [Details](DEVELOPER_GUIDE.md#guardrails) |
-| **Alerts** (new) | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
-| **API keys with roles** (new) | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
-| **Keys that end** (new) | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
-| **Single sign-on** (new) | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
-| **Access ends at once** (new) | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions and personal keys, and their batches wait. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
-| **Personal keys** (new) | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
-| **Token economics** (new) | The Dashboard shows the last 30 days: tokens, cloud costs with a forecast, the most expensive models and keys, and what your own models save compared with a price you enter |
-| **Usage report** (new) | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
-| **Audit log** (new) | Who changed what, and attempts with wrong keys. Search it, export it as CSV, and check whether somebody changed the log itself. [Details](DEVELOPER_GUIDE.md#audit-log) |
-| **Copies of the audit log** (new) | Each new entry goes to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry or your own program. While that is away, entries wait, also over a restart. [Details](DEVELOPER_GUIDE.md#copies-in-another-place) |
-| **Monitoring** (new) | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
-| **Traces** (new) | Jaeger, Grafana and other tools with OpenTelemetry show how long each request took and which models were tried, without prompts and replies. [Details](DEVELOPER_GUIDE.md#traces) |
-| **HTTPS without a proxy** (new) | Give SnapLLM a certificate, and chats and keys are encrypted on the network. Renewed certificates are used without a restart, and an alert comes before one expires. [Details](DEVELOPER_GUIDE.md#https) |
-| **Encryption of stored data** (new) | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
-| **Safe upgrades** (new) | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
-| **Reliable start and stop** (new) | One server for each port: a second one stops at once and says why. Stopping the background server never ends another program, also after a crash |
-| **Verifiable downloads** (new) | Checksums, a list of all parts, and a signed proof of origin with each release |
+| **Control over tools** | Nothing is allowed at first. A tool whose description changes pauses until an admin has seen it. Permissions for each key and team, and an entry in the audit log for each call |
+| **Teams** | Keys and people share limits, a list of models and one budget. Pause a whole team at once |
+| **Guardrails** | Masks API keys, card numbers, email addresses or your own words before a model in the cloud gets a request, or refuses it. [Details](DEVELOPER_GUIDE.md#guardrails) |
+| **Alerts** | Slack, Discord, Microsoft Teams or your own program hears when a budget is nearly used, a server stops answering, or wrong keys are tried |
+| **API keys with roles** | User, viewer, operator or admin. Limits for models, requests, tokens and costs |
+| **Keys that end** | An API key can expire, work only from your own network, and get a new secret while apps still use the old one. [Details](DEVELOPER_GUIDE.md#keys-that-end-and-where-they-work) |
+| **Single sign-on** | People use their Google, Microsoft Entra, Okta or Keycloak account in the web UI. Groups can decide the role |
+| **Access ends at once** | Okta, Microsoft Entra and others report who has left (SCIM). The person then loses all sessions and personal keys, and their batches wait. [Details](DEVELOPER_GUIDE.md#when-somebody-leaves-scim) |
+| **Personal keys** | People who sign in make their own keys for editors and scripts. All keys of a person share the limits of that person, and stop when the person is blocked. [Details](DEVELOPER_GUIDE.md#personal-api-keys) |
+| **Token economics** | The Dashboard shows the last 30 days: tokens, cloud costs with a forecast, the most expensive models and keys, and what your own models save compared with a price you enter |
+| **Usage report** | Requests, tokens and costs per day, key and model, also as CSV. Chat texts are not stored |
+| **Audit log** | Who changed what, and attempts with wrong keys. Search it, export it as CSV, and check whether somebody changed the log itself. [Details](DEVELOPER_GUIDE.md#audit-log) |
+| **Copies of the audit log** | Each new entry goes to Splunk, Elasticsearch, Grafana Loki, OpenTelemetry or your own program. While that is away, entries wait, also over a restart. [Details](DEVELOPER_GUIDE.md#copies-in-another-place) |
+| **Monitoring** | Metrics for Prometheus, with [alerts to start from](docs/monitoring) |
+| **Traces** | Jaeger, Grafana and other tools with OpenTelemetry show how long each request took and which models were tried, without prompts and replies. [Details](DEVELOPER_GUIDE.md#traces) |
+| **HTTPS without a proxy** | Give SnapLLM a certificate, and chats and keys are encrypted on the network. Renewed certificates are used without a restart, and an alert comes before one expires. [Details](DEVELOPER_GUIDE.md#https) |
+| **Encryption of stored data** | Documents, contexts and the keys of other servers are stored encrypted. Backups are encrypted with a passphrase |
+| **Safe upgrades** | Copies your settings before a new version uses them. [You can go back](docs/UPGRADING.md) |
+| **Reliable start and stop** | One server for each port: a second one stops at once and says why. Stopping the background server never ends another program, also after a crash |
+| **Verifiable downloads** | Checksums, a list of all parts, and a signed proof of origin with each release |
 | **Careful defaults** | Listens only on your own computer. An API key is required in a network |
-| **Fair limits** (new) | One key, a slow program or a slow server cannot block everybody else. [Details](DEVELOPER_GUIDE.md#limits-for-requests) |
+| **Fair limits** | One key, a slow program or a slow server cannot block everybody else. [Details](DEVELOPER_GUIDE.md#limits-for-requests) |
 
 ### Supported Models
 
@@ -701,7 +700,7 @@ cmake --build build_cpu -j 6
 
 #### Web UI
 
-The downloads include the web UI, and so do Docker images after 1.18.1. If you build from source, build it
+The downloads and the Docker images include the web UI. If you build from source, build it
 too, and name its folder when you start the server:
 
 ```bash
@@ -765,11 +764,11 @@ macOS 14 or later (before 1.18.0: macOS 26). It is not signed by Apple; see
 
 ### NVIDIA GPUs
 
-Use the `cuda` downloads for Windows and Linux (from the first release after 1.18.1), or [Docker](#docker). At the first start, SnapLLM offers to load
+Use the `cuda` downloads for Windows and Linux, or [Docker](#docker). At the first start, SnapLLM offers to load
 the files of the NVIDIA CUDA Toolkit that it needs, directly from NVIDIA (430 to 525 MB), and checks them. You only need the graphics
 driver: 528.33 or later on Windows, 525.60 on Linux.
 
-These downloads and the next Docker image contain fast code for all generations since Pascal (GTX 10). Up to 1.18.1, the Docker image had only code for
+These downloads and the Docker image contain fast code for all generations since Pascal (GTX 10). Up to 1.18.1, the Docker image had only code for
 the Maxwell generation of 2014, which newer GPUs also run, but slower. **Not measured yet on an NVIDIA GPU**, and GitHub, where they are built, has none. Reports are welcome.
 
 ### GPUs of AMD and Intel
@@ -806,7 +805,7 @@ docker compose -f docker-compose.yml -f docker-compose.rocm.yml up --build
 
 ### Verify a download
 
-From the first release after 1.18.1, each release has a file `SHA256SUMS`, a list of
+Since 1.19.0, each release has a file `SHA256SUMS`, a list of
 everything inside (`snapllm-<version>-sbom.cdx.json`, in the CycloneDX format), and a signed
 statement that GitHub built the files from this repository. Check it with the
 [GitHub CLI](https://cli.github.com):
@@ -852,7 +851,7 @@ Tagged releases publish a CPU image to Docker Hub as
 `docker-publish` GitHub environment. Configure repository secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, then create a release tag. The
 published image listens on `0.0.0.0:6930` inside the container and includes a
-health check for `/health`. Images after 1.18.1 also contain the web UI. To open it under
+health check for `/health`. The image also contains the web UI. To open it under
 another address than `http://localhost:6930`, set `SNAPLLM_CORS_ORIGINS` to that address, for
 example `https://ai.example.com`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
 and requires NVIDIA Container Toolkit plus `--gpus all`; the unqualified image
@@ -886,7 +885,7 @@ or a reverse proxy, and limit who can connect with a firewall.
 ## Quick Start
 
 The easiest way is the web UI at `http://localhost:6930`. Without a model, the Dashboard shows
-what to do (new):
+what to do:
 
 ```mermaid
 sequenceDiagram
@@ -999,7 +998,7 @@ The key above is the admin key. Give people and apps their own keys on the
 ### Endpoints Overview
 
 [docs/openapi.json](docs/openapi.json) describes every endpoint with its fields, limits, errors
-and the roles that may use it (new). A running server returns it at `/api/v1/openapi.json`, without
+and the roles that may use it. A running server returns it at `/api/v1/openapi.json`, without
 a key, so tools such as Postman can import it from there. To generate a typed client:
 
 ```bash
@@ -1400,9 +1399,9 @@ that its role can use.
 | Area | Pages |
 |------|-------|
 | **Overview** | Dashboard |
-| **Use** | Chat, Documents (new), Images, Vision, Speech (new), Contexts, Batch Processing |
-| **Models** | Models, A/B Compare, Quick Switch, Routes (new), Servers (new), Tools (new) |
-| **Access & Usage** (new) | API Keys, My API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
+| **Use** | Chat, Documents, Images, Vision, Speech, Contexts, Batch Processing |
+| **Models** | Models, A/B Compare, Quick Switch, Routes, Servers, Tools |
+| **Access & Usage** | API Keys, My API Keys, Teams, Guardrails, Single Sign-On, Usage, Metrics, Alerts, Audit Log |
 | **Developer** | API Playground, API Docs |
 | **Server Settings** | Folders, memory, chats at the same time, cloud providers, backup and restore |
 

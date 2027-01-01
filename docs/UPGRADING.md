@@ -78,7 +78,7 @@ Use 1.18.1.
 
 ## Docker
 
-Use a fixed version such as `1.18.1` instead of `latest`, so that an upgrade only happens when
+Use a fixed version such as `1.19.0` instead of `latest`, so that an upgrade only happens when
 you want it. To upgrade or go back, change the version in `docker-compose.yml` and run:
 
 ```bash

@@ -137,7 +137,7 @@ decide themselves, so give their API keys only the tool servers that they need. 
 
 ## Where downloads come from
 
-Releases after 1.18.1 have checksums, a list of everything inside (SBOM), and a signed
+Releases since 1.19.0 have checksums, a list of everything inside (SBOM), and a signed
 statement about the commit and workflow that built them. See
 [Verify a download](README.md#verify-a-download). `external/libraries.json` lists the bundled
 C and C++ libraries with their versions. CI fails if a listed version does not match, or if a
