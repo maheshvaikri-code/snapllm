@@ -35,6 +35,9 @@
 - Add the route modes Cheapest and Fastest. They choose the model with the lowest price, or with the quickest replies lately.
 - Search the audit log by person, subject, result and period, and export it as CSV. Its entries have checksums, and Check for
   tampering on the Audit Log page finds entries that were changed, removed or added.
+- Suggest models that fit the computer: the best one, a faster one, and a better one that is slower. SnapLLM looks at the graphics card,
+  the memory and its speed, and the free disk space. Files found on Hugging Face show the expected speed, and whether they are too large.
+- In a container with a memory limit, SnapLLM counts that limit and not the memory of the whole computer.
 - Download models in the web UI. One click gets the suggested model, and **Get a model** on the Models page finds others on Hugging Face.
   Each file is checked, and downloads go on after a restart. `SNAPLLM_MODEL_DOWNLOADS=off` turns this off.
 - Add HTTPS: with `--tls-cert` and `--tls-key`, SnapLLM encrypts connections itself, without a reverse proxy. Renewed files are used without

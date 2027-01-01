@@ -35,6 +35,23 @@ const routes = [
   ['/docs/api', 'API Docs'],
 ] as const;
 
+const TOO_LARGE = { runs_on: 'too_large', tight: false, speed: null, tokens_per_second: null };
+
+/** What the server suggests for a computer with 16 GB */
+const SUGGESTIONS = {
+  status: 'success', computer: { memory_bytes: 16 * 1024 ** 3, gpu: { name: 'Apple M6', shares_memory: true, memory_bytes: null } },
+  suggestions: [
+    { role: 'best', name: 'Qwen3 8B', text: 'For everyday questions and longer texts.', size: 5e9, tight: false, speed: 'good', tokens: 17 },
+    { role: 'faster', name: 'Qwen3 4B', text: 'For everyday questions.', size: 2.5e9, tight: false, speed: 'fast', tokens: 39 },
+    { role: 'better', name: 'Qwen3 14B', text: 'For harder questions.', size: 9e9, tight: true, speed: 'slow', tokens: 7 },
+  ].map(({ size, tight, speed, tokens, ...one }) => {
+    const repository = `Qwen/${one.name.replace(' ', '-')}-GGUF`;
+    const file = `${one.name.replace(' ', '-')}-Q4_K_M.gguf`;
+    return { ...one, repository, file, size_bytes: size, license: 'apache-2.0', url: `https://huggingface.co/${repository}/resolve/main/${file}?download=true`,
+      fit: { runs_on: 'gpu', tight, speed, tokens_per_second: tokens } };
+  }),
+};
+
 test('all public UI routes render without runtime errors', async ({ page }) => {
   // Keep this route-rendering check in the ideal/connected UI state without
   // requiring a daemon.  The dedicated offline test below covers the error
@@ -1313,6 +1330,7 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   let request: unknown;
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
+  await page.route('**/api/v1/model-downloads/suggestions', (route) => route.fulfill({ json: SUGGESTIONS }));
   await page.route('**/api/v1/model-downloads', (route) => route.fulfill({
     json: { status: 'success', available: false, problem: 'Downloads are turned off on this server', folder: '/home/me/Models', free_bytes: 50 * GB, downloads: [] },
   }));
@@ -1336,7 +1354,7 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Get your first model' })).toBeVisible();
   await page.goto('/');
   await expect(page.getByText('/home/me/Models')).toBeVisible();
-  await expect(page.getByText('Qwen3 8B (suggested)')).toBeVisible();
+  await expect(page.getByText('Best for this computer')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Download Qwen3 8B' })).toHaveAttribute('href', /^https:\/\/huggingface\.co\/Qwen\//);
 
   const file = (filename: string, size_bytes: number) => ({ path: `/home/me/Models/${filename}`, filename, name: filename, size_bytes });
@@ -1379,15 +1397,16 @@ test('a model is downloaded with one click, or found by its name', async ({ page
       downloads = [...downloads, one];
       return route.fulfill({ status: 202, json: { status: 'success', download: one } });
     }
+    if (url.pathname.endsWith('/suggestions')) return route.fulfill({ json: SUGGESTIONS });
     if (url.pathname.endsWith('/search')) {
       searches.push(url.searchParams.get('query'));
-      return route.fulfill({ json: { status: 'success', models: [{ repository: 'org/Looker-GGUF', license: 'mit', downloads: 1234567 }, { repository: 'org/Locked-GGUF', license: null, downloads: 3 }] } });
+      return route.fulfill({ json: { status: 'success', models: [{ repository: 'org/Looker-GGUF', license: 'mit', downloads: 1234567 }, { repository: 'org/Locked-GGUF', license: null, downloads: 3 }, { repository: 'org/Future-GGUF', license: null, downloads: 2 }] } });
     }
     if (url.pathname.endsWith('/files')) {
       const repository = url.searchParams.get('repository');
-      return route.fulfill({ json: { status: 'success', repository, license: 'mit', needs_consent: repository === 'org/Locked-GGUF', files: [
-        { file: 'Looker-Q4_K_M.gguf', size_bytes: 3e9, parts: 1, projector: false }, { file: 'big/Looker-F16-00001-of-00002.gguf', size_bytes: 2e10, parts: 2, projector: false },
-        { file: 'Looker-huge.gguf', size_bytes: 9e11, parts: 1, projector: false }, { file: 'mmproj-Looker.gguf', size_bytes: 6e8, parts: 1, projector: true }] } });
+      return route.fulfill({ json: { status: 'success', repository, license: 'mit', needs_consent: repository === 'org/Locked-GGUF', supported: repository !== 'org/Future-GGUF', files: [
+        { file: 'Looker-Q4_K_M.gguf', size_bytes: 3e9, parts: 1, projector: false, suggested: true, fit: { runs_on: 'gpu', tight: false, speed: 'fast', tokens_per_second: 30 } }, { file: 'big/Looker-F16-00001-of-00002.gguf', size_bytes: 2e10, parts: 2, projector: false, suggested: false, fit: TOO_LARGE },
+        { file: 'Looker-huge.gguf', size_bytes: 9e11, parts: 1, projector: false, suggested: false, fit: TOO_LARGE }, { file: 'mmproj-Looker.gguf', size_bytes: 6e8, parts: 1, projector: true, suggested: false, fit: null }] } });
     }
     return route.fulfill({ json: { status: 'success', available: true, problem: null, folder: '/home/me/Models', free_bytes: 50 * GB, downloads } });
   });
@@ -1396,6 +1415,12 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   // The first model, on the Dashboard
   await page.goto('/');
   await expect(page.getByText('Move the file into this folder')).toHaveCount(0);
+  await expect(page.getByText('Apple M6 with 16 GB of memory')).toBeVisible();
+  const choices = page.getByRole('list', { name: 'Suggested models' }).getByRole('listitem');
+  await expect(choices).toHaveCount(3);
+  await expect(choices.nth(0)).toContainText('Good speed: about 15 words per second');
+  await expect(choices.nth(1)).toContainText('Faster');
+  await expect(choices.nth(2)).toContainText('Needs most of the memory');
   await shot('download-first');
   await page.getByRole('button', { name: 'Download Qwen3 8B' }).click();
   await expect.poll(() => started).toEqual([{ repository: 'Qwen/Qwen3-8B-GGUF', file: 'Qwen3-8B-Q4_K_M.gguf' }]);
@@ -1416,7 +1441,8 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   await expect(page.getByRole('heading', { name: 'Downloads' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Get a model' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: /Qwen\/Qwen3-8B-GGUF/ })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Download Qwen3 8B' })).toBeVisible();
+  await shot('download-dialog');
   await dialog.getByLabel('Search').fill('looker & co');
   await dialog.getByLabel('Search').press('Enter');
   await expect(dialog.getByText('License: mit · 1,234,567 downloads')).toBeVisible();
@@ -1425,9 +1451,15 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   await expect(dialog.getByText(/accept their conditions first/)).toBeVisible();
   await expect(dialog.getByRole('button', { name: /^Download/ })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByRole('button', { name: /Future/ }).click();
+  await expect(dialog.getByText(/cannot run this kind of model/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Back' }).click();
   await dialog.getByRole('button', { name: /Looker-GGUF/ }).click();
   await expect(dialog.getByText('20.0 GB in 2 files')).toBeVisible();
-  await expect(dialog.getByText(/Probably too large/)).toHaveCount(1);
+  await expect(dialog.getByText('3.0 GB · Fast: about 25 words per second')).toBeVisible();
+  await expect(dialog.getByText('Best for this computer')).toHaveCount(1);
+  await expect(dialog.getByText('Too large for this computer')).toHaveCount(1);
   await expect(dialog.getByRole('button', { name: 'Download Looker-huge.gguf' })).toBeDisabled();
   await shot('download-files');
   await dialog.getByRole('button', { name: 'Download Looker-Q4_K_M.gguf' }).click();

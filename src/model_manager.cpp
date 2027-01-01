@@ -141,6 +141,12 @@ bool ModelManager::switch_model(const std::string& name) {
     return true;
 }
 
+std::string ModelManager::path_of(const std::string& name) const {
+    std::lock_guard<std::mutex> state_lock(state_mutex_);
+    const auto it = model_paths_.find(name);
+    return it == model_paths_.end() ? std::string() : it->second;
+}
+
 ModelType ModelManager::get_model_type(const std::string& name) const {
     std::lock_guard<std::mutex> state_lock(state_mutex_);
     auto it = model_paths_.find(name);

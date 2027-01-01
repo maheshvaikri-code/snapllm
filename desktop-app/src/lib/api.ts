@@ -992,8 +992,39 @@ export interface FoundModelFiles {
   repository: string;
   license: string | null;
   needs_consent: boolean;
-  files: { file: string; size_bytes: number; parts: number; projector: boolean }[];
+  /** False if this version of SnapLLM does not know this kind of model */
+  supported: boolean;
+  files: { file: string; size_bytes: number; parts: number; projector: boolean; suggested: boolean; fit: ModelFit | null }[];
 }
+
+/** Whether the computer of the server can run a model, and about how fast */
+export interface ModelFit {
+  runs_on: 'gpu' | 'partly_gpu' | 'processor' | 'too_large';
+  /** Little memory is left for other programs */
+  tight: boolean;
+  speed: 'fast' | 'good' | 'slow' | null;
+  tokens_per_second: number | null;
+}
+
+export interface ModelSuggestion {
+  role: 'best' | 'faster' | 'better';
+  name: string;
+  text: string;
+  repository: string;
+  file: string;
+  size_bytes: number;
+  url: string;
+  fit: ModelFit;
+}
+
+export interface ModelSuggestions {
+  computer: { memory_bytes: number | null; gpu: { name: string; shares_memory: boolean; memory_bytes: number | null } | null };
+  suggestions: ModelSuggestion[];
+}
+
+/** Chat models that fit the computer of the server, the best one first */
+export const getModelSuggestions = async (): Promise<ModelSuggestions> =>
+  (await api.get<ModelSuggestions>('/model-downloads/suggestions')).data;
 
 export const getModelDownloads = async (): Promise<ModelDownloads> => (await api.get<ModelDownloads>('/model-downloads')).data;
 

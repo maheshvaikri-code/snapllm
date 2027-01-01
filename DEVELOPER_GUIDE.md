@@ -2169,6 +2169,33 @@ curl -H "$H" -X DELETE $A/download_...                        # Cancel
 `SNAPLLM_MODEL_DOWNLOADS=off` turns this off. `SNAPLLM_HUGGING_FACE_URL=https://models.example.com` uses a copy of Hugging Face in your
 network instead; large files may then come from there or from Hugging Face. Starts and cancellations are in the [audit log](#audit-log).
 
+#### Models for This Computer
+
+SnapLLM suggests up to three chat models: the best one that runs well, a faster one, and a better one that is slower. For models found on
+Hugging Face, it shows the same for each file and marks the best one.
+
+```bash
+curl -H "$H" "$A/suggestions"                            # Needs no internet
+```
+
+| What it looks at | How |
+|---|---|
+| Graphics card | Name and memory. For NVIDIA cards, the driver also tells how fast their memory is |
+| Memory | Of the computer, or what its container may use |
+| Speed of the memory | Measured once after a start, which takes about 0.1 seconds |
+| Disk | Files that are larger than the free space are not suggested |
+| Earlier chats | Their real speed corrects the estimates until the next restart |
+
+To write a token, a computer reads the whole model once. So the speed is about the speed of the memory divided by the size of the model. Models with
+`A3B` or similar in their name only read a part of themselves and are faster.
+
+- **The speeds are estimates** for one chat. Long conversations are slower.
+- **Suggested means:** at least 8 tokens per second, and enough memory for a conversation and for other programs. A model that fits only partly
+  on the graphics card must reach 25.
+- **Dedicated cards of other makers** do not tell how fast they are. SnapLLM then expects a slow one, until a chat shows more.
+- **The suggested models** are in `src/model_advice.cpp`. `node scripts/check_suggested_models.mjs` compares them with Hugging Face.
+- If this version does not know a kind of model, it says so and offers no download.
+
 #### Downloads in Docker
 
 Compose mounts the models folder read-only, so the web UI shows links instead. To allow downloads, start with `SNAPLLM_MODELS_ACCESS=rw`.

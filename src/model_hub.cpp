@@ -143,6 +143,12 @@ std::optional<std::vector<Found>> read_search(const std::string& reply) {
     return result;
 }
 
+bool is_helper_file(const std::string& name) {
+    const std::string lowered = lower(name);
+    for (const char* start : {"mtp-", "dflash-", "dspark-", "eagle-", "eagle3-", "imatrix"}) if (lowered.rfind(start, 0) == 0) return true;
+    return lowered.find("imatrix.gguf") != std::string::npos;
+}
+
 std::optional<Repository> read_repository(const std::string& reply) {
     const json model = json::parse(reply, nullptr, false);
     if (!model.is_object()) return std::nullopt;
@@ -150,6 +156,7 @@ std::optional<Repository> read_repository(const std::string& reply) {
     result.id = text_of(model, "id");
     result.commit = text_of(model, "sha");
     result.license = license_of(model);
+    if (const auto gguf = model.find("gguf"); gguf != model.end() && gguf->is_object()) result.architecture = text_of(*gguf, "architecture");
     // false, "auto" or "manual"
     const auto gated = model.find("gated");
     result.gated = gated != model.end() && !(gated->is_boolean() && !gated->get<bool>()) && !gated->is_null();
@@ -164,7 +171,7 @@ std::optional<Repository> read_repository(const std::string& reply) {
         const auto lfs = entry.find("lfs");
         if (lfs == entry.end() || !lfs->is_object()) continue;
         File file{text_of(entry, "rfilename"), number_of(*lfs, "size"), text_of(*lfs, "sha256")};
-        if (!is_path(file.path) || !ends_with(file.path, ".gguf") || file.size == 0 || file.size > kMaxFileBytes || !is_checksum(file.sha256)) continue;
+        if (!is_path(file.path) || is_helper_file(file.name()) || !ends_with(file.path, ".gguf") || file.size == 0 || file.size > kMaxFileBytes || !is_checksum(file.sha256)) continue;
         const Part part = part_of(file.path);
         if (part.number == 0 || part.number > part.of || part.of > kMaxParts) continue;
         const std::string name = part.series + "/" + std::to_string(part.of);

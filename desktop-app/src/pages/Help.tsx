@@ -20,7 +20,8 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
       {
         title: 'Get a first model',
         lines: [
-          'The Dashboard suggests a model that fits this computer while none is loaded.',
+          'While no model is loaded, the Dashboard suggests some that fit the computer that runs SnapLLM, with the speed to expect.',
+          '"Get a model" on the Models page shows the same, and finds others on Hugging Face.',
           'Choose "Download", and then "Load and chat". SnapLLM gets the model from Hugging Face and checks the file.',
           'If downloads are turned off, the Dashboard shows a link and the folder for the file.',
         ],

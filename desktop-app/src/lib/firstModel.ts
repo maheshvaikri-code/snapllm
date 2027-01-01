@@ -1,9 +1,6 @@
 // Helps new users to their first chat: which files can be loaded, and what to download
 
-import { detectModelType, isProjectorFile, type ScannedModel } from './api';
-
-/** Unknown memory is treated as 8 GB, so that the suggestion works on most computers. */
-const FALLBACK_MEMORY = 8 * 1024 ** 3;
+import { detectModelType, isProjectorFile, type ModelFit, type ModelSuggestions, type ScannedModel } from './api';
 
 export interface SuggestedModel {
   name: string;
@@ -14,24 +11,31 @@ export interface SuggestedModel {
   url: string;
 }
 
-const qwen = (size: string, file: string, bytes: number, text: string): SuggestedModel => ({
-  name: `Qwen3 ${size}`, text, file, repository: `Qwen/Qwen3-${size}-GGUF`, size: bytes,
-  url: `https://huggingface.co/Qwen/Qwen3-${size}-GGUF/resolve/main/${file}?download=true`,
-});
+/** A token is about three quarters of an English word */
+const words = (tokens: number): number => {
+  const all = tokens * 0.75;
+  return all < 10 ? Math.max(1, Math.round(all)) : Math.round(all / 5) * 5;
+};
 
-/** From small to large. All are published by Qwen under the Apache 2.0 license. */
-export const SUGGESTED_MODELS: SuggestedModel[] = [
-  qwen('0.6B', 'Qwen3-0.6B-Q8_0.gguf', 639446688, 'Very small. Good for a quick try, but it makes many mistakes.'),
-  qwen('4B', 'Qwen3-4B-Q4_K_M.gguf', 2497280256, 'Good for everyday questions on most computers.'),
-  qwen('8B', 'Qwen3-8B-Q4_K_M.gguf', 5027783488, 'Better answers. Needs more memory and time.'),
-];
+const SPEEDS = { fast: 'Fast', good: 'Good speed', slow: 'Slow' };
 
-/** The best model that leaves enough memory for other programs, and a smaller one. */
-export function suggestModels(memory = 0): SuggestedModel[] {
-  const room = (memory || FALLBACK_MEMORY) * 0.35;
-  const best = Math.max(0, SUGGESTED_MODELS.filter(({ size }) => size <= room).length - 1);
-  return SUGGESTED_MODELS.slice(Math.max(0, best - 1), best + 1).reverse();
-}
+/** What to expect from a model on the computer of the server */
+export const fitText = ({ speed, tokens_per_second }: ModelFit): string =>
+  (speed && tokens_per_second ? `${SPEEDS[speed]}: about ${words(tokens_per_second)} ${words(tokens_per_second) === 1 ? 'word' : 'words'} per second` : '');
+
+/** What to know before choosing it, or an empty text */
+export const fitWarning = ({ runs_on, tight }: ModelFit): string => {
+  if (runs_on === 'too_large') return 'Too large for this computer';
+  if (tight) return 'Needs most of the memory. Close other programs first';
+  return runs_on === 'partly_gpu' ? 'Only a part of it fits on the graphics card' : '';
+};
+
+/** What the suggestions are based on */
+export const computerText = ({ memory_bytes, gpu }: ModelSuggestions['computer']): string => {
+  const gigabytes = (bytes: number) => `${Math.round(bytes / 1024 ** 3)} GB`;
+  const card = gpu && (gpu.shares_memory || !gpu.memory_bytes ? gpu.name : `${gpu.name} (${gigabytes(gpu.memory_bytes)})`);
+  return [card, memory_bytes && `${gigabytes(memory_bytes)} of memory`].filter(Boolean).join(gpu?.shares_memory ? ' with ' : ' and ');
+};
 
 /** Weights need their file size in memory, and chats need some more. */
 export const isTooLarge = (size: number, memory = 0): boolean => memory > 0 && size * 1.2 > memory;

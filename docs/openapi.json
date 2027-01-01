@@ -1334,6 +1334,26 @@
         }
       }
     },
+    "/api/v1/model-downloads/suggestions": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "suggestModels",
+        "summary": "Chat models that fit this computer",
+        "description": "Chosen by the graphics card, the memory and its speed, and the free disk space. Works without internet. The speeds are estimates.",
+        "x-roles": ["operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelSuggestions"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/model-downloads/{id}": {
       "delete": {
         "tags": ["Models"],
@@ -6075,13 +6095,66 @@
       },
       "FoundModelFiles": {
         "type": "object",
-        "required": ["status", "repository", "license", "needs_consent", "files"],
+        "required": ["status", "repository", "license", "needs_consent", "supported", "files"],
         "properties": {
           "status": {"const": "success"},
           "repository": {"type": "string"},
           "license": {"type": ["string", "null"]},
           "needs_consent": {"type": "boolean", "description": "Its makers want you to accept conditions on huggingface.co first. SnapLLM cannot download it"},
-          "files": {"type": "array", "items": {"type": "object", "required": ["file", "size_bytes", "parts", "projector"], "properties": {"file": {"type": "string"}, "size_bytes": {"type": "integer"}, "parts": {"type": "integer", "description": "Files it consists of"}, "projector": {"type": "boolean", "description": "The second file (mmproj) for pictures or speech"}}}}
+          "supported": {"type": "boolean", "description": "False if this version of SnapLLM does not know this kind of model"},
+          "files": {"type": "array", "items": {"type": "object", "required": ["file", "size_bytes", "parts", "projector", "suggested", "fit"], "properties": {"file": {"type": "string"}, "size_bytes": {"type": "integer"}, "parts": {"type": "integer", "description": "Files it consists of"}, "projector": {"type": "boolean", "description": "The second file (mmproj) for pictures or speech"}, "suggested": {"type": "boolean", "description": "The best choice for this computer"}, "fit": {"anyOf": [{"$ref": "#/components/schemas/ModelFit"}, {"type": "null"}], "description": "Null for a second file"}}}}
+        }
+      },
+      "ModelFit": {
+        "type": "object",
+        "required": ["runs_on", "tight", "speed", "tokens_per_second"],
+        "properties": {
+          "runs_on": {"enum": ["gpu", "partly_gpu", "processor", "too_large"]},
+          "tight": {"type": "boolean", "description": "Little memory is left for other programs"},
+          "speed": {"enum": ["fast", "good", "slow", null]},
+          "tokens_per_second": {"type": ["integer", "null"], "description": "An estimate for one chat. Null if the model is too large"}
+        }
+      },
+      "ModelSuggestions": {
+        "type": "object",
+        "required": ["status", "computer", "suggestions"],
+        "properties": {
+          "status": {"const": "success"},
+          "computer": {
+            "type": "object",
+            "required": ["memory_bytes", "gpu"],
+            "properties": {
+              "memory_bytes": {"type": ["integer", "null"], "description": "Of the computer, or what its container may use"},
+              "gpu": {
+                "type": ["object", "null"],
+                "required": ["name", "shares_memory", "memory_bytes"],
+                "properties": {
+                  "name": {"type": "string"},
+                  "shares_memory": {"type": "boolean", "description": "It uses the memory of the computer, as in a Mac"},
+                  "memory_bytes": {"type": ["integer", "null"], "description": "Its own memory, if known"}
+                }
+              }
+            }
+          },
+          "suggestions": {
+            "type": "array",
+            "description": "The best one first. Empty if none fits",
+            "items": {
+              "type": "object",
+              "required": ["role", "name", "text", "repository", "file", "size_bytes", "license", "url", "fit"],
+              "properties": {
+                "role": {"enum": ["best", "faster", "better"], "description": "`better` gives better answers, but is slower or needs most of the memory"},
+                "name": {"type": "string"},
+                "text": {"type": "string"},
+                "repository": {"type": "string"},
+                "file": {"type": "string"},
+                "size_bytes": {"type": "integer"},
+                "license": {"type": "string"},
+                "url": {"type": "string", "description": "For a download in a browser"},
+                "fit": {"$ref": "#/components/schemas/ModelFit"}
+              }
+            }
+          }
         }
       },
       "ModelScan": {

@@ -5765,7 +5765,7 @@ class ModelHub:
                 if url.path == "/api/models":
                     names = ["org/tiny", "../../etc/passwd", "org/a b", "evil"]
                     return self.reply(200, json.dumps([{"id": n, "downloads": 5, "tags": ["gguf", "license:mit"]} for n in names]).encode())
-                if url.path in ("/api/models/org/tiny", "/api/models/org/gated"):
+                if url.path in ("/api/models/org/tiny", "/api/models/org/gated", "/api/models/org/future"):
                     def entry(name, content, **more):
                         digest = hashlib.sha256(content).hexdigest() if name != "sum.gguf" else "0" * 64
                         size = len(content) - (100 if name == "long.gguf" else 0)
@@ -5775,6 +5775,7 @@ class ModelHub:
                                                                 "a\\evil.gguf", "evil.exe", "half-00001-of-00002.gguf", "evil\n.gguf")]
                     files.append({"rfilename": "unchecked.gguf", "size": 4})
                     return self.reply(200, json.dumps({"id": url.path[12:], "sha": "c" * 40, "tags": ["license:mit"], "siblings": files,
+                                                       "gguf": {"architecture": "llama9" if "future" in url.path else "llama"},
                                                        "gated": "manual" if "gated" in url.path else False}).encode())
                 start = "/org/tiny/resolve/" + "c" * 40 + "/"
                 if url.path.startswith(start):
@@ -5847,9 +5848,20 @@ def check_model_downloads(binary, home):
 
     server = begin()
     try:
+        # Suggestions need no internet, and say nothing to people who cannot use them
+        before = len(hub.requests)
+        check(server.call("GET", place + "/suggestions")[0] == 401, "suggestions without a key")
+        status, reply, _ = server.call("GET", place + "/suggestions", key=ADMIN)
+        check(status == 200 and len(hub.requests) == before, "suggestions", reply)
+        check(reply["computer"]["memory_bytes"] > 2 ** 29 and len(reply["suggestions"]) <= 3, "about this computer", reply)
+        for one in reply["suggestions"]:
+            check(one["fit"]["runs_on"] != "too_large" and one["fit"]["tokens_per_second"] > 0 and one["url"].startswith("https://huggingface.co/"), "it can run", one)
+        check([one["role"] for one in reply["suggestions"]][:1] in ([], ["best"]), "the best one first", reply)
+
         # Who may do it, and what is offered
         operator, user = (server.call("POST", "/api/v1/keys", {"name": role, "role": role}, ADMIN)[1]["api_key"] for role in ("operator", "user"))
         check(server.call("GET", place, key=user)[0] == 403 and start("good.gguf", user)[0] == 403, "users may not download")
+        check(server.call("GET", place + "/suggestions", key=user)[0] == 403, "nor see suggestions")
         check(server.call("GET", place + "/search?query=x", key=user)[0] == 403 and server.call("GET", place)[0] == 401, "nor search")
         reply = server.call("GET", place, key=operator)[1]
         check(reply["available"] and reply["folder"] == str(models) and reply["downloads"] == [] and reply["free_bytes"] > 0, "nothing yet", reply)
@@ -5860,7 +5872,12 @@ def check_model_downloads(binary, home):
         check(server.call("GET", place + "/search", key=operator)[0] == 400, "search without a text")
         files = server.call("GET", place + "/files?repository=org/tiny", key=operator)[1]["files"]
         check({f["file"] for f in files} == set(hub.files) - {"Q4/big-00002-of-00002.gguf"}, "only files that can be used", files)
-        check(files[-1] == {"file": "mmproj-good.gguf", "size_bytes": 5004, "parts": 1, "projector": True}, "second files come last", files)
+        check(files[-1] == {"file": "mmproj-good.gguf", "size_bytes": 5004, "parts": 1, "projector": True, "suggested": False, "fit": None},
+              "second files come last", files)
+        check([f["suggested"] for f in files].count(True) == 1 and all(f["fit"]["speed"] for f in files[:-1]), "one is suggested", files)
+        for name, known in (("org/tiny", True), ("org/future", False)):
+            reply = server.call("GET", place + "/files?repository=" + name, key=operator)[1]
+            check(reply["supported"] == known and any(f["suggested"] for f in reply["files"]) == known, "a kind of model that is not known", reply)
         for name in ("", "tiny", "../tiny", "org/../tiny", "org/tiny/x", "org/ti ny", "org/tiny?x=1"):
             check(server.call("GET", place + "/files?repository=" + urllib.parse.quote(name, safe=""), key=operator)[0] == 400, "a wrong name", name)
         check(server.call("GET", place + "/files?repository=org/other", key=operator)[0] == 404, "a model that does not exist")
