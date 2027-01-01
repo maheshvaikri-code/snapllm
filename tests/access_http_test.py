@@ -1891,7 +1891,7 @@ def check_cloud(server):
     cost = (600 * 3 + 400 * 0.3 + 100 * 15) / 1e6
     status, reply = chat(temperature=0.5, top_k=5, repeat_penalty=1.2, enable_thinking=False)
     check(status == 200 and reply["choices"][0]["message"]["content"] == "Hi", "chat", reply)
-    sent = seen[-1]
+    sent = [one for one in seen if one[1]][-1]     # Checks of the provider can come at any time
     check(sent[0] == "/v1/chat/completions" and sent[1]["model"] == "org/big" and sent[1]["temperature"] == 0.5 and
           sent[2]["Authorization"] == "Bearer cloud-secret" and
           not any(name.lower().startswith("x-snapllm") for name in sent[2]), "request", sent)
