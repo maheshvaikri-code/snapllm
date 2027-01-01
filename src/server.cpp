@@ -831,6 +831,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         std::cerr << "[Guardrails] " << guardrails_->problem() << " Until then nothing is sent to other servers." << std::endl;
     }
     start_audit_forwarding(access_dir);
+    start_downloads(access_dir);
     alerts_ = std::make_unique<alerts::Alerts>(access_dir / "alerts.json", access_dir / "alerts_state.json", *secrets_);
     alerts_->start([this] {
         replies_.numbers();            // Also removes those that are too old
@@ -850,6 +851,7 @@ SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
     batches_->stop();
+    if (downloads_) downloads_->stop();
     alerts_->stop();
     traces_->stop();
     audit_forwarder_->stop();  // After everything that writes to the log
@@ -1652,6 +1654,7 @@ void SnapLLMServer::stop() {
     tools_->cancel();
     sign_on_->cancel();
     batches_->cancel_running();
+    if (downloads_) downloads_->cancel();
     svr_->stop();                      // Does nothing if it is not listening
 }
 
@@ -2118,6 +2121,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_traces_test(req, res);
         return true;
     }
+    if (path == "/api/v1/model-downloads") {
+        handle_download_start(req, res);
+        return true;
+    }
     if (path == "/api/v1/audit/forwarding") {
         handle_audit_forwarding_save(req, res);
         return true;
@@ -2343,6 +2350,8 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"DELETE", "/api/v1/servers/", "server.delete"},
     {"POST", "/api/v1/backup", "backup.create"},
     {"POST", "/api/v1/backup/restore", "backup.restore"},
+    {"POST", "/api/v1/model-downloads", "model.download"},
+    {"DELETE", "/api/v1/model-downloads/", "model.download_remove"},
     {"POST", "/api/v1/models/load", "model.load"},
     {"POST", "/api/v1/models/switch", "model.switch"},
     {"POST", "/api/v1/models/unload", "model.unload"},
@@ -2486,6 +2495,10 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         if (body.contains("words") && body["words"].is_array()) add(std::to_string(body["words"].size()) + " words");
         return changes;
     }
+    if (action == "model.download") {
+        const auto text = [&](const char* name) { return body.contains(name) && body[name].is_string() ? body[name].get<std::string>() : std::string(); };
+        return text("repository") + " " + text("file");
+    }
     if (action == "traces.save" || action == "audit_forwarding.save") {  // Never the headers, which can have an API key
         std::string changes = body.contains("enabled") && body["enabled"].is_boolean() ? (body["enabled"].get<bool>() ? "on" : "off") : "changed";
         if (body.contains("headers")) changes += ", headers";
@@ -2620,6 +2633,10 @@ void SnapLLMServer::audit_request(const httplib::Request& req, const httplib::Re
                 add("allowed", body.value("allow", json()));
                 add("not allowed", body.value("forbid", json()));
             }
+        }
+        if (action == "model.download_remove" && res.status == 200) {
+            const json reply = json::parse(res.body, nullptr, false);
+            if (reply.contains("download")) target = reply["download"].value("repository", "") + " " + reply["download"].value("file", "");
         }
         if (path == "/api/v1/people/") {
             if (const auto person = sign_on_->person(target)) {
@@ -2982,6 +2999,22 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/servers", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_servers_list(req, res);
+    });
+    svr_->Get("/api/v1/model-downloads", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_downloads_get(req, res);
+    });
+    svr_->Get("/api/v1/model-downloads/search", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_downloads_search(req, res);
+    });
+    svr_->Get("/api/v1/model-downloads/files", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_downloads_files(req, res);
+    });
+    svr_->Delete(R"(/api/v1/model-downloads/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_download_delete(req, res, req.matches[1]);
     });
     svr_->Get("/api/v1/audit", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;

@@ -5,11 +5,11 @@ import { isFirstPart, type SuggestedModel } from './firstModel';
 
 export const SUGGESTED_EMBEDDING_MODELS: SuggestedModel[] = [
   {
-    name: 'Nomic Embed Text', text: 'Small and fast. For documents in English.', file: 'nomic-embed-text-v1.5.Q8_0.gguf', size: 146146432,
+    name: 'Nomic Embed Text', text: 'Small and fast. For documents in English.', repository: 'nomic-ai/nomic-embed-text-v1.5-GGUF', file: 'nomic-embed-text-v1.5.Q8_0.gguf', size: 146146432,
     url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf?download=true',
   },
   {
-    name: 'Qwen3 Embedding 0.6B', text: 'For documents in more than 100 languages. Takes longer to read them.', file: 'Qwen3-Embedding-0.6B-Q8_0.gguf', size: 639150592,
+    name: 'Qwen3 Embedding 0.6B', text: 'For documents in more than 100 languages. Takes longer to read them.', repository: 'Qwen/Qwen3-Embedding-0.6B-GGUF', file: 'Qwen3-Embedding-0.6B-Q8_0.gguf', size: 639150592,
     url: 'https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf?download=true',
   },
 ];

@@ -56,6 +56,8 @@ const ACTIONS: Record<string, string> = {
   'backup.create': 'Created a backup',
   'backup.restore': 'Restored a backup',
   'model.load': 'Loaded a model',
+  'model.download': 'Started a model download',
+  'model.download_remove': 'Removed a model download',
   'model.switch': 'Selected a model',
   'model.unload': 'Unloaded a model',
   'context.create': 'Added a context',

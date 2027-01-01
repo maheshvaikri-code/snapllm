@@ -7,9 +7,12 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { AlertTriangle, FolderOpen, Play, Plus, Power, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Download, FolderOpen, Play, Plus, Power, RefreshCw } from 'lucide-react';
+import DownloadList from '../components/models/DownloadList';
+import FindModelDialog from '../components/models/FindModelDialog';
 import LoadModelDialog from '../components/models/LoadModelDialog';
 import { useModels } from '../hooks/useApi';
+import { useDownloads } from '../hooks/useDownloads';
 import {
   detectModelType, getConfig, getFolderScan, handleApiError, isProjectorFile, unloadModel, type ModelInfo,
 } from '../lib/api';
@@ -39,6 +42,8 @@ export default function Models() {
   const [search, setSearch] = useState('');
   // The file chosen for loading; an empty text opens the dialog without one
   const [loading, setLoading] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const { data: hub } = useDownloads();
 
   const { data, isLoading, error, refetch } = useModels({ retry: false } as Parameters<typeof useModels>[0]);
   const { data: folder } = useQuery({
@@ -70,8 +75,18 @@ export default function Models() {
           <h1 className="text-2xl font-bold text-surface-900 dark:text-white">Models</h1>
           <p className="text-surface-500">Load a model into memory to use it. Several can be loaded at the same time.</p>
         </div>
-        <Button onClick={() => setLoading('')}><Plus className="w-4 h-4" /> Load Model</Button>
+        <div className="flex flex-wrap gap-2">
+          {hub?.available && <Button variant="secondary" onClick={() => setSearching(true)}><Download className="w-4 h-4" aria-hidden /> Get a model</Button>}
+          <Button onClick={() => setLoading('')}><Plus className="w-4 h-4" /> Load Model</Button>
+        </div>
       </div>
+
+      {!!hub?.downloads.length && (
+        <section className="space-y-3" aria-labelledby="model-downloads">
+          <h2 id="model-downloads" className="text-lg font-semibold text-surface-900 dark:text-white">Downloads</h2>
+          <DownloadList downloads={hub.downloads} />
+        </section>
+      )}
 
       <section className="space-y-3" aria-labelledby="loaded-models">
         <h2 id="loaded-models" className="text-lg font-semibold text-surface-900 dark:text-white">Ready to use</h2>
@@ -152,7 +167,7 @@ export default function Models() {
               title={scan.missing ? 'This folder does not exist' : 'No model files here'}
               description={scan.missing
                 ? 'Create it on the computer that runs SnapLLM, or choose another one in Server Settings.'
-                : 'Put a GGUF or safetensors file into this folder. It then appears here by itself.'}
+                : `${hub?.available ? 'Choose "Get a model" above, or put' : 'Put'} a GGUF or safetensors file into this folder. It then appears here by itself.`}
             />
           </Card>
         )}
@@ -182,6 +197,7 @@ export default function Models() {
         )}
       </section>
 
+      {searching && hub && <FindModelDialog memory={scan?.total_memory_bytes} freeBytes={hub.free_bytes} onClose={() => setSearching(false)} />}
       {loading !== null && (
         <LoadModelDialog initialPath={loading} files={scan?.models ?? []} onClose={() => setLoading(null)} />
       )}

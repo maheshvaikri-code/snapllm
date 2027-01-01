@@ -446,7 +446,7 @@ flowchart LR
 |------|--------|
 | `user` | Use models, list them, use its own and shared [documents](#document-search), and see its own usage |
 | `viewer` | See the usage of all keys, metrics, the audit log, routes and connected servers. Uses no models |
-| `operator` | All of the above, read the settings, load and unload models, change routes, and check servers |
+| `operator` | All of the above, read the settings, [download](#downloading-models), load and unload models, change routes, and check servers |
 | `admin` | Everything, like the admin key. Its limits are ignored |
 
 - Only admins can change settings, API keys, connected servers and tools, make or restore
@@ -2140,6 +2140,43 @@ data: {"type":"message_stop"}
 ---
 
 ## Model Management API
+
+### Downloading Models
+
+SnapLLM downloads GGUF models from Hugging Face into the models folder. In the web UI, use the Dashboard or **Get a model** on the Models
+page. With the API, as `operator` or `admin`:
+
+```bash
+H="Authorization: Bearer $SNAPLLM_API_KEY"; A=http://localhost:6930/api/v1/model-downloads
+curl -H "$H" "$A/search?query=qwen3"                          # Models
+curl -H "$H" "$A/files?repository=Qwen/Qwen3-4B-GGUF"         # Their files, with sizes
+curl -H "$H" -H "Content-Type: application/json" $A \
+  -d '{"repository": "Qwen/Qwen3-4B-GGUF", "file": "Qwen3-4B-Q4_K_M.gguf"}'
+curl -H "$H" $A                                               # Progress
+curl -H "$H" -X DELETE $A/download_...                        # Cancel
+```
+
+- **Checked:** a file gets its name only when its size and SHA-256 checksum are as Hugging Face says. Files without a checksum are not offered.
+  This shows that the file is complete and unchanged, not that its makers can be trusted. Use models of makers you know.
+- **Interrupted:** a download goes on where it was, also after a restart. Until it is complete, its file ends in `.part`.
+- **Nothing is replaced:** if there is another file with the same name, the download is refused. This happens with second files such as
+  `mmproj-F16.gguf`, which many models call the same. Rename the old one first.
+- **Large models in several files** count as one. At least 1 GB of the disk stays free.
+- **Not possible:** models whose makers want you to accept conditions first, and private ones. Download those in a browser.
+- **Privacy:** Hugging Face gets what you search for and which files you download, but no name or key. Nothing is sent before somebody searches
+  or downloads.
+
+`SNAPLLM_MODEL_DOWNLOADS=off` turns this off. `SNAPLLM_HUGGING_FACE_URL=https://models.example.com` uses a copy of Hugging Face in your
+network instead; large files may then come from there or from Hugging Face. Starts and cancellations are in the [audit log](#audit-log).
+
+#### Downloads in Docker
+
+Compose mounts the models folder read-only, so the web UI shows links instead. To allow downloads, start with `SNAPLLM_MODELS_ACCESS=rw`.
+The user of the container must be allowed to write into the folder:
+
+```bash
+docker compose run --rm --no-deps snapllm id    # Shows the number of this user
+```
 
 ### Load Model
 

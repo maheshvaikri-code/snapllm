@@ -1224,6 +1224,140 @@
         }
       }
     },
+    "/api/v1/model-downloads": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "listModelDownloads",
+        "summary": "Downloads of models, and whether they are possible",
+        "x-roles": ["operator", "admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelDownloads"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "post": {
+        "tags": ["Models"],
+        "operationId": "startModelDownload",
+        "summary": "Download a model from Hugging Face into the models folder",
+        "description": "One after the other, in the background. A file gets its name only when its checksum is right. Downloads go on after a restart.",
+        "x-roles": ["operator", "admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["repository", "file"],
+                "properties": {
+                  "repository": {"type": "string", "description": "Such as `Qwen/Qwen3-4B-GGUF`"},
+                  "file": {"type": "string", "description": "As in `/api/v1/model-downloads/files`. For a model in several files, the first one; the others come too"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"type": "object", "required": ["status", "download"], "properties": {"status": {"const": "success"}, "download": {"$ref": "#/components/schemas/ModelDownload"}}}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/model-downloads/search": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "searchModels",
+        "summary": "Find models on Hugging Face",
+        "description": "Only models with GGUF files, the most downloaded first.",
+        "x-roles": ["operator", "admin"],
+        "parameters": [
+          {"name": "query", "in": "query", "required": true, "description": "What to look for", "schema": {"type": "string", "minLength": 1, "maxLength": 200}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FoundModels"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/model-downloads/files": {
+      "get": {
+        "tags": ["Models"],
+        "operationId": "listModelFiles",
+        "summary": "Files of a model on Hugging Face",
+        "description": "Only GGUF files with a checksum, from small to large.",
+        "x-roles": ["operator", "admin"],
+        "parameters": [
+          {"name": "repository", "in": "query", "required": true, "description": "Such as `Qwen/Qwen3-4B-GGUF`", "schema": {"type": "string", "minLength": 1, "maxLength": 200}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FoundModelFiles"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
+    "/api/v1/model-downloads/{id}": {
+      "delete": {
+        "tags": ["Models"],
+        "operationId": "deleteModelDownload",
+        "summary": "Cancel a download, or take it off the list",
+        "description": "Deletes what an unfinished download has so far. A complete model stays in the folder.",
+        "x-roles": ["operator", "admin"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"type": "object", "required": ["status", "download"], "properties": {"status": {"const": "success"}, "download": {"$ref": "#/components/schemas/ModelDownload"}}}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/models/scan": {
       "post": {
         "tags": ["Models"],
@@ -5902,6 +6036,52 @@
           "message": {"type": "string"},
           "model_type": {"type": "string"},
           "current_model": {"type": "string", "description": "Empty if no model is left"}
+        }
+      },
+      "ModelDownload": {
+        "type": "object",
+        "required": ["id", "repository", "file", "path", "state", "size_bytes", "received_bytes", "bytes_per_second", "problem"],
+        "properties": {
+          "id": {"type": "string"},
+          "repository": {"type": "string"},
+          "file": {"type": "string"},
+          "path": {"type": "string", "description": "Where it is, or will be, on the computer of the server"},
+          "state": {"type": "string", "enum": ["waiting", "downloading", "checking", "done", "failed"]},
+          "size_bytes": {"type": "integer"},
+          "received_bytes": {"type": "integer"},
+          "bytes_per_second": {"type": "integer"},
+          "problem": {"type": ["string", "null"]}
+        }
+      },
+      "ModelDownloads": {
+        "type": "object",
+        "required": ["status", "available", "problem", "folder", "free_bytes", "downloads"],
+        "properties": {
+          "status": {"const": "success"},
+          "available": {"type": "boolean"},
+          "problem": {"type": ["string", "null"], "description": "Why no downloads are possible"},
+          "folder": {"type": "string", "description": "The models folder"},
+          "free_bytes": {"type": ["integer", "null"], "description": "Free on its disk"},
+          "downloads": {"type": "array", "items": {"$ref": "#/components/schemas/ModelDownload"}}
+        }
+      },
+      "FoundModels": {
+        "type": "object",
+        "required": ["status", "models"],
+        "properties": {
+          "status": {"const": "success"},
+          "models": {"type": "array", "items": {"type": "object", "required": ["repository", "license", "downloads"], "properties": {"repository": {"type": "string"}, "license": {"type": ["string", "null"]}, "downloads": {"type": "integer"}}}}
+        }
+      },
+      "FoundModelFiles": {
+        "type": "object",
+        "required": ["status", "repository", "license", "needs_consent", "files"],
+        "properties": {
+          "status": {"const": "success"},
+          "repository": {"type": "string"},
+          "license": {"type": ["string", "null"]},
+          "needs_consent": {"type": "boolean", "description": "Its makers want you to accept conditions on huggingface.co first. SnapLLM cannot download it"},
+          "files": {"type": "array", "items": {"type": "object", "required": ["file", "size_bytes", "parts", "projector"], "properties": {"file": {"type": "string"}, "size_bytes": {"type": "integer"}, "parts": {"type": "integer", "description": "Files it consists of"}, "projector": {"type": "boolean", "description": "The second file (mmproj) for pictures or speech"}}}}
         }
       },
       "ModelScan": {

@@ -99,7 +99,8 @@ until an admin allows them.
 | Feature | What it does |
 |---------|--------------|
 | **For everybody** (new) | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
-| **Easy first start** (new) | Suggests a model that fits your computer, and loads it with one click |
+| **Easy first start** (new) | Suggests a model that fits your computer. One click downloads it, another one loads it |
+| **Model downloads** (new) | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. [Details](DEVELOPER_GUIDE.md#downloading-models) |
 | **Ask your documents** (new) | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** (new) | Chats with the same model are computed together, 4 by default |
@@ -876,6 +877,7 @@ or a reverse proxy, and limit who can connect with a firewall.
 - `SNAPLLM_API_KEY`: Runtime-only API key; required when binding beyond loopback
 - `SNAPLLM_CORS_ORIGINS`: Comma-separated exact browser origins to allow
 - `SNAPLLM_TRUSTED_PROXIES`: Comma-separated addresses of your reverse proxies, whose `X-Forwarded-For` is believed
+- `SNAPLLM_MODEL_DOWNLOADS`: `off` turns downloads of models off
 - `SNAPLLM_TLS_CERT` and `SNAPLLM_TLS_KEY`: Files with a certificate and its private key, to answer `https://`
 
 ---
@@ -890,22 +892,26 @@ sequenceDiagram
     participant You
     participant UI as Web UI
     participant Server as SnapLLM
+    participant Hub as Hugging Face
     participant Folder as Models folder
 
     You->>UI: Open the Dashboard
     UI->>Server: Which models are there, and how much memory?
     Server->>Folder: Look for model files
     Server-->>UI: None, 16 GB
-    UI-->>You: Suggests a model and shows the folder
-    You->>Folder: Download the file and move it here
-    UI->>Server: Look again, every 10 seconds
-    Server-->>UI: One model
+    UI-->>You: Suggests a model that fits
+    You->>UI: Download
+    UI->>Server: This file, please
+    Server->>Hub: Size, version and checksum?
+    Hub-->>Server: File, also in several tries
+    Server->>Folder: Save it if the checksum is right
+    Server-->>UI: Complete
     You->>UI: Load and chat
     UI->>Server: Load the model
     UI-->>You: Ready to chat
 ```
 
-SnapLLM does not download models by itself. Your browser does, when you click the link.
+Downloads can be [turned off](DEVELOPER_GUIDE.md#downloading-models). The Dashboard then shows links and the folder for the file.
 The same steps with the API:
 
 ### 1. Start the Server
@@ -1014,6 +1020,8 @@ npx openapi-typescript http://localhost:6930/api/v1/openapi.json -o snapllm.ts
 | POST | `/api/v1/models/unload` | Unload a model |
 | DELETE | `/api/v1/models/{id}` | Unload a model; its file stays |
 | POST | `/api/v1/models/scan` | Scan folder for models |
+| GET, POST | `/api/v1/model-downloads` | [Downloads of models](DEVELOPER_GUIDE.md#downloading-models), or start one; `/search` and `/files` find them |
+| DELETE | `/api/v1/model-downloads/{id}` | Cancel a download |
 
 #### Routes
 

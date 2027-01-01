@@ -1,12 +1,16 @@
 // Shown while no model is loaded: get a model, load it, chat
 
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Download, FileText, FolderOpen, Play, RefreshCw, Rocket } from 'lucide-react';
+import { AlertTriangle, Download, FileText, FolderOpen, Play, RefreshCw, Rocket, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getConfig, getFolderScan, handleApiError, loadModel, type ScannedModel } from '../lib/api';
-import { chatModels, formatSize, isTooLarge, modelIdFromPath, suggestModels } from '../lib/firstModel';
+import { getConfig, getFolderScan, handleApiError, loadModel, startModelDownload, type ScannedModel } from '../lib/api';
+import { chatModels, formatSize, isTooLarge, modelIdFromPath, suggestModels, type SuggestedModel } from '../lib/firstModel';
+import { isOpen, useDownloads } from '../hooks/useDownloads';
 import { canOpen, useMe } from '../lib/roles';
 import { useModelStore } from '../store';
+import DownloadList from './models/DownloadList';
+import FindModelDialog from './models/FindModelDialog';
 import { Button, Card } from './ui';
 
 /** The models folder in our Docker images */
@@ -36,6 +40,13 @@ export default function FirstModel() {
     },
   });
 
+  const { data: hub, isError: noHub } = useDownloads(mayLoad);
+  const [searching, setSearching] = useState(false);
+  const download = useMutation({
+    mutationFn: ({ repository, file }: SuggestedModel) => startModelDownload(repository, file),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['modelDownloads'] }),
+  });
+
   if (!mayLoad) {
     return (
       <Card className="p-6 max-w-2xl w-full mx-auto">
@@ -48,6 +59,8 @@ export default function FirstModel() {
   const memory = scan?.total_memory_bytes;
   const found = scan ? chatModels(scan.models) : [];
   const error = configError ?? scanError;
+  // Complete ones are in the list of files
+  const downloads = (hub?.downloads ?? []).filter((one) => isOpen(one) || one.state === 'failed');
 
   return (
     <Card className="p-6 space-y-5 max-w-3xl w-full mx-auto">
@@ -67,6 +80,9 @@ export default function FirstModel() {
 
       {error && <p role="alert" className="text-sm text-error-600 dark:text-error-400">The models folder could not be read: {handleApiError(error)}</p>}
       {load.error && <p role="alert" className="text-sm text-error-600 dark:text-error-400">The model could not be loaded: {handleApiError(load.error)}</p>}
+
+      {download.error && <p role="alert" className="text-sm text-error-600 dark:text-error-400">{handleApiError(download.error)}</p>}
+      <DownloadList downloads={downloads} />
 
       {found.length > 0 && (
         <ul className="divide-y divide-surface-200 dark:divide-surface-700 max-h-80 overflow-y-auto">
@@ -95,7 +111,28 @@ export default function FirstModel() {
         </ul>
       )}
 
-      {scan && found.length === 0 && (
+      {scan && found.length === 0 && hub?.available && !downloads.some(isOpen) && (
+        <div className="space-y-3">
+          <ul className="grid sm:grid-cols-2 gap-3">
+            {suggestModels(memory).map((model, i) => (
+              <li key={model.file} className="p-4 rounded-xl border border-surface-200 dark:border-surface-700 flex flex-col gap-3">
+                <p className="font-medium text-surface-900 dark:text-white">{model.name}{i === 0 && ' (suggested)'}</p>
+                <p className="text-sm text-surface-500 flex-1">{model.text}</p>
+                <Button variant={i === 0 ? 'primary' : 'secondary'} size="sm" disabled={download.isPending}
+                  isLoading={download.isPending && download.variables.file === model.file} onClick={() => download.mutate(model)}>
+                  <Download className="w-4 h-4" aria-hidden /> <span>Download <span className="sr-only">{model.name}, </span>{formatSize(model.size)}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-surface-500">
+            From Hugging Face, by Qwen, with the free Apache 2.0 license. SnapLLM saves the file in <code className="break-words">{hub.folder}</code> and checks it.
+          </p>
+        </div>
+      )}
+
+      {scan && found.length === 0 && hub && !hub.available && <p className="text-sm text-surface-500">{hub.problem}.</p>}
+      {scan && found.length === 0 && (noHub || (hub && !hub.available)) && (
         <ol className="space-y-5 list-decimal pl-5 text-surface-700 dark:text-surface-300 marker:font-semibold">
           <li>
             <p className="font-medium">Download a model</p>
@@ -136,6 +173,9 @@ export default function FirstModel() {
       )}
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+        {hub?.available && (
+          <Button variant="secondary" size="sm" onClick={() => setSearching(true)}><Search className="w-4 h-4" aria-hidden /> Find another model</Button>
+        )}
         <Button variant="secondary" size="sm" disabled={!folder || isFetching} onClick={() => void refetch()}>
           <RefreshCw className="w-4 h-4" aria-hidden /> Check again
         </Button>
@@ -143,6 +183,7 @@ export default function FirstModel() {
         <Link to="/models" className="text-brand-600 dark:text-brand-400 underline">More options</Link>
         {(!role || role === 'admin') && <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Change the folder</Link>}
       </div>
+      {searching && hub && <FindModelDialog memory={memory} freeBytes={hub.free_bytes} onClose={() => setSearching(false)} />}
     </Card>
   );
 }

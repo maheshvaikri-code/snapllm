@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatModels, formatSize, isTooLarge, modelIdFromPath, suggestModels } from './firstModel';
+import { chatModels, formatSize, isTooLarge, modelIdFromPath, suggestModels, timeLeft } from './firstModel';
 
 const GB = 1024 ** 3;
 const names = (memory?: number) => suggestModels(memory).map(({ name }) => name);
@@ -28,6 +28,14 @@ describe('first model', () => {
     expect(isTooLarge(15 * GB, 16 * GB)).toBe(true);
     expect(isTooLarge(5 * GB, 16 * GB)).toBe(false);
     expect(isTooLarge(500 * GB, 0)).toBe(false);
+  });
+
+  it('says how long a download takes', () => {
+    expect(timeLeft(1e9, 0)).toBe('');
+    expect(timeLeft(1e6, 1e6)).toBe('less than a minute left');
+    expect(timeLeft(60e6, 1e6)).toBe('about 1 minute left');
+    expect(timeLeft(600e6, 1e6)).toBe('about 10 minutes left');
+    expect(timeLeft(18e9, 1e6)).toBe('about 5 hours left');
   });
 
   it('names models and sizes', () => {

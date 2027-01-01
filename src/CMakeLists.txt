@@ -37,6 +37,9 @@ set(SNAPLLM_SOURCES
     audit_log.cpp               # Changes to the server and refused keys
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
+    model_hub.cpp               # Models on Hugging Face
+    model_downloads.cpp         # Downloads them into the models folder
+    server_downloads.cpp        # Endpoints for that
     server_certificate.cpp      # Answers https:// itself
     trusted_certificates.cpp    # Finds the certificates that this computer trusts
     server_audit.cpp            # Endpoints for that
@@ -646,6 +649,20 @@ if(BUILD_TESTING)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     )
     add_test(NAME context_persistence COMMAND snapllm_context_persistence_test)
+
+    add_executable(snapllm_model_hub_test
+        ${CMAKE_SOURCE_DIR}/tests/model_hub_test.cpp
+        model_hub.cpp
+        remote_address.cpp
+    )
+    target_include_directories(snapllm_model_hub_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
+    target_link_libraries(snapllm_model_hub_test PRIVATE snapllm_server_security)
+    if(WIN32)
+        target_link_libraries(snapllm_model_hub_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_model_hub_test PRIVATE pthread)
+    endif()
+    add_test(NAME model_hub COMMAND snapllm_model_hub_test)
 
     add_executable(snapllm_server_limits_test
         ${CMAKE_SOURCE_DIR}/tests/server_limits_test.cpp

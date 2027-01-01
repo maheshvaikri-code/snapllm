@@ -4,13 +4,13 @@ import { detectModelType, isProjectorFile, type ModelInfo, type ScannedModel } f
 
 const HF = 'https://huggingface.co/ggml-org';
 const files = (repository: string, sizes: Record<string, number>) => Object.entries(sizes).map(([file, size]) => ({
-  file, size, url: `${HF}/${repository}/resolve/main/${file}?download=true`,
+  repository: `ggml-org/${repository}`, file, size, url: `${HF}/${repository}/resolve/main/${file}?download=true`,
 }));
 
 export interface SuggestedSpeechModel {
   name: string;
   text: string;
-  files: Array<{ file: string; size: number; url: string }>;
+  files: Array<{ repository: string; file: string; size: number; url: string }>;
 }
 
 /** Each needs both files. All have the Apache 2.0 license. */

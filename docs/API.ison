@@ -418,6 +418,11 @@ messages [
 table.endpoints.models
 path method description
 /api/v1/models GET "List models (extended format)"
+/api/v1/model-downloads GET "Downloads of models, and whether they are possible (role operator or higher)"
+/api/v1/model-downloads POST "Download from Hugging Face into the models folder: repository, file (role operator or higher)"
+/api/v1/model-downloads/search GET "Find models: query (role operator or higher)"
+/api/v1/model-downloads/files GET "Files of a model: repository (role operator or higher)"
+/api/v1/model-downloads/{id} DELETE "Cancel a download, or take it off the list (role operator or higher)"
 /api/v1/models/load POST "Load a model from file"
 /api/v1/models/switch POST "Select an already-loaded model"
 /api/v1/models/unload POST "Unload a model"

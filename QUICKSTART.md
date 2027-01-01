@@ -294,8 +294,10 @@ access controls in front of SnapLLM.
 ### In the web UI
 
 1. Open `http://localhost:6930`. With a download, it opens by itself.
-2. Follow the steps on the Dashboard: download the suggested model and move it into the folder shown.
+2. Click **Download** below the suggested model. SnapLLM saves it in the models folder and checks it.
 3. Click **Load and chat**.
+
+For other models, use **Get a model** on the Models page. In Docker, see [Downloads in Docker](DEVELOPER_GUIDE.md#downloads-in-docker).
 
 Up to 1.18.1, the Dashboard does not show these steps. Use **Models > Load Model** there.
 
@@ -696,6 +698,8 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 | `SNAPLLM_CORS_ORIGINS` | Comma-separated exact browser origins | Unset |
 | `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies, whose `X-Forwarded-For` is believed | Unset |
 | `SNAPLLM_TLS_CERT`, `SNAPLLM_TLS_KEY` | Certificate and private key, to answer [`https://`](DEVELOPER_GUIDE.md#https) | Unset |
+| `SNAPLLM_MODEL_DOWNLOADS` | `off`: SnapLLM downloads no models | on |
+| `SNAPLLM_HUGGING_FACE_URL` | A copy of Hugging Face in your network | `https://huggingface.co` |
 | `CUDA_VISIBLE_DEVICES` | GPU selection | 0 |
 
 ### Exit Codes

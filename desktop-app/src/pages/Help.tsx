@@ -21,15 +21,16 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
         title: 'Get a first model',
         lines: [
           'The Dashboard suggests a model that fits this computer while none is loaded.',
-          'Move the downloaded file into the folder shown there and choose "Load and chat".',
-          'SnapLLM does not download models by itself.',
+          'Choose "Download", and then "Load and chat". SnapLLM gets the model from Hugging Face and checks the file.',
+          'If downloads are turned off, the Dashboard shows a link and the folder for the file.',
         ],
         link: { path: '/', label: 'Open the Dashboard' },
       },
       {
         title: 'Load more models',
         lines: [
-          'The Models page lists the files in the models folder. Several models can be loaded at once.',
+          'With "Get a model" on the Models page, you find and download other models.',
+          'The page lists the files in the models folder. Several models can be loaded at once.',
           'Unloading a model frees its memory. The file stays.',
         ],
         link: { path: '/models', label: 'Open Models' },
@@ -182,7 +183,7 @@ const TOPICS: Array<{ title: string; topics: Topic[] }> = [
     topics: [
       { title: 'Answers are slow', lines: ['Choose a smaller model or a Q4 file. A graphics card or an Apple computer with an M chip is much faster than a processor alone.'], link: { path: '/metrics', label: 'Open Metrics' } },
       { title: 'A model does not load', lines: ['It may be too large for the memory of this computer; it needs somewhat more memory than the size of its file. Unload other models or choose a smaller file.'], link: { path: '/models', label: 'Open Models' } },
-      { title: 'The server asks for an API key', lines: ['It printed a key when it first started. Enter it in Server Settings, or ask an admin for one.'], link: { path: '/settings', label: 'Open Server Settings' } },
+      { title: 'The server asks for an API key', lines: ['Its first start created a key, and its log names the file. Enter the key in Server Settings, or ask an admin for one.'], link: { path: '/settings', label: 'Open Server Settings' } },
     ],
   },
 ];
