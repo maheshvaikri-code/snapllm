@@ -2189,7 +2189,9 @@ curl -H "$H" "$A/suggestions"                            # Needs no internet
 To write a token, a computer reads the whole model once. So the speed is about the speed of the memory divided by the size of the model. Models with
 `A3B` or similar in their name only read a part of themselves and are faster.
 
-- **The speeds are estimates** for one chat. Long conversations are slower.
+- **The speeds are estimates** for one chat. Long conversations are slower. Measured on 1 January 2027 on an Apple M6 (16 GB), with two chats of
+  160 tokens each: Qwen3.5 4B (Q4_K_M) wrote 38 tokens/s on the GPU (estimates: 27 to 32) and 26 on the processor (estimate: 25). Granite 4.0 Tiny,
+  which reads about a seventh of itself, wrote 83 (estimate: 74).
 - **Suggested means:** at least 8 tokens per second, and enough memory for a conversation and for other programs. A model that fits only partly
   on the graphics card must reach 25.
 - **Dedicated cards of other makers** do not tell how fast they are. SnapLLM then expects a slow one, until a chat shows more.

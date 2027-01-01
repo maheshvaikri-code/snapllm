@@ -52,6 +52,8 @@ void test_speed() {
     assert(about(advice::judge(m6, 2497280256).tokens_per_second, 39));
     assert(about(advice::judge(m6, 1834426016).tokens_per_second, 50));
     assert(about(advice::judge(computer(16, 130), 1834426016).tokens_per_second, 38));
+    assert(about(advice::judge(computer(16, 130), 3032091584).tokens_per_second, 26));
+    assert(about(advice::judge(m6, 4230976352, advice::share_read("granite-4.0-tiny-7B-A1B")).tokens_per_second, 83));
     // A model that is partly on the card is between both
     const auto pc = with_card(64, 50, 8, 400);
     const auto whole = advice::judge(pc, 5 * kGiB), part = advice::judge(pc, 14 * kGiB), none = advice::judge(computer(64, 50), 14 * kGiB);
