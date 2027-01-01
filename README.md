@@ -27,15 +27,27 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/maheshvaikri-code/snapllm/releases"><img src="https://img.shields.io/github/v/tag/maheshvaikri-code/snapllm?label=version&style=flat-square" alt="Version"/></a>
-  <a href="https://github.com/maheshvaikri-code/snapllm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/ci.yml?branch=main&style=flat-square" alt="CI"/></a>
-  <a href="https://github.com/maheshvaikri-code/snapllm/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT"/></a>
-  <a href="https://github.com/maheshvaikri-code/snapllm/stargazers"><img src="https://img.shields.io/github/stars/maheshvaikri-code/snapllm?style=flat-square" alt="Stars"/></a>
-  <a href="https://github.com/maheshvaikri-code/snapllm/issues"><img src="https://img.shields.io/github/issues/maheshvaikri-code/snapllm?style=flat-square" alt="Issues"/></a>
-  <img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square" alt="PRs welcome"/>
-  <img src="https://img.shields.io/badge/C++-17-blue.svg?style=flat-square" alt="C++17"/>
-  <img src="https://img.shields.io/badge/CUDA-12.x-green.svg?style=flat-square" alt="CUDA 12.x"/>
-  <img src="https://img.shields.io/badge/llama.cpp-latest-orange.svg?style=flat-square" alt="llama.cpp"/>
+  <a href="https://github.com/maheshvaikri-code/snapllm/releases"><img src="https://img.shields.io/github/v/release/maheshvaikri-code/snapllm?label=release&amp;style=flat-square" alt="Release"/></a>
+  <a href="https://github.com/maheshvaikri-code/snapllm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/ci.yml?branch=main&amp;label=CI&amp;style=flat-square" alt="CI"/></a>
+  <a href="https://github.com/maheshvaikri-code/snapllm/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/maheshvaikri-code/snapllm/codeql.yml?branch=main&amp;label=CodeQL&amp;style=flat-square" alt="CodeQL"/></a>
+  <a href="https://hub.docker.com/r/maheshvaikri/snapllm"><img src="https://img.shields.io/docker/pulls/maheshvaikri/snapllm?style=flat-square" alt="Docker pulls"/></a>
+  <a href="https://github.com/maheshvaikri-code/snapllm/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"/></a>
+  <a href="https://github.com/maheshvaikri-code/snapllm"><img src="https://img.shields.io/github/stars/maheshvaikri-code/snapllm?style=flat-square" alt="Stars"/></a>
+</p>
+
+<p align="center">
+  <a href="#nvidia-gpus"><img src="https://img.shields.io/badge/NVIDIA-CUDA_12-76B900?style=flat-square&amp;logo=nvidia&amp;logoColor=white" alt="NVIDIA: CUDA"/></a>
+  <a href="#gpus-of-amd-and-intel"><img src="https://img.shields.io/badge/AMD-Vulkan_%7C_ROCm-ED1C24?style=flat-square&amp;logo=amd&amp;logoColor=white" alt="AMD: Vulkan or ROCm"/></a>
+  <a href="#gpus-of-amd-and-intel"><img src="https://img.shields.io/badge/Intel-Vulkan-0071C5?style=flat-square&amp;logo=intel&amp;logoColor=white" alt="Intel: Vulkan"/></a>
+  <a href="QUICKSTART.md#opening-it-on-a-mac"><img src="https://img.shields.io/badge/Apple_Silicon-Metal-555555?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="Apple Silicon: Metal"/></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/maheshvaikri-code/snapllm/releases"><img src="https://img.shields.io/badge/runs_on-Windows_%7C_Linux_%7C_macOS-informational?style=flat-square" alt="Windows, Linux and macOS"/></a>
+  <a href="https://hub.docker.com/r/maheshvaikri/snapllm"><img src="https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ED?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker: amd64 and arm64"/></a>
+  <a href="#api-reference"><img src="https://img.shields.io/badge/API-OpenAI_%7C_Anthropic-8A2BE2?style=flat-square" alt="API: OpenAI and Anthropic"/></a>
+  <a href="https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md#tools-from-mcp-servers"><img src="https://img.shields.io/badge/tools-MCP-8A2BE2?style=flat-square" alt="Tools: MCP"/></a>
+  <a href="https://github.com/ggml-org/llama.cpp"><img src="https://img.shields.io/badge/llama.cpp-b13666-orange?style=flat-square" alt="llama.cpp b13666"/></a>
 </p>
 
 <p align="center">

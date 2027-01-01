@@ -3082,7 +3082,8 @@ the NVIDIA image as `<version>-cuda` and `cuda`. The protected GitHub environmen
 
 [docker/README.md](docker/README.md) is also the page on Docker Hub, and the workflow puts it there after the images. The token must be allowed to
 read, write and delete for this; otherwise the run shows a warning, and you can paste the file there yourself. Links must be complete addresses,
-because Docker Hub does not know the other files. CI runs the first command and the Compose file of the page.
+because Docker Hub does not know the other files. To correct the page between releases, change the
+file on `main` and start Update the Docker Hub page under Actions. CI runs the first command and the Compose file of the page.
 
 ## Build with Vulkan
 
