@@ -9,6 +9,7 @@
 
 [Source code](https://github.com/maheshvaikri-code/snapllm) ·
 [Documentation](https://github.com/maheshvaikri-code/snapllm/blob/main/DEVELOPER_GUIDE.md) ·
+[Demo videos](#demo-videos) ·
 [Changes](https://github.com/maheshvaikri-code/snapllm/blob/main/CHANGELOG.md) ·
 [Report a problem](https://github.com/maheshvaikri-code/snapllm/issues)
 
@@ -131,6 +132,16 @@ curl http://localhost:6930/v1/chat/completions \
 | Anthropic, such as Claude Code | `http://localhost:6930` |
 
 This key may change everything. Make a separate key for each app on the **API Keys** page.
+
+## Demo videos
+
+- [The web UI, with switching models and creating pictures](https://vimeo.com/1157629276) (1 minute)
+- [The server and its API](https://vimeo.com/1157624031) (8 minutes)
+- [Starting the server without Docker](https://github.com/maheshvaikri-code/snapllm/blob/main/video/How_To_Start_Server_Locally.mp4)
+- [Creating a picture](https://github.com/maheshvaikri-code/snapllm/blob/main/video/ImageGenerationDemo.mp4)
+- [Chatting with a model](https://github.com/maheshvaikri-code/snapllm/blob/main/video/20260208_184422.mp4)
+
+They show earlier versions, so some pages look different now.
 
 ## What to keep
 
