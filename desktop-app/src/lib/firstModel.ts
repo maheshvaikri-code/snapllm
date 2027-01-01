@@ -8,13 +8,14 @@ const FALLBACK_MEMORY = 8 * 1024 ** 3;
 export interface SuggestedModel {
   name: string;
   text: string;
+  repository: string;
   file: string;
   size: number;
   url: string;
 }
 
 const qwen = (size: string, file: string, bytes: number, text: string): SuggestedModel => ({
-  name: `Qwen3 ${size}`, text, file, size: bytes,
+  name: `Qwen3 ${size}`, text, file, repository: `Qwen/Qwen3-${size}-GGUF`, size: bytes,
   url: `https://huggingface.co/Qwen/Qwen3-${size}-GGUF/resolve/main/${file}?download=true`,
 });
 
@@ -47,6 +48,15 @@ export const chatModels = (models: ScannedModel[]): ScannedModel[] => models.fil
 
 export const modelIdFromPath = (path: string): string =>
   (path.split(/[/\\]/).pop() ?? '').replace(/\.(gguf|safetensors)$/i, '').toLowerCase().replace(/[^a-z0-9]/g, '-');
+
+/** How long a download still takes, or an empty text while nobody can know */
+export const timeLeft = (bytes: number, perSecond: number): string => {
+  if (perSecond <= 0 || bytes <= 0) return '';
+  const minutes = bytes / perSecond / 60;
+  if (minutes < 1) return 'less than a minute left';
+  if (minutes < 90) return `about ${Math.round(minutes)} ${Math.round(minutes) === 1 ? 'minute' : 'minutes'} left`;
+  return `about ${Math.round(minutes / 60)} hours left`;
+};
 
 /** Decimal, like the sizes on download pages */
 export const formatSize = (bytes: number): string =>

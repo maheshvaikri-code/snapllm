@@ -247,7 +247,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
         "/api/v1/audit", "/api/v1/audit/check", "/api/v1/config/recommendations", "/api/v1/contexts/stats", "/api/v1/metrics", "/api/v1/models/cache/stats",
         "/api/v1/routes", "/api/v1/saved-replies", "/api/v1/server/metrics", "/api/v1/servers"};
     static constexpr std::string_view kOperators[] = {
-        "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
+        "/api/v1/model-downloads", "/api/v1/models/load", "/api/v1/models/scan", "/api/v1/models/switch", "/api/v1/models/unload",
         "/api/v1/routes"};
     if (role == Role::Admin) return true;
     if (role == Role::Rejected) return false;
@@ -265,6 +265,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (method == "GET" || method == "HEAD") {
         return is_one_of(path, kEveryone) || (uses_models && (starts_with(path, "/api/v1/images/") || path == "/api/v1/me/keys")) ||
                (role != Role::User && is_one_of(path, kViewers)) ||
+               (role == Role::Operator && (path == "/api/v1/model-downloads" || starts_with(path, "/api/v1/model-downloads/"))) ||
                (role == Role::Operator && path == "/api/v1/config");  // Has no secrets
     }
     if (method == "POST" && path == "/api/v1/auth/logout") return true;
@@ -273,7 +274,7 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (uses_models && is_model_endpoint(method, path)) return true;
     if (role != Role::Operator) return false;
     // Deleting a model only takes it out of memory
-    if (method == "DELETE") return starts_with(path, "/api/v1/routes/") || starts_with(path, "/api/v1/models/");
+    if (method == "DELETE") return starts_with(path, "/api/v1/routes/") || starts_with(path, "/api/v1/model-downloads/") || starts_with(path, "/api/v1/models/");
     if (method != "POST") return false;
     static constexpr std::string_view kServer = "/api/v1/servers/";
     static constexpr std::string_view kCheck = "/check";

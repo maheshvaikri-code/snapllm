@@ -150,7 +150,7 @@ struct Address {
     std::string origin;                         ///< "https://hooks.example.com:443"
     std::string path;                           ///< With what follows a "?"
 };
-std::optional<Address> split_address(const std::string& url, std::string& error);
+std::optional<Address> split_address(const std::string& url, std::string& error, size_t longest = 0);
 /// Scheme and host, to recognise the address.
 std::string shown_address(const std::string& url);
 

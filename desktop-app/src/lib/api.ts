@@ -961,6 +961,55 @@ export interface FolderScan {
   total_memory_bytes?: number;
 }
 
+export interface ModelDownload {
+  id: string;
+  repository: string;
+  file: string;
+  path: string;
+  state: 'waiting' | 'downloading' | 'checking' | 'done' | 'failed';
+  size_bytes: number;
+  received_bytes: number;
+  bytes_per_second: number;
+  problem: string | null;
+}
+
+export interface ModelDownloads {
+  available: boolean;
+  /** Why no downloads are possible */
+  problem: string | null;
+  folder: string;
+  free_bytes: number | null;
+  downloads: ModelDownload[];
+}
+
+export interface FoundModel {
+  repository: string;
+  license: string | null;
+  downloads: number;
+}
+
+export interface FoundModelFiles {
+  repository: string;
+  license: string | null;
+  needs_consent: boolean;
+  files: { file: string; size_bytes: number; parts: number; projector: boolean }[];
+}
+
+export const getModelDownloads = async (): Promise<ModelDownloads> => (await api.get<ModelDownloads>('/model-downloads')).data;
+
+export const searchModels = async (query: string): Promise<FoundModel[]> =>
+  (await api.get<{ models: FoundModel[] }>('/model-downloads/search', { params: { query } })).data.models;
+
+export const getModelFiles = async (repository: string): Promise<FoundModelFiles> =>
+  (await api.get<FoundModelFiles>('/model-downloads/files', { params: { repository } })).data;
+
+export const startModelDownload = async (repository: string, file: string): Promise<ModelDownload> =>
+  (await api.post<{ download: ModelDownload }>('/model-downloads', { repository, file })).data.download;
+
+export const removeModelDownload = async (id: string): Promise<void> => {
+  await api.delete(`/model-downloads/${encodeURIComponent(id)}`);
+};
+
 /** What is in a folder on the computer of the server. A missing folder has no models. */
 export const getFolderScan = async (path: string): Promise<FolderScan> => {
   try {

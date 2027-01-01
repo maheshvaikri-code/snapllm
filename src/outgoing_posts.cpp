@@ -45,7 +45,7 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
                                          const Options& options) {
     const size_t keep_bytes = options.keep_bytes;
     Reply reply;
-    const auto address = alerts::split_address(url, reply.problem);
+    const auto address = alerts::split_address(url, reply.problem, options.longest_address);
     const auto server = address ? parse_server_url(address->origin, reply.problem) : std::nullopt;
     if (!server) return reply;
     reply.server = server->host;
@@ -74,16 +74,19 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
         reply.status = response.status;
         reply.content_type = response.get_header_value("Content-Type");
         reply.session = response.get_header_value("Mcp-Session-Id");
+        reply.location = response.get_header_value("Location");
         const std::string wait = response.get_header_value("Retry-After");
         if (!wait.empty() && wait.size() <= 6 && std::all_of(wait.begin(), wait.end(), [](char c) { return c >= '0' && c <= '9'; })) {
             reply.retry_after = std::stoi(wait);
         }
+        if (options.receive) return reply.status == 200 || reply.status == 206;
         return keep_bytes > 0;  // Otherwise the rest of the answer is not needed, however long it is
     };
     const auto end = std::chrono::steady_clock::now() + options.longest;
     request.content_receiver = [&](const char* data, size_t length, size_t, size_t) {
         // The library looks at the clock only when it has to wait for more
         if (std::chrono::steady_clock::now() >= end) return false;
+        if (options.receive) return options.receive(reply.status, data, length);
         reply.body.append(data, std::min(length, keep_bytes - reply.body.size()));
         if (options.enough && options.enough(reply.body)) {
             reply.complete = true;
@@ -97,7 +100,7 @@ OutgoingPosts::Reply OutgoingPosts::post(const std::string& url, const Headers& 
     sender.client.set_follow_location(false);
     sender.client.set_path_encode(false);                   // The address stays exactly as it was entered
     sender.client.set_connection_timeout(std::min(std::chrono::milliseconds(5000), options.longest));
-    sender.client.set_read_timeout(std::max(std::chrono::milliseconds(10000), options.longest));
+    sender.client.set_read_timeout(options.silent.count() > 0 ? options.silent : std::max(std::chrono::milliseconds(10000), options.longest));
     sender.client.set_write_timeout(10);
     sender.client.set_max_timeout(options.longest);
     {

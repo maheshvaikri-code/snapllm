@@ -286,10 +286,10 @@ bool Webhook::wants(const std::string& topic) const {
     return enabled && std::find(topics.begin(), topics.end(), topic) != topics.end();
 }
 
-std::optional<Address> split_address(const std::string& url, std::string& error) {
+std::optional<Address> split_address(const std::string& url, std::string& error, size_t longest) {
     error = "The address must look like https://hooks.example.com/services/...";
     const size_t scheme = url.find("://");
-    if (url.size() > kMaxAddressBytes || scheme == std::string::npos ||
+    if (url.size() > (longest > 0 ? longest : kMaxAddressBytes) || scheme == std::string::npos ||
         std::any_of(url.begin(), url.end(), [](unsigned char c) { return c <= 0x20 || c >= 0x7f || c == '#' || c == '\\'; })) {
         return std::nullopt;
     }

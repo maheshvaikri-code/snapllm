@@ -39,7 +39,7 @@ services:
       - /tmp
     volumes:
       - ./workspace:/workspace
-      - "${SNAPLLM_HOST_MODELS_PATH:-./models}:/models:ro"
+      - "${SNAPLLM_HOST_MODELS_PATH:-./models}:/models:${SNAPLLM_MODELS_ACCESS:-ro}"
       - ./config:/app/.config/snapllm
   snapllm-ui:
     build:

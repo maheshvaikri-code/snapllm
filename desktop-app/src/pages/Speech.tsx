@@ -16,6 +16,7 @@ import { canOpen, useMe } from '../lib/roles';
 import {
   MOST_MINUTES, SUGGESTED_LISTENERS, SUGGESTED_SPEAKERS, UnusableRecording, isListener, isSpeaker, minutes, speechFiles, subtitles, usableRecording,
 } from '../lib/speech';
+import SuggestedDownloads from '../components/models/SuggestedDownloads';
 import { Alert, Button, Card, Select, Spinner, Textarea, Toggle } from '../components/ui';
 
 const LANGUAGES = [
@@ -74,25 +75,7 @@ function GetModel({ listens }: { listens: boolean }) {
         </div>
       ))}
       {mayLoad && scan && !found.some(({ projector }) => projector) && (
-        <>
-          <ul className="space-y-3">
-            {suggested.map(({ name, text, files }) => (
-              <li key={name} className="p-4 rounded-xl border border-surface-200 dark:border-surface-700 space-y-2">
-                <p className="font-medium text-surface-900 dark:text-white">{name}</p>
-                <p className="text-sm text-surface-500">{text} It has two files, and both are needed.</p>
-                {files.map(({ file, size, url }, index) => (
-                  <a key={url} href={url} target="_blank" rel="noopener noreferrer"
-                    className="flex items-center gap-2 text-sm font-medium text-brand-600 dark:text-brand-400 underline">
-                    <Download className="w-4 h-4" aria-hidden />
-                    <span>Download file {index + 1} of 2 <span className="sr-only">of {name}, {file}, </span>({formatSize(size)})</span>
-                  </a>
-                ))}
-              </li>
-            ))}
-          </ul>
-          <p className="text-sm text-surface-500">From Hugging Face, with the free Apache 2.0 license. Move the files into this folder on the computer that runs SnapLLM. The model then appears here by itself.</p>
-          <p className="flex items-start gap-2 text-sm"><FolderOpen className="w-4 h-4 mt-0.5 shrink-0 text-surface-500" aria-hidden /><code className="break-all">{folder}</code></p>
-        </>
+        <SuggestedDownloads folder={folder} suggestions={suggested} />
       )}
     </div>
   );

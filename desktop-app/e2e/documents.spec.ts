@@ -6,7 +6,7 @@ const model = (id: string, type = 'llm') => ({ id, name: id, type, active: type 
 const PASSAGE = { number: 1, document_id: 'doc_1', document: 'contract.pdf', page: 2, text: 'The contract ends in May.', similarity: 0.8 };
 
 /** A server that remembers its collections */
-async function connect(page: Page, { models = [model('tiny'), model('nomic', 'embedding')], role = 'admin', scan = [] as object[], unreadable = 0 } = {}) {
+async function connect(page: Page, { models = [model('tiny'), model('nomic', 'embedding')], role = 'admin', scan = [] as object[], unreadable = 0, downloads = false, started = [] as object[] } = {}) {
   const collections: Array<Record<string, unknown> & { id: string; documents: Array<Record<string, unknown>> }> = [];
   const added: Array<{ name: string; text: string }> = [];
   const chats: Array<Record<string, unknown>> = [];
@@ -20,6 +20,10 @@ async function connect(page: Page, { models = [model('tiny'), model('nomic', 'em
     if (path === '/me') return reply({ id: 'me', name: 'Me', role });
     if (path === '/config') return reply({ status: 'success', default_models_path: '/home/me/Models', auth: { required: false }, scheduler: {} });
     if (path === '/models/scan') return reply({ models: scan });
+    if (path === '/model-downloads') {
+      if (body) started.push(body);
+      return reply({ status: 'success', available: downloads, problem: downloads ? null : 'Downloads are turned off on this server', folder: '/home/me/Models', free_bytes: 1e12, downloads: [] });
+    }
     if (path === '/models/load') {
       models.push(model(body.model_id, 'embedding'));
       return reply({ status: 'success' });
@@ -157,6 +161,18 @@ test('says how to get the model that documents need', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'One more model is needed' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Download Nomic Embed Text' })).toBeVisible();
   await expect(page.getByText('/home/me/Models')).toBeVisible();
+});
+
+test('downloads the model that documents need, and both files for speech', async ({ page }) => {
+  const started: object[] = [];
+  await connect(page, { models: [model('tiny')], downloads: true, started });
+  await page.goto('/documents');
+  await page.getByRole('button', { name: 'Download Nomic Embed Text' }).click();
+  await expect.poll(() => started).toEqual([{ repository: 'nomic-ai/nomic-embed-text-v1.5-GGUF', file: 'nomic-embed-text-v1.5.Q8_0.gguf' }]);
+  await expect(page.getByRole('link', { name: /^Download/ })).toHaveCount(0);
+  await page.goto('/speech');
+  await page.getByRole('button', { name: 'Download Qwen3 ASR 0.6B' }).click();
+  await expect.poll(() => started.slice(1)).toEqual(['Qwen3-ASR-0.6B-Q8_0.gguf', 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf'].map((file) => ({ repository: 'ggml-org/Qwen3-ASR-0.6B-GGUF', file })));
 });
 
 test('loads the model from the models folder', async ({ page }) => {

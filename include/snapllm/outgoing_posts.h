@@ -29,6 +29,7 @@ public:
         bool complete = false;          ///< The body is whole, or `enough` said so
         std::string content_type;
         std::string session;            ///< Mcp-Session-Id
+        std::string location;           ///< Where a redirect leads. It is not followed
     };
     struct Options {
         size_t keep_bytes = 0;          ///< Of the body. 0: it is not read
@@ -38,6 +39,10 @@ public:
         std::function<bool(const std::string& body)> enough{};
         std::string method = "POST";
         std::string content_type = "application/json";
+        size_t longest_address = 0;     ///< In bytes. 0: as for addresses that people enter
+        std::chrono::milliseconds silent{0};  ///< How long nothing may come. 0: as `longest`
+        /// Gets the body of an answer with status 200 or 206 instead of `Reply::body`. Returns false to end the request.
+        std::function<bool(int status, const char* data, size_t length)> receive{};
     };
 
     Reply post(const std::string& url, const Headers& headers, const std::string& body, size_t keep_bytes = 0,

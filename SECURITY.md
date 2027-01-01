@@ -31,6 +31,9 @@ SnapLLM is local-first and listens on loopback by default.
   characters. Supply it only through the process environment.
 - Without `SNAPLLM_API_KEY`, SnapLLM may create an admin key, and keeps it in a file that only its owner can read. The log
   names this file but does not show the key.
+- **Model downloads:** admins and operators can download models from Hugging Face. Files are checked against its checksums, and nothing
+  comes from other servers. Turn it off with `SNAPLLM_MODEL_DOWNLOADS=off`. A model file is data that a large library reads, so use
+  models of makers you trust.
 - **Shared computers:** signing out deletes the chats, pictures and agents that the web UI keeps in the browser.
 - Connections are not encrypted unless you give SnapLLM a certificate with `--tls-cert` and `--tls-key`
   (TLS 1.2 or later), or use a reverse proxy with HTTPS. Only its owner should be able to read the key file.

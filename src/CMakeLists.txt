@@ -37,6 +37,9 @@ set(SNAPLLM_SOURCES
     audit_log.cpp               # Changes to the server and refused keys
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
+    model_hub.cpp               # Models on Hugging Face
+    model_downloads.cpp         # Downloads them into the models folder
+    server_downloads.cpp        # Endpoints for that
     server_certificate.cpp      # Answers https:// itself
     trusted_certificates.cpp    # Finds the certificates that this computer trusts
     server_audit.cpp            # Endpoints for that
@@ -647,6 +650,20 @@ if(BUILD_TESTING)
     )
     add_test(NAME context_persistence COMMAND snapllm_context_persistence_test)
 
+    add_executable(snapllm_model_hub_test
+        ${CMAKE_SOURCE_DIR}/tests/model_hub_test.cpp
+        model_hub.cpp
+        remote_address.cpp
+    )
+    target_include_directories(snapllm_model_hub_test PRIVATE ${CMAKE_SOURCE_DIR}/external)
+    target_link_libraries(snapllm_model_hub_test PRIVATE snapllm_server_security)
+    if(WIN32)
+        target_link_libraries(snapllm_model_hub_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(snapllm_model_hub_test PRIVATE pthread)
+    endif()
+    add_test(NAME model_hub COMMAND snapllm_model_hub_test)
+
     add_executable(snapllm_server_limits_test
         ${CMAKE_SOURCE_DIR}/tests/server_limits_test.cpp
         daemon_manager.cpp
@@ -727,12 +744,14 @@ if(BUILD_TESTING)
     # Named keys, limits and usage through a real server; needs no model
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
-        add_test(NAME access_http COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli>)
-        set_tests_properties(access_http PROPERTIES TIMEOUT 420)  # Takes 1 minute, but 3 on small computers
+        foreach(part basics limits features servers)
+            add_test(NAME access_http_${part} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tests/access_http_test.py $<TARGET_FILE:snapllm_cli> --part ${part})
+            set_tests_properties(access_http_${part} PROPERTIES TIMEOUT 420)  # Each takes much less, also on small computers
+        endforeach()
         # Both compute with a model on all cores. At the same time, their threads block each other
         # and each takes several times as long.
-        set_tests_properties(access_http context_model PROPERTIES RESOURCE_LOCK inference)
+        set_tests_properties(access_http_basics context_model PROPERTIES RESOURCE_LOCK inference)
     endif()
 
     add_executable(snapllm_prefetch_engine_test

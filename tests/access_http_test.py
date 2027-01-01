@@ -1891,7 +1891,7 @@ def check_cloud(server):
     cost = (600 * 3 + 400 * 0.3 + 100 * 15) / 1e6
     status, reply = chat(temperature=0.5, top_k=5, repeat_penalty=1.2, enable_thinking=False)
     check(status == 200 and reply["choices"][0]["message"]["content"] == "Hi", "chat", reply)
-    sent = seen[-1]
+    sent = [one for one in seen if one[1]][-1]     # Checks of the provider can come at any time
     check(sent[0] == "/v1/chat/completions" and sent[1]["model"] == "org/big" and sent[1]["temperature"] == 0.5 and
           sent[2]["Authorization"] == "Bearer cloud-secret" and
           not any(name.lower().startswith("x-snapllm") for name in sent[2]), "request", sent)
@@ -5743,6 +5743,220 @@ def check_slow_servers(binary, home):
         other.server_close()
 
 
+class ModelHub:
+    """Hugging Face, as far as downloads need it, with files that are wrong in several ways."""
+    def __init__(self):
+        self.requests, self.broken, self.go_on, self.sending = [], set(), threading.Event(), threading.Event()
+        noise = b"GGUF" + bytes(range(256)) * 12000
+        self.files = {"good.gguf": noise, "slow.gguf": noise + b"slow", "sum.gguf": noise + b"x", "page.gguf": b"<html>" * 2000,
+                      "far.gguf": noise + b"far", "long.gguf": noise + b"long", "whole.gguf": noise + b"whole",
+                      "Q4/big-00001-of-00002.gguf": noise + b"one", "Q4/big-00002-of-00002.gguf": noise + b"two",
+                      "mmproj-good.gguf": b"GGUF" + b"m" * 5000}
+        hub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, body=b"", **headers):
+                self.send_response(status)
+                for name, value in {"Content-Length": str(len(body)), **headers}.items():
+                    self.send_header(name.replace("_", "-"), value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                hub.requests.append((self.path, dict(self.headers)))
+                url = urllib.parse.urlsplit(self.path)
+                if url.path == "/api/models":
+                    names = ["org/tiny", "../../etc/passwd", "org/a b", "evil"]
+                    return self.reply(200, json.dumps([{"id": n, "downloads": 5, "tags": ["gguf", "license:mit"]} for n in names]).encode())
+                if url.path in ("/api/models/org/tiny", "/api/models/org/gated"):
+                    def entry(name, content, **more):
+                        digest = hashlib.sha256(content).hexdigest() if name != "sum.gguf" else "0" * 64
+                        size = len(content) - (100 if name == "long.gguf" else 0)
+                        return {"rfilename": name, "size": size, "lfs": {"sha256": digest, "size": size}, **more}
+                    files = [entry(*one) for one in hub.files.items()]
+                    files += [entry(name, b"GGUF") for name in ("../evil.gguf", "/evil.gguf", "a/../../evil.gguf", "con.gguf", ".hidden.gguf",
+                                                                "a\\evil.gguf", "evil.exe", "half-00001-of-00002.gguf", "evil\n.gguf")]
+                    files.append({"rfilename": "unchecked.gguf", "size": 4})
+                    return self.reply(200, json.dumps({"id": url.path[12:], "sha": "c" * 40, "tags": ["license:mit"], "siblings": files,
+                                                       "gated": "manual" if "gated" in url.path else False}).encode())
+                start = "/org/tiny/resolve/" + "c" * 40 + "/"
+                if url.path.startswith(start):
+                    name = url.path[len(start):]
+                    there = "http://localhost:1/" if name == "far.gguf" else "/cdn/"
+                    return self.reply(302, Location=there + name + "?signature=" + "s" * 3000)
+                name = url.path[len("/cdn/"):]
+                if name not in hub.files:
+                    return self.reply(404)
+                content, begin = hub.files[name], 0
+                if "Range" in self.headers and name != "whole.gguf":
+                    begin = int(self.headers["Range"][6:-1])
+                self.send_response(206 if begin else 200)
+                if name != "long.gguf":
+                    self.send_header("Content-Length", str(len(content) - begin))
+                self.end_headers()
+                half = len(content) // 2
+                try:
+                    if name in hub.broken:
+                        hub.broken.discard(name)
+                        self.wfile.write(content[begin:half])
+                        return
+                    if name == "slow.gguf" and begin < half:
+                        self.wfile.write(content[begin:half])
+                        self.wfile.flush()
+                        hub.sending.set()
+                        hub.go_on.wait(20)
+                        begin = half
+                    self.wfile.write(content[begin:])
+                except OSError:
+                    pass  # The client has gone
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.go_on.set()
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def check_model_downloads(binary, home):
+    """Files get into the models folder only if they are whole and right."""
+    folder = home / "downloading"
+    models = folder / "models"
+    models.mkdir(parents=True)
+    hub = ModelHub()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json"), "SNAPLLM_MODELS_PATH": str(models), "SNAPLLM_HUGGING_FACE_URL": hub.url}
+    place = "/api/v1/model-downloads"
+
+    def begin():
+        return Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+
+    def start(file, key=ADMIN, repository="org/tiny"):
+        return server.call("POST", place, {"repository": repository, "file": file}, key)[:2]
+
+    def find(file):
+        return next((d for d in server.call("GET", place, key=ADMIN)[1]["downloads"] if d["file"] == file), None)
+
+    def finish(file, seconds=25):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            found = find(file)
+            if found and found["state"] in ("done", "failed"):
+                return found
+            time.sleep(0.05)
+        return found
+
+    server = begin()
+    try:
+        # Who may do it, and what is offered
+        operator, user = (server.call("POST", "/api/v1/keys", {"name": role, "role": role}, ADMIN)[1]["api_key"] for role in ("operator", "user"))
+        check(server.call("GET", place, key=user)[0] == 403 and start("good.gguf", user)[0] == 403, "users may not download")
+        check(server.call("GET", place + "/search?query=x", key=user)[0] == 403 and server.call("GET", place)[0] == 401, "nor search")
+        reply = server.call("GET", place, key=operator)[1]
+        check(reply["available"] and reply["folder"] == str(models) and reply["downloads"] == [] and reply["free_bytes"] > 0, "nothing yet", reply)
+        status, reply, _ = server.call("GET", place + "/search?query=" + urllib.parse.quote("a&limit=9 b"), key=operator)
+        check(status == 200 and reply["models"] == [{"repository": "org/tiny", "license": "mit", "downloads": 5}], "search", reply)
+        check(hub.requests[-1][0].endswith("&search=a%26limit%3D9%20b"), "the text stays one value", hub.requests[-1][0])
+        check("Authorization" not in hub.requests[-1][1], "no key for others")
+        check(server.call("GET", place + "/search", key=operator)[0] == 400, "search without a text")
+        files = server.call("GET", place + "/files?repository=org/tiny", key=operator)[1]["files"]
+        check({f["file"] for f in files} == set(hub.files) - {"Q4/big-00002-of-00002.gguf"}, "only files that can be used", files)
+        check(files[-1] == {"file": "mmproj-good.gguf", "size_bytes": 5004, "parts": 1, "projector": True}, "second files come last", files)
+        for name in ("", "tiny", "../tiny", "org/../tiny", "org/tiny/x", "org/ti ny", "org/tiny?x=1"):
+            check(server.call("GET", place + "/files?repository=" + urllib.parse.quote(name, safe=""), key=operator)[0] == 400, "a wrong name", name)
+        check(server.call("GET", place + "/files?repository=org/other", key=operator)[0] == 404, "a model that does not exist")
+        for body in ([], {}, {"repository": "org/tiny"}, {"repository": 5, "file": "x"}, {"repository": "org/tiny", "file": "good.gguf", "folder": "/tmp"}):
+            check(server.call("POST", place, body, ADMIN)[0] == 400, "a wrong request", body)
+        for name in ("../evil.gguf", "unchecked.gguf", "evil.exe", "half-00001-of-00002.gguf"):
+            check(start(name)[0] == 404, "a file that is not offered", name)
+        status, reply = start("good.gguf", repository="org/gated")
+        check(status == 400 and "huggingface.co/org/gated" in reply["error"]["message"], "conditions that need consent", reply)
+
+        # Connections that break off, and large models in several files
+        hub.broken.update(("good.gguf", "whole.gguf", "Q4/big-00002-of-00002.gguf"))
+        check(start("good.gguf", operator)[0] == 202 and start("whole.gguf")[0] == 202 and start("Q4/big-00001-of-00002.gguf")[0] == 202, "start")
+        for name in ("good.gguf", "whole.gguf", "Q4/big-00001-of-00002.gguf"):
+            done = finish(name)
+            check(done["state"] == "done" and done["received_bytes"] == done["size_bytes"], "done", done)
+        for name in ("good.gguf", "whole.gguf", "Q4/big-00001-of-00002.gguf", "Q4/big-00002-of-00002.gguf"):
+            check((models / name.split("/")[-1]).read_bytes() == hub.files[name], "the right content", name)
+        half = len(hub.files["good.gguf"]) // 2
+        ranges = [headers["Range"] for path, headers in hub.requests if path.startswith("/cdn/good.gguf") and "Range" in headers]
+        check(ranges == [f"bytes={half}-"], "it goes on where it was", ranges)
+
+        # What is wrong does not stay
+        for name, text in (("sum.gguf", "checksum"), ("page.gguf", "not a GGUF"), ("far.gguf", "not its own"), ("long.gguf", "larger")):
+            check(start(name)[0] == 202, "start", name)
+            found = finish(name)
+            check(found["state"] == "failed" and text in (found["problem"] or ""), "a bad file", found)
+            check(server.call("DELETE", place + "/" + found["id"], key=operator)[0] == 200 and find(name) is None, "off the list")
+        (models / "mmproj-good.gguf").write_bytes(b"mine")
+        status, reply = start("mmproj-good.gguf")
+        check(status == 409 and "another file" in reply["error"]["message"] and (models / "mmproj-good.gguf").read_bytes() == b"mine", "no file is replaced", reply)
+        (models / "mmproj-good.gguf").write_bytes(b"GGUF" + b"n" * 5000)
+        check(start("mmproj-good.gguf")[0] == 202 and finish("mmproj-good.gguf")["state"] == "failed", "also not one of the same size")
+        check((models / "mmproj-good.gguf").read_bytes() == b"GGUF" + b"n" * 5000, "it stays as it was")
+        before = len(hub.requests)
+        check(start("good.gguf")[0] == 202 and finish("good.gguf")["state"] == "done", "a file that is there")
+        check(not any(path.startswith("/cdn/") for path, _ in hub.requests[before:]), "is not loaded again")
+        check(not list(models.glob("*.part")), "nothing is left over", list(models.iterdir()))
+
+        # Cancel
+        check(start("slow.gguf")[0] == 202 and hub.sending.wait(10), "a slow one")
+        status, reply = start("slow.gguf")
+        check(status == 409 and "already" in reply["error"]["message"], "not twice", reply)
+        begun = time.time()
+        check(server.call("DELETE", place + "/" + find("slow.gguf")["id"], key=ADMIN)[0] == 200, "cancel")
+        while list(models.glob("*.part")) and time.time() - begun < 5:
+            time.sleep(0.05)
+        check(not list(models.glob("*.part")) and find("slow.gguf") is None, "its beginning is deleted", list(models.iterdir()))
+        check(server.call("DELETE", place + "/download_x", key=ADMIN)[0] == 404, "one that does not exist")
+
+        # It goes on after a restart
+        hub.sending.clear()
+        check(start("slow.gguf")[0] == 202 and hub.sending.wait(10), "slow again")
+        half = len(hub.files["slow.gguf"]) // 2
+        deadline = time.time() + 5
+        while find("slow.gguf")["received_bytes"] < half and time.time() < deadline:
+            time.sleep(0.05)
+        begun = time.time()
+        server.stop()
+        check(time.time() - begun < 8, "stops during a download", time.time() - begun)
+        check(not (models / "slow.gguf").exists() and len(list(models.glob("slow.gguf.*.part"))) == 1, "only a part", list(models.iterdir()))
+        hub.go_on.set()
+        server = begin()
+        check(finish("slow.gguf")["state"] == "done" and (models / "slow.gguf").read_bytes() == hub.files["slow.gguf"], "after a restart")
+        # Windows ends the server at once, so its last few kilobytes were not written yet
+        asked = [headers.get("Range") or "bytes=0-" for path, headers in hub.requests if path.startswith("/cdn/slow.gguf")][-1]
+        check(half - 100000 < int(asked[6:-1]) <= half, "from its middle", (asked, half))
+
+        log = [(e["action"], e["target"], e["status"]) for e in server.call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
+        for entry in (("model.download", "org/tiny good.gguf", 202), ("model.download_remove", "org/tiny slow.gguf", 200)):
+            check(entry in log, "audit log", (entry, log[:12]))
+
+        if os.name != "nt" and os.geteuid() != 0:
+            models.chmod(0o500)
+            reply = server.call("GET", place, key=ADMIN)[1]
+            check(not reply["available"] and "may not write" in reply["problem"], "a folder that is read-only", reply)
+            check(start("good.gguf")[0] == 409, "nothing starts there")
+            models.chmod(0o700)
+        server.stop()
+        before = len(hub.requests)
+        settings["SNAPLLM_MODEL_DOWNLOADS"] = "off"
+        server = begin()
+        reply = server.call("GET", place, key=ADMIN)[1]
+        check(not reply["available"] and "turned off" in reply["problem"] and start("good.gguf")[0] == 409 and
+              server.call("GET", place + "/search?query=x", key=ADMIN)[0] == 409 and len(hub.requests) == before, "turned off", reply)
+    finally:
+        server.stop()
+        hub.stop()
+
+
 def check_start_safety(binary, home):
     """A server neither shares its settings nor uses programs and pages that happen to be in the current folder."""
     folder = home / "start-safety"
@@ -5912,77 +6126,93 @@ def check_upgrades(binary, home):
         server.stop()
 
 
+# Without a model, each can run on its own: access_http_test.py <snapllm> --part limits
+PARTS = ("basics", "limits", "features", "servers")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
-    model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    part = sys.argv[3] if len(sys.argv) == 4 and sys.argv[2] == "--part" else None
+    if part not in (None, *PARTS):
+        sys.exit("The parts are " + ", ".join(PARTS))
+    model = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 and not part else None
+
+    def wanted(name):
+        return part in (None, name)
+
     home = pathlib.Path(tempfile.mkdtemp(prefix="snapllm-access-"))
     workspace = home / "workspace"
     (workspace / "models").mkdir(parents=True)
     try:
-        server = Server(binary, home, workspace, ADMIN)
-        try:
-            check_access(server)
-            check_routes(server)
-            check_teams(server)
-            check_hardening(server)
-            check_roles(server)
-            check_documented_roles(server)
+        if wanted("basics"):
+            server = Server(binary, home, workspace, ADMIN)
+            try:
+                check_access(server)
+                check_routes(server)
+                check_teams(server)
+                check_hardening(server)
+                check_roles(server)
+                check_documented_roles(server)
+                if model:
+                    local = workspace / "models" / "small.gguf"
+                    shutil.copyfile(model, local)
+                    rows, working_key = check_accounting(server, local)
+            finally:
+                server.stop()
+            gpu = os.environ.get("SNAPLLM_TEST_GPU")    # Or all of this could pass on the CPU without a word
+            if model and gpu:
+                log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
+                check(f"using device {gpu} " in log and re.search(r"offloaded (\d+)/\1 layers to GPU", log), "the model runs on " + gpu)
+            hybrid_home = home / "hybrid"
+            (hybrid_home / "workspace" / "models").mkdir(parents=True)
+            server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)
+            try:
+                check_hybrid_model(server, hybrid_home / "workspace" / "models")
+            finally:
+                server.stop()
             if model:
-                local = workspace / "models" / "small.gguf"
-                shutil.copyfile(model, local)
-                rows, working_key = check_accounting(server, local)
-        finally:
-            server.stop()
-        gpu = os.environ.get("SNAPLLM_TEST_GPU")    # Or all of this could pass on the CPU without a word
-        if model and gpu:
-            log = (home / "server.log").read_text(encoding="utf-8", errors="replace")
-            check(f"using device {gpu} " in log and re.search(r"offloaded (\d+)/\1 layers to GPU", log), "the model runs on " + gpu)
-        hybrid_home = home / "hybrid"
-        (hybrid_home / "workspace" / "models").mkdir(parents=True)
-        server = Server(binary, hybrid_home, hybrid_home / "workspace", ADMIN)
-        try:
-            check_hybrid_model(server, hybrid_home / "workspace" / "models")
-        finally:
-            server.stop()
-        if model:
-            check_orderly_stop(binary, home / "stopping", workspace, local)
-        check_key_sharing(binary, home)
-        check_upgrades(binary, home)
-        check_log_floods(binary, home, model)
-        check_hostile_requests(binary, home, model)
-        check_slow_servers(binary, home)
-        if os.name != "nt":
-            check_start_safety(binary, home)
-        check_first_start(binary, home)
-        check_alerts(binary, home)
-        check_traces(binary, home)
-        check_audit_forwarding(binary, home)
-        check_start_and_stop(binary, home)
-        check_https(binary, home)
-        check_guardrails(binary, home)
-        check_speech(binary, home)
-        check_tool_servers(binary, home)
-        check_saved_replies(binary, home, model)
-        if model:
-            check_gpu_options(binary, home, model)
-        check_pictures(binary, home, model)
-        check_batches(binary, home, model)
-        check_key_access(binary, home)
-        check_completions(binary, home)
-        other_home = home / "servers"
-        other_home.mkdir()
-        server = Server(binary, other_home, other_home / "workspace", ADMIN)
-        try:
-            check_servers(server)
-            check_remote_embeddings(server)
-            check_sharing(server)
-            check_price_and_speed(server)
-            check_split(server)
-            check_cloud(server)
-            check_sign_on(server)
-            check_backup(server, other_home)
-        finally:
-            server.stop()
+                check_orderly_stop(binary, home / "stopping", workspace, local)
+        if wanted("limits"):
+            check_key_sharing(binary, home)
+            check_upgrades(binary, home)
+            check_log_floods(binary, home, model)
+            check_hostile_requests(binary, home, model)
+            check_slow_servers(binary, home)
+            check_model_downloads(binary, home)
+            if os.name != "nt":
+                check_start_safety(binary, home)
+            check_first_start(binary, home)
+            check_alerts(binary, home)
+            check_traces(binary, home)
+            check_audit_forwarding(binary, home)
+        if wanted("features"):
+            check_start_and_stop(binary, home)
+            check_guardrails(binary, home)
+            check_speech(binary, home)
+            check_tool_servers(binary, home)
+            check_saved_replies(binary, home, model)
+            if model:
+                check_gpu_options(binary, home, model)
+            check_pictures(binary, home, model)
+            check_batches(binary, home, model)
+            check_key_access(binary, home)
+            check_completions(binary, home)
+        if wanted("servers"):
+            check_https(binary, home)
+            other_home = home / "servers"
+            other_home.mkdir()
+            server = Server(binary, other_home, other_home / "workspace", ADMIN)
+            try:
+                check_servers(server)
+                check_remote_embeddings(server)
+                check_sharing(server)
+                check_price_and_speed(server)
+                check_split(server)
+                check_cloud(server)
+                check_sign_on(server)
+                check_backup(server, other_home)
+            finally:
+                server.stop()
         stored = b"".join(p.read_bytes() for p in home.rglob("*.*") if p.suffix in (".json", ".log") and p.name != "server.log")
         check(b"snapllm_" not in stored and b"Say hello" not in stored and b"other-secret" not in stored and
               b"box-secret" not in stored and b"cloud-secret" not in stored and
@@ -6015,33 +6245,34 @@ def main():
             finally:
                 server.stop()
 
-        # Without an admin key any program on this computer has full access,
-        # whatever key it sends, but a named key keeps its limits.
-        server = Server(binary, home, workspace, None)
-        try:
-            check(server.call("GET", "/api/v1/keys")[0] == 200, "local without key")
-            check(server.call("GET", "/api/v1/keys", key="sk-anything")[0] == 200, "local with made-up key")
-            if model:
-                check_documents_again(server, *collection, workspace)
-            check(server.call("GET", "/api/v1/keys")[1]["key_required"] is False, "key not required")
-            _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Dee"})
-            check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")
-            server.call("DELETE", "/api/v1/keys/" + made["key"]["id"])
-            check(server.call("GET", "/v1/models", key=made["api_key"])[0] == 401, "deleted key locally")
-            before = server.call("GET", "/api/v1/config")[1]
-            if before["restart_supported"]:
-                started = time.time()
-                check(server.call("POST", "/api/v1/server/restart")[0] == 202, "restart")
-                after = before
-                while after["instance_id"] == before["instance_id"] and time.time() - started < 30:
-                    time.sleep(0.2)
-                    try:
-                        after = server.call("GET", "/api/v1/config")[1]
-                    except OSError:
-                        pass  # Between the two servers
-                check(after["instance_id"] != before["instance_id"], "back after a restart")
-        finally:
-            server.stop()
+        if wanted("basics"):
+            # Without an admin key any program on this computer has full access,
+            # whatever key it sends, but a named key keeps its limits.
+            server = Server(binary, home, workspace, None)
+            try:
+                check(server.call("GET", "/api/v1/keys")[0] == 200, "local without key")
+                check(server.call("GET", "/api/v1/keys", key="sk-anything")[0] == 200, "local with made-up key")
+                if model:
+                    check_documents_again(server, *collection, workspace)
+                check(server.call("GET", "/api/v1/keys")[1]["key_required"] is False, "key not required")
+                _, made, _ = server.call("POST", "/api/v1/keys", {"name": "Dee"})
+                check(server.call("GET", "/api/v1/config", key=made["api_key"])[0] == 403, "named key locally")
+                server.call("DELETE", "/api/v1/keys/" + made["key"]["id"])
+                check(server.call("GET", "/v1/models", key=made["api_key"])[0] == 401, "deleted key locally")
+                before = server.call("GET", "/api/v1/config")[1]
+                if before["restart_supported"]:
+                    started = time.time()
+                    check(server.call("POST", "/api/v1/server/restart")[0] == 202, "restart")
+                    after = before
+                    while after["instance_id"] == before["instance_id"] and time.time() - started < 30:
+                        time.sleep(0.2)
+                        try:
+                            after = server.call("GET", "/api/v1/config")[1]
+                        except OSError:
+                            pass  # Between the two servers
+                    check(after["instance_id"] != before["instance_id"], "back after a restart")
+            finally:
+                server.stop()
         if model:
             # Image and vision models are too large for this test
             documented.check_unanswered({

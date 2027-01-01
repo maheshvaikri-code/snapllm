@@ -1313,6 +1313,9 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   let request: unknown;
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
+  await page.route('**/api/v1/model-downloads', (route) => route.fulfill({
+    json: { status: 'success', available: false, problem: 'Downloads are turned off on this server', folder: '/home/me/Models', free_bytes: 50 * GB, downloads: [] },
+  }));
   await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({
     json: loaded
       ? { status: 'success', count: 1, current_model: 'tiny', models: [{ id: 'tiny', name: 'tiny', status: 'loaded', type: 'llm', active: true }] }
@@ -1350,6 +1353,93 @@ test('a new user gets from an empty folder to the first chat', async ({ page }) 
   await load.click();
   await expect(page).toHaveURL(/\/chat$/);
   await expect(page.getByRole('heading', { name: 'Start a Conversation' })).toBeVisible();
+});
+
+test('a model is downloaded with one click, or found by its name', async ({ page }) => {
+  const GB = 1024 ** 3;
+  type Download = { id: string; repository: string; file: string; path: string; state: string; size_bytes: number; received_bytes: number; bytes_per_second: number; problem: string | null };
+  let downloads: Download[] = [];
+  let files: object[] = [];
+  const started: unknown[] = [];
+  const searches: (string | null)[] = [];
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.18.1' } }));
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
+  await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({ json: { status: 'success', count: 0, current_model: null, models: [] } }));
+  await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: files, total_memory_bytes: 16 * GB } }));
+  await page.route(/\/api\/v1\/model-downloads/, (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === 'DELETE') {
+      downloads = downloads.filter(({ id }) => !url.pathname.endsWith(id));
+      return route.fulfill({ json: { status: 'success' } });
+    }
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as { repository: string; file: string };
+      started.push(body);
+      const one = { id: `download_${started.length}`, ...body, path: `/home/me/Models/${body.file}`, state: 'downloading', size_bytes: 5e9, received_bytes: 1e9, bytes_per_second: 2e7, problem: null };
+      downloads = [...downloads, one];
+      return route.fulfill({ status: 202, json: { status: 'success', download: one } });
+    }
+    if (url.pathname.endsWith('/search')) {
+      searches.push(url.searchParams.get('query'));
+      return route.fulfill({ json: { status: 'success', models: [{ repository: 'org/Looker-GGUF', license: 'mit', downloads: 1234567 }, { repository: 'org/Locked-GGUF', license: null, downloads: 3 }] } });
+    }
+    if (url.pathname.endsWith('/files')) {
+      const repository = url.searchParams.get('repository');
+      return route.fulfill({ json: { status: 'success', repository, license: 'mit', needs_consent: repository === 'org/Locked-GGUF', files: [
+        { file: 'Looker-Q4_K_M.gguf', size_bytes: 3e9, parts: 1, projector: false }, { file: 'big/Looker-F16-00001-of-00002.gguf', size_bytes: 2e10, parts: 2, projector: false },
+        { file: 'Looker-huge.gguf', size_bytes: 9e11, parts: 1, projector: false }, { file: 'mmproj-Looker.gguf', size_bytes: 6e8, parts: 1, projector: true }] } });
+    }
+    return route.fulfill({ json: { status: 'success', available: true, problem: null, folder: '/home/me/Models', free_bytes: 50 * GB, downloads } });
+  });
+  const shot = async (name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+
+  // The first model, on the Dashboard
+  await page.goto('/');
+  await expect(page.getByText('Move the file into this folder')).toHaveCount(0);
+  await shot('download-first');
+  await page.getByRole('button', { name: 'Download Qwen3 8B' }).click();
+  await expect.poll(() => started).toEqual([{ repository: 'Qwen/Qwen3-8B-GGUF', file: 'Qwen3-8B-Q4_K_M.gguf' }]);
+  await expect(page.getByRole('progressbar', { name: 'Download of Qwen3-8B-Q4_K_M.gguf' })).toHaveAttribute('aria-valuenow', '20');
+  await expect(page.getByText('1.0 GB of 5.0 GB, about 3 minutes left')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download Qwen3 8B' })).toHaveCount(0);
+  await shot('download-progress');
+
+  // It is there without "Check again"
+  files = [{ path: '/home/me/Models/Qwen3-8B-Q4_K_M.gguf', filename: 'Qwen3-8B-Q4_K_M.gguf', name: 'Qwen3', size_bytes: 5e9 }];
+  downloads = [{ ...downloads[0], state: 'done', received_bytes: 5e9 }];
+  await expect(page.getByRole('button', { name: 'Load and chat' })).toBeVisible();
+
+  // Any other model, on the Models page
+  await page.goto('/models');
+  await expect(page.getByText('5.0 GB, complete. It is in your models folder.')).toBeVisible();
+  await page.getByRole('button', { name: 'Hide Qwen3-8B-Q4_K_M.gguf' }).click();
+  await expect(page.getByRole('heading', { name: 'Downloads' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Get a model' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: /Qwen\/Qwen3-8B-GGUF/ })).toBeVisible();
+  await dialog.getByLabel('Search').fill('looker & co');
+  await dialog.getByLabel('Search').press('Enter');
+  await expect(dialog.getByText('License: mit · 1,234,567 downloads')).toBeVisible();
+  expect(searches).toEqual(['looker & co']);
+  await dialog.getByRole('button', { name: /Locked/ }).click();
+  await expect(dialog.getByText(/accept their conditions first/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByRole('button', { name: /Looker-GGUF/ }).click();
+  await expect(dialog.getByText('20.0 GB in 2 files')).toBeVisible();
+  await expect(dialog.getByText(/Probably too large/)).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: 'Download Looker-huge.gguf' })).toBeDisabled();
+  await shot('download-files');
+  await dialog.getByRole('button', { name: 'Download Looker-Q4_K_M.gguf' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => started.slice(1)).toEqual([{ repository: 'org/Looker-GGUF', file: 'Looker-Q4_K_M.gguf' }, { repository: 'org/Looker-GGUF', file: 'mmproj-Looker.gguf' }]);
+
+  downloads = downloads.map((one, i) => (i === 0 ? { ...one, state: 'failed', problem: 'The checksum of Looker-Q4_K_M.gguf is wrong, so it was deleted. Try again' } : { ...one, state: 'waiting' }));
+  await expect(page.getByRole('alert')).toContainText('The checksum of Looker-Q4_K_M.gguf is wrong');
+  await shot('download-list');
+  await page.getByRole('button', { name: 'Try Looker-Q4_K_M.gguf again' }).click();
+  await page.getByRole('button', { name: 'Cancel mmproj-Looker.gguf' }).click();
+  await expect(page.getByText('mmproj-Looker.gguf')).toHaveCount(0);
 });
 
 test('without a model, a user is told whom to ask', async ({ page }) => {
