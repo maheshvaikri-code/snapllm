@@ -571,3 +571,36 @@ jobs:
           done
           docker logs snapllm
           exit 1
+      # docker/README.md is the page on Docker Hub. Its first command must work, also after an update
+      - name: Try the commands for downloaders
+        run: |
+          docker rm -f snapllm
+          command="$(awk '/^docker run -d/{on=1} on{print} on && /maheshvaikri\/snapllm:/{exit}' docker/README.md \
+            | sed -E 's#maheshvaikri/snapllm:[0-9.]+#snapllm:ci#')"
+          echo "$command"
+          grep -q 'snapllm:ci' <<< "$command"
+          key=""
+          for start in first second; do
+            eval "$command"
+            for _ in $(seq 1 30); do curl -fsS http://localhost:6930/health && break; sleep 1; done
+            now="$(docker exec snapllm cat /app/.config/snapllm/api_key)"
+            test "${#now}" -ge 32
+            echo "::add-mask::$now"
+            if [ "$start" = second ] && [ "$now" != "$key" ]; then echo "The key was lost with the container"; exit 1; fi
+            key="$now"
+            curl -fsS http://localhost:6930/v1/models -H "Authorization: Bearer $key"
+            test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:6930/v1/models)" = 401
+            docker exec snapllm sh -c 'touch /models/test /workspace/test && rm /models/test /workspace/test'
+            docker stop snapllm
+            docker rm snapllm
+          done
+      - name: Try the Compose file for downloaders
+        run: |
+          mkdir "$RUNNER_TEMP/compose" && cd "$RUNNER_TEMP/compose"
+          awk '/^```yaml$/{on=1; next} /^```$/{on=0} on' "$GITHUB_WORKSPACE/docker/README.md" \
+            | sed -E 's#maheshvaikri/snapllm:[0-9.]+ #snapllm:ci #' > compose.yaml
+          grep -q 'image: snapllm:ci' compose.yaml
+          docker compose up -d
+          for _ in $(seq 1 30); do curl -fsS http://localhost:6930/health && break; sleep 1; done
+          docker exec snapllm test -s /app/.config/snapllm/api_key
+          docker compose down --volumes

@@ -249,6 +249,8 @@
   admins. The web UI shows each role only its pages. Existing keys stay users.
 - Releases get checksums, a list of everything inside (SBOM), and a signed proof of origin that
   `gh attestation verify` checks. The same goes for Docker images.
+- The page on Docker Hub explains how to run the images, with NVIDIA GPUs, Compose, updates and solutions for problems.
+- Docker images can keep their settings in a Docker volume. SnapLLM was not allowed to write into a new one.
 - Docker images contain the web UI, at `http://localhost:6930`. For another address, set
   `SNAPLLM_CORS_ORIGINS`.
 - Downloads and Docker images include the licenses of all bundled software.

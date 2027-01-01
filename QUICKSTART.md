@@ -259,6 +259,8 @@ require the configured key. Requests with an unexpected Host are rejected.
 Browser origins are exact-match allowlisted with repeatable `--cors-origin`
 options or the comma-separated `SNAPLLM_CORS_ORIGINS` environment variable.
 
+To run SnapLLM in Docker without its source code, follow [SnapLLM in Docker](docker/README.md).
+
 The included Compose configuration publishes the service only on host loopback
 and creates an API key if you do not set `SNAPLLM_API_KEY`:
 

@@ -846,21 +846,28 @@ docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
 
 ### Docker Hub image
 
-Tagged releases publish a CPU image to Docker Hub as
-`<dockerhub-user>/snapllm:<version>` and `latest` through the protected
-`docker-publish` GitHub environment. Configure repository secrets
-`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, then create a release tag. The
-published image listens on `0.0.0.0:6930` inside the container and includes a
-health check for `/health`. The image also contains the web UI. To open it under
-another address than `http://localhost:6930`, set `SNAPLLM_CORS_ORIGINS` to that address, for
-example `https://ai.example.com`. The `-cuda` image uses the NVIDIA CUDA 12.6 runtime
-and requires NVIDIA Container Toolkit plus `--gpus all`; the unqualified image
-is CPU-only.
+To run SnapLLM without its source code, use the image from [Docker Hub](https://hub.docker.com/r/maheshvaikri/snapllm):
 
-Since 1.18.0, releases publish the CPU image for both Intel/AMD (`amd64`) and
-ARM (`arm64`) under the same tags, and Docker picks the right one. The ARM image
-needs an ARMv8.2 CPU with dot product support, such as Apple Silicon, AWS
-Graviton2 or later, or Raspberry Pi 5. The `-cuda` image is `amd64` only.
+```bash
+docker run -d --name snapllm --restart unless-stopped \
+  -p 127.0.0.1:6930:6930 \
+  -v snapllm-models:/models \
+  -v snapllm-data:/workspace \
+  -v snapllm-config:/app/.config/snapllm \
+  maheshvaikri/snapllm:1.19.0
+docker exec snapllm cat /app/.config/snapllm/api_key   # The key for the web UI
+```
+
+Open `http://localhost:6930` and enter the key under Server Settings. **[All steps for Docker users](docker/README.md)** are on one page:
+NVIDIA GPUs, Compose, your own models, updates and solutions for problems.
+
+| Image | For |
+|---|---|
+| `maheshvaikri/snapllm:<version>` | CPU, for Intel/AMD (`amd64`) and ARM (`arm64`). ARM needs ARMv8.2 with dot product support, such as Apple Silicon, AWS Graviton2 or later, or Raspberry Pi 5 |
+| `maheshvaikri/snapllm:<version>-cuda` | NVIDIA GPUs with CUDA 12.6, `amd64` only. Needs the NVIDIA Container Toolkit and `--gpus all` |
+
+To open the web UI under another address than `http://localhost:6930`, set `SNAPLLM_CORS_ORIGINS` to that address, for example
+`https://ai.example.com`.
 
 The container runs as an unprivileged user with a read-only root filesystem,
 dropped Linux capabilities, a read-only model mount, and a writable workspace
