@@ -41,12 +41,16 @@ ADMIN = "a" * 40
 failures = 0
 
 
+def without_keys(text):
+    """The logs of GitHub are public. These keys only work in a test, but nobody should have to check that."""
+    return re.sub("(snapllm|snapllm_[a-z]+)_[0-9a-f]{12,}", "snapllm_...", text)
+
+
 def check(condition, name, detail=""):
     global failures
     if not condition:
         failures += 1
-        # The logs of GitHub are public. These keys only work in a test, but nobody should have to check that
-        print(f"FAIL {name} {re.sub('(snapllm|snapllm_[a-z]+)_[0-9a-f]{12,}', 'snapllm_...', str(detail))[:400]}")
+        print(f"FAIL {name} {without_keys(str(detail))[:400]}")
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -85,8 +89,12 @@ class Server:
                 if self.call("GET", "/health")[0] == 200:
                     return
             except OSError:
+                if self.process.poll() is not None:
+                    break
                 time.sleep(0.2)
-        raise RuntimeError("The server did not start; see " + str(home / "server.log"))
+        # GitHub keeps no files of a failed test, so the reason has to be in its output
+        said = without_keys((home / "server.log").read_text(encoding="utf-8", errors="replace"))[-1500:]
+        raise RuntimeError(f"The server did not start on {host}:{self.port} (exit code {self.process.poll()}). It said: {said}")
 
     def call(self, method, path, body=None, key=None, header="Authorization", more=None):
         headers = {"Content-Type": "application/json", **(more or {})}

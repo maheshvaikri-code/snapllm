@@ -626,9 +626,10 @@ jobs:
             docker compose down
           done
           # Without this right, SnapLLM works and says so
-          docker run -d --name snapllm --tmpfs /workspace:mode=555 snapllm:ci
+          docker run -d --name snapllm --tmpfs /workspace:mode=555 -e SNAPLLM_HF_MODEL=org/name:Q4_0 -e SNAPLLM_MODEL_DOWNLOADS=off snapllm:ci
           for _ in $(seq 1 30); do docker exec snapllm wget -qO- http://127.0.0.1:6930/health && break; sleep 1; done
           docker logs snapllm 2>&1 | grep 'cannot write to /workspace.*user 999'
+          sleep 2; docker logs snapllm 2>&1 | grep 'org/name:Q4_0 is not available: Downloads are turned off'
           docker stop snapllm
           test "$(docker inspect snapllm --format '{{.State.ExitCode}}')" = 0
           docker rm snapllm

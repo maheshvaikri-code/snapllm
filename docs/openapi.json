@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SnapLLM",
-    "version": "1.19.0",
+    "version": "1.20.0",
     "summary": "One address for local models, other servers and cloud providers",
     "description": "Most apps need only the endpoints under Chat, which work like those of OpenAI and Anthropic.\n\nSend an API key as `Authorization: Bearer <key>` or `X-API-Key: <key>`. `x-roles` lists the roles that may use an endpoint; endpoints without it need no key. Programs on the same computer need no key unless one is set.\n\nEvery reply has an `X-Request-Id`, which also stands next to errors in the server log.",
     "license": {"name": "MIT", "identifier": "MIT"}

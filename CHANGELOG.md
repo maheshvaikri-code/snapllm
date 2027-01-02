@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.20.0
+
+**Before you upgrade**
+
+- With the Compose file of the source code on Linux, `./workspace` and `./config` now belong to the user of the container (number 999).
+  You need `sudo` to change files in them yourself.
+- The downloads for GPUs of NVIDIA, AMD and Intel have still not been tried on real cards. Reports are welcome.
+
+**All changes**
 
 - **One command for a model:** `snapllm --server -hf Qwen/Qwen3-4B-GGUF:Q4_K_M` starts SnapLLM, downloads the model from Hugging Face and
   loads it. In Docker, set `SNAPLLM_HF_MODEL`. Links such as `/models?get=Qwen/Qwen3-4B-GGUF` open a model in the web UI.

@@ -9,7 +9,7 @@ const offered = (name: string, state: string, more = {}) => ({
 });
 
 test('tools page connects a server and allows only what was shown', async ({ page }) => {
-  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.19.0' }));
+  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.20.0' }));
   let servers: Array<Record<string, unknown>> = [];
   const sent: Array<Record<string, unknown>> = [];
   await page.route('**/api/v1/tool-servers', (route) => {
@@ -81,7 +81,7 @@ interface Asked {
 async function chat(page: Page) {
   const asked: Asked[] = [];
   const used: Array<Record<string, unknown>> = [];
-  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.19.0' }));
+  await page.route('**/health', (route) => json(route, { status: 'ok', version: '1.20.0' }));
   await page.route('**/api/v1/models/', (route) => json(route, {
     status: 'success', count: 1, current_model: 'tiny', models: [{ id: 'tiny', name: 'tiny', status: 'loaded', type: 'llm', active: true }],
   }));

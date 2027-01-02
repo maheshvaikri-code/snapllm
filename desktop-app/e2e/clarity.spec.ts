@@ -11,7 +11,7 @@ const model = (id: string, more: object = {}) => ({ id, name: id, type: 'llm', a
 
 async function connect(page: Page, models: object[], more: Array<[RegExp, object]> = []) {
   const replies: Array<[RegExp, object]> = [
-    [/\/health$/, { status: 'ok', version: '1.19.0' }],
+    [/\/health$/, { status: 'ok', version: '1.20.0' }],
     [/\/api\/v1\/me$/, { id: 'admin', name: 'Admin', role: 'admin' }],
     [/\/api\/v1\/config$/, { status: 'success', default_models_path: '/models', auth: { required: false }, scheduler: {} }],
     [/\/api\/v1\/models\/(\?.*)?$/, { status: 'success', count: models.length, current_model: models.length ? 'tiny' : null, models }],
