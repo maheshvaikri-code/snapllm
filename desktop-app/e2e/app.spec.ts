@@ -1397,12 +1397,25 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   let files: object[] = [];
   const started: unknown[] = [];
   const searches: (string | null)[] = [];
+  const tokens: string[] = [];
+  let account: { name: string | null; can_write: boolean } | null = null;
+  let role = 'operator';
+  await page.route('**/api/v1/me', (route) => route.fulfill({ json: { status: 'success', id: 'one', name: 'Ana', role } }));
   await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', default_models_path: '/home/me/Models' } }));
   await page.route(/\/api\/v1\/models\/(\?.*)?$/, (route) => route.fulfill({ json: { status: 'success', count: 0, current_model: null, models: [] } }));
   await page.route('**/api/v1/models/scan', (route) => route.fulfill({ json: { models: files, total_memory_bytes: 16 * GB } }));
   await page.route(/\/api\/v1\/model-downloads/, (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/token')) {
+      if (route.request().method() === 'POST') {
+        const { token } = route.request().postDataJSON() as { token: string };
+        tokens.push(token);
+        if (token === 'hf_wrong') return route.fulfill({ status: 400, json: { error: { message: 'Hugging Face does not know this token.', type: 'invalid_request_error' } } });
+        account = { name: 'ana', can_write: token.includes('write') };
+      } else account = null;
+      return route.fulfill({ json: { status: 'success', account } });
+    }
     if (route.request().method() === 'DELETE') {
       downloads = downloads.filter(({ id }) => !url.pathname.endsWith(id));
       return route.fulfill({ json: { status: 'success' } });
@@ -1425,7 +1438,7 @@ test('a model is downloaded with one click, or found by its name', async ({ page
         { file: 'Looker-Q4_K_M.gguf', size_bytes: 3e9, parts: 1, projector: false, suggested: true, fit: { runs_on: 'gpu', tight: false, speed: 'fast', tokens_per_second: 30 } }, { file: 'big/Looker-F16-00001-of-00002.gguf', size_bytes: 2e10, parts: 2, projector: false, suggested: false, fit: TOO_LARGE },
         { file: 'Looker-huge.gguf', size_bytes: 9e11, parts: 1, projector: false, suggested: false, fit: TOO_LARGE }, { file: 'mmproj-Looker.gguf', size_bytes: 6e8, parts: 1, projector: true, suggested: false, fit: null }] } });
     }
-    return route.fulfill({ json: { status: 'success', available: true, problem: null, folder: '/home/me/Models', free_bytes: 50 * GB, downloads } });
+    return route.fulfill({ json: { status: 'success', available: true, problem: null, folder: '/home/me/Models', free_bytes: 50 * GB, account, downloads } });
   });
   const shot = async (name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
 
@@ -1466,7 +1479,28 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   expect(searches).toEqual(['looker & co']);
   await dialog.getByRole('button', { name: /Locked/ }).click();
   await expect(dialog.getByText(/accept their conditions first/)).toBeVisible();
+  await expect(dialog.getByText('An admin also has to save a Hugging Face token under Server Settings.')).toBeVisible();
+  await expect(dialog.getByLabel('Hugging Face token')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+
+  // An admin saves a token there, once
+  role = 'admin';
+  await page.reload();
+  await page.getByRole('button', { name: 'Get a model' }).click();
+  await dialog.getByLabel('Search').fill('locked');
+  await dialog.getByLabel('Search').press('Enter');
+  await dialog.getByRole('button', { name: /Locked/ }).click();
+  await expect(dialog.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+  await dialog.getByLabel('Hugging Face token').fill('hf_wrong');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByText('Hugging Face does not know this token.')).toBeVisible();
+  await shot('download-token');
+  await dialog.getByLabel('Hugging Face token').fill(' hf_right ');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByText('with the account ana, if you have not yet.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Download Looker-Q4_K_M.gguf' })).toBeEnabled();
+  expect(tokens).toEqual(['hf_wrong', 'hf_right']);
+  await shot('download-conditions');
   await dialog.getByRole('button', { name: 'Back' }).click();
   await dialog.getByRole('button', { name: /Future/ }).click();
   await expect(dialog.getByText(/cannot run this kind of model/)).toBeVisible();
@@ -1489,6 +1523,14 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   await page.getByRole('button', { name: 'Try Looker-Q4_K_M.gguf again' }).click();
   await page.getByRole('button', { name: 'Cancel mmproj-Looker.gguf' }).click();
   await expect(page.getByText('mmproj-Looker.gguf')).toHaveCount(0);
+
+  await page.goto('/settings');
+  await expect(page.getByText('A token of the account ana is saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete token' }).click();
+  await page.getByLabel('Hugging Face token').fill('hf_write');
+  await shot('token-settings');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText(/This token can also change things/)).toBeVisible();
 });
 
 test('without a model, a user is told whom to ask', async ({ page }) => {

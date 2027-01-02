@@ -2137,6 +2137,10 @@ bool SnapLLMServer::dispatch_post(const httplib::Request& req, httplib::Response
         handle_traces_test(req, res);
         return true;
     }
+    if (path == "/api/v1/model-downloads/token") {
+        handle_hub_token_save(req, res);
+        return true;
+    }
     if (path == "/api/v1/model-downloads") {
         handle_download_start(req, res);
         return true;
@@ -2367,6 +2371,8 @@ constexpr AuditedRequest kAuditedRequests[] = {
     {"POST", "/api/v1/backup", "backup.create"},
     {"POST", "/api/v1/backup/restore", "backup.restore"},
     {"POST", "/api/v1/model-downloads", "model.download"},
+    {"POST", "/api/v1/model-downloads/token", "hugging_face_token.save"},
+    {"DELETE", "/api/v1/model-downloads/token", "hugging_face_token.delete"},
     {"DELETE", "/api/v1/model-downloads/", "model.download_remove"},
     {"POST", "/api/v1/models/load", "model.load"},
     {"POST", "/api/v1/models/switch", "model.switch"},
@@ -2493,7 +2499,7 @@ std::string audit_target(const httplib::Request& req, const std::string& action,
         }
         return fields;
     }
-    if (action == "admin_key.replace") return {};
+    if (action == "admin_key.replace" || action == "hugging_face_token.save") return {};
     if (action == "guardrails.save") {
         std::string changes;
         const auto add = [&changes](const std::string& change) { changes += (changes.empty() ? "" : ", ") + change; };
@@ -3032,6 +3038,10 @@ void SnapLLMServer::setup_routes() {
     svr_->Get("/api/v1/model-downloads/suggestions", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;
         handle_model_suggestions(req, res);
+    });
+    svr_->Delete("/api/v1/model-downloads/token", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!authorize_request(req, res, true)) return;
+        handle_hub_token_delete(req, res);
     });
     svr_->Delete(R"(/api/v1/model-downloads/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!authorize_request(req, res, true)) return;

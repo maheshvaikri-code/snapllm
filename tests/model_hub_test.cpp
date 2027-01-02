@@ -40,6 +40,25 @@ void test_addresses() {
     assert(!hub::next_address("http://10.0.0.5:8080/a", "http://10.0.0.5:9090/b"));
 }
 
+void test_same_server() {
+    const std::string here = "https://huggingface.co";
+    for (const char* same : {"https://huggingface.co/a", "https://huggingface.co:443/a", "https://huggingface.co"}) assert(hub::is_same_server(here, same));
+    for (const char* other : {"http://huggingface.co/a", "https://cdn-lfs.huggingface.co/a", "https://huggingface.co:8443/a", "https://huggingface.co@evil.example/a",
+                              "https://huggingface.co.evil.example/a", "https://evil.example/huggingface.co", "//huggingface.co/a", "/a", ""}) {
+        assert(!hub::is_same_server(here, other));
+    }
+    assert(!hub::is_same_server("", ""));
+}
+
+void test_person() {
+    const auto role = [](const std::string& text) {
+        return hub::read_person("{\"name\": \"ana\", \"auth\": {\"accessToken\": {\"role\": \"" + text + "\"}}}")->can_write;
+    };
+    assert(!role("read") && !role("fineGrained") && role("write") && role("something new"));
+    assert(hub::read_person("{\"name\": \"ana\"}")->name == "ana" && hub::read_person("{\"name\": \"ana\", \"auth\": 5}")->can_write);
+    for (const char* bad : {"", "[]", "{}", "{\"name\": 5}", "{\"name\": \"\"}"}) assert(!hub::read_person(bad));
+}
+
 void test_paths() {
     assert(hub::search_path("a&b=c d") == "/api/models?filter=gguf&sort=downloads&direction=-1&limit=20&search=a%26b%3Dc%20d");
     assert(hub::file_path("a/b", "c0", "Q4/x (1).gguf") == "/a/b/resolve/c0/Q4/x%20%281%29.gguf");
@@ -78,6 +97,8 @@ void test_replies() {
 int main() {
     test_names();
     test_addresses();
+    test_same_server();
+    test_person();
     test_paths();
     test_replies();
     std::cout << "model_hub_test passed\n";

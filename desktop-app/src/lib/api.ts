@@ -979,7 +979,15 @@ export interface ModelDownloads {
   problem: string | null;
   folder: string;
   free_bytes: number | null;
+  /** Of Hugging Face, or null if no token is saved */
+  account: HubAccount | null;
   downloads: ModelDownload[];
+}
+
+export interface HubAccount {
+  name: string | null;
+  /** The token allows more than SnapLLM needs */
+  can_write: boolean;
 }
 
 export interface FoundModel {
@@ -1036,6 +1044,14 @@ export const getModelFiles = async (repository: string): Promise<FoundModelFiles
 
 export const startModelDownload = async (repository: string, file: string): Promise<ModelDownload> =>
   (await api.post<{ download: ModelDownload }>('/model-downloads', { repository, file })).data.download;
+
+export const saveHubToken = async (token: string): Promise<void> => {
+  await api.post('/model-downloads/token', { token });
+};
+
+export const deleteHubToken = async (): Promise<void> => {
+  await api.delete('/model-downloads/token');
+};
 
 export const removeModelDownload = async (id: string): Promise<void> => {
   await api.delete(`/model-downloads/${encodeURIComponent(id)}`);

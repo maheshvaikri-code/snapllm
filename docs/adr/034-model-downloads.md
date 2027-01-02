@@ -18,5 +18,5 @@ come from Hugging Face and not from the client. A file gets its final name only 
 ## Limits
 
 - A checksum shows that a file arrived unchanged. It does not show that its makers mean well.
-- Models that need an account are not possible. That would need a token of a person on the server.
+- Models that need an account were not possible at first. [ADR 036](036-hugging-face-token.md) changed that. Private models still are not.
 - Image models mostly use other formats and come from a browser.

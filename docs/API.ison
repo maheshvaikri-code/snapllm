@@ -423,6 +423,8 @@ path method description
 /api/v1/model-downloads/search GET "Find models: query (role operator or higher)"
 /api/v1/model-downloads/files GET "Files of a model: repository (role operator or higher)"
 /api/v1/model-downloads/suggestions GET "Chat models that fit this computer, with their expected speed (role operator or higher)"
+/api/v1/model-downloads/token POST "Save a Hugging Face token for models with conditions: token (role admin)"
+/api/v1/model-downloads/token DELETE "Delete the Hugging Face token (role admin)"
 /api/v1/model-downloads/{id} DELETE "Cancel a download, or take it off the list (role operator or higher)"
 /api/v1/models/load POST "Load a model from file"
 /api/v1/models/switch POST "Select an already-loaded model"

@@ -162,7 +162,7 @@ export default function FirstModel() {
         <Link to="/models" className="text-brand-600 dark:text-brand-400 underline">More options</Link>
         {(!role || role === 'admin') && <Link to="/settings" className="text-brand-600 dark:text-brand-400 underline">Change the folder</Link>}
       </div>
-      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} onClose={() => setSearching(false)} />}
+      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} account={hub.account} onClose={() => setSearching(false)} />}
     </Card>
   );
 }

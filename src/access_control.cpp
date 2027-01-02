@@ -274,7 +274,8 @@ bool role_allows(Role role, std::string_view method, std::string_view path) {
     if (uses_models && is_model_endpoint(method, path)) return true;
     if (role != Role::Operator) return false;
     // Deleting a model only takes it out of memory
-    if (method == "DELETE") return starts_with(path, "/api/v1/routes/") || starts_with(path, "/api/v1/model-downloads/") || starts_with(path, "/api/v1/models/");
+    if (method == "DELETE") return starts_with(path, "/api/v1/routes/") || starts_with(path, "/api/v1/models/") ||
+                                       (starts_with(path, "/api/v1/model-downloads/") && path != "/api/v1/model-downloads/token");
     if (method != "POST") return false;
     static constexpr std::string_view kServer = "/api/v1/servers/";
     static constexpr std::string_view kCheck = "/check";

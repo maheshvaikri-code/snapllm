@@ -2162,12 +2162,33 @@ curl -H "$H" -X DELETE $A/download_...                        # Cancel
 - **Nothing is replaced:** if there is another file with the same name, the download is refused. This happens with second files such as
   `mmproj-F16.gguf`, which many models call the same. Rename the old one first.
 - **Large models in several files** count as one. At least 1 GB of the disk stays free.
-- **Not possible:** models whose makers want you to accept conditions first, and private ones. Download those in a browser.
-- **Privacy:** Hugging Face gets what you search for and which files you download, but no name or key. Nothing is sent before somebody searches
-  or downloads.
+- **Not possible:** private models. Download those in a browser.
+- **Privacy:** Hugging Face gets what you search for and which files you download, but no name or key, except for
+  [models with conditions](#models-with-conditions). Nothing is sent before somebody searches or downloads.
 
 `SNAPLLM_MODEL_DOWNLOADS=off` turns this off. `SNAPLLM_HUGGING_FACE_URL=https://models.example.com` uses a copy of Hugging Face in your
 network instead; large files may then come from there or from Hugging Face. Starts and cancellations are in the [audit log](#audit-log).
+
+#### Models With Conditions
+
+The makers of some models, such as Gemma and Llama, want you to accept conditions on Hugging Face first. To download these:
+
+1. Accept the conditions on the page of the model, with a free Hugging Face account. Some makers look at each request first.
+2. As an admin, save a [token of the type "Read"](https://huggingface.co/settings/tokens) of this account, when SnapLLM asks for it or under
+   Server Settings. This is needed only once.
+
+```bash
+curl -H "$H" -H "Content-Type: application/json" $A/token -d '{"token": "hf_..."}'
+curl -H "$H" -X DELETE $A/token
+```
+
+- **Where the token goes:** only to Hugging Face, when it is saved and for files of models with conditions. Searches, other models, and the
+  servers from which Hugging Face sends large files do not get it.
+- **Where it is kept:** encrypted in `hugging_face.json` next to the settings. No page, log or backup has it. After restoring a backup on another
+  computer, save it again.
+- **Who uses it:** operators cannot see the token, but can download every model whose conditions this account has accepted.
+- **With a copy of Hugging Face** in your network, the token goes there instead. Its address must begin with `https://`, and after the address
+  changes, the token has to be saved again.
 
 #### Models for This Computer
 

@@ -3,18 +3,22 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download, ExternalLink, Search } from 'lucide-react';
-import { getModelFiles, handleApiError, searchModels, startModelDownload } from '../../lib/api';
+import { getModelFiles, handleApiError, searchModels, startModelDownload, type HubAccount } from '../../lib/api';
 import { fitText, fitWarning, formatSize } from '../../lib/firstModel';
+import { useMe } from '../../lib/roles';
+import HuggingFaceToken from '../HuggingFaceToken';
 import { Alert, Button, Input, Modal, Spinner } from '../ui';
 import ModelChoices from './ModelChoices';
 
 interface Props {
   freeBytes: number | null;
+  account: HubAccount | null;
   onClose: () => void;
 }
 
-export default function FindModelDialog({ freeBytes, onClose }: Props) {
+export default function FindModelDialog({ freeBytes, account, onClose }: Props) {
   const queryClient = useQueryClient();
+  const isAdmin = useMe()?.role === 'admin';
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
   const [repository, setRepository] = useState('');
@@ -27,6 +31,8 @@ export default function FindModelDialog({ freeBytes, onClose }: Props) {
     queryKey: ['hubFiles', repository], queryFn: () => getModelFiles(repository), enabled: repository !== '', retry: false, staleTime: 300000,
   });
   const models = (files.data?.files ?? []).filter(({ projector }) => !projector);
+  const needsToken = files.data?.needs_consent === true && !account;
+  const offered = files.data && !needsToken && files.data.supported;
   const second = files.data?.files.find(({ projector }) => projector);
 
   const start = useMutation({
@@ -92,14 +98,21 @@ export default function FindModelDialog({ freeBytes, onClose }: Props) {
           {files.isLoading && <p role="status" className="flex items-center gap-2 text-surface-500"><Spinner size="sm" /> Looking for its files...</p>}
           {files.error && <Alert variant="error">{handleApiError(files.error)}</Alert>}
           {start.error && <Alert variant="error">{handleApiError(start.error)}</Alert>}
-          {files.data?.needs_consent && (
-            <Alert variant="warning">Its makers want you to accept their conditions first. Do that on Hugging Face, download the file there, and move it into your models folder.</Alert>
+          {files.data?.needs_consent && files.data.supported && (
+            <Alert variant="info" title="Its makers want you to accept their conditions first">
+              {account
+                ? <>Do that on <a className="underline" href={`https://huggingface.co/${repository}`} target="_blank" rel="noopener noreferrer">its page</a>{account.name ? <> with the account <strong>{account.name}</strong></> : ' with your account'}, if you have not yet.</>
+                : <>Do that on <a className="underline" href={`https://huggingface.co/${repository}`} target="_blank" rel="noopener noreferrer">its page</a>. {isAdmin
+                  ? 'Then save a token, so that SnapLLM can download it with your account. This is needed only once.'
+                  : 'An admin also has to save a Hugging Face token under Server Settings.'}</>}
+            </Alert>
           )}
-          {files.data && !files.data.needs_consent && !files.data.supported && (
+          {needsToken && isAdmin && files.data?.supported && <HuggingFaceToken account={null} />}
+          {files.data && !files.data.supported && (
             <Alert variant="warning">This version of SnapLLM cannot run this kind of model yet.</Alert>
           )}
-          {files.data && !files.data.needs_consent && files.data.supported && models.length === 0 && <p className="text-surface-500">It has no files that SnapLLM can use.</p>}
-          {files.data && !files.data.needs_consent && files.data.supported && models.length > 0 && (
+          {offered && models.length === 0 && <p className="text-surface-500">It has no files that SnapLLM can use.</p>}
+          {offered && models.length > 0 && (
             <>
               <p className="text-sm text-surface-600 dark:text-surface-300">
                 The same model in several sizes. Larger files give slightly better answers, but need more memory.

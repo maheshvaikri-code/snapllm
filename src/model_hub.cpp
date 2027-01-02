@@ -100,6 +100,13 @@ bool is_path(const std::string& path) {
     return true;
 }
 
+std::optional<ServerUrl> origin_of(const std::string& url) {
+    const size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return std::nullopt;
+    std::string ignored;
+    return parse_server_url(url.substr(0, url.find_first_of("/?#", scheme + 3)), ignored);
+}
+
 }  // namespace
 
 uint64_t Choice::size() const {
@@ -201,13 +208,26 @@ std::string file_path(const std::string& repository, const std::string& commit, 
     return "/" + encoded(repository, "/") + "/resolve/" + commit + "/" + encoded(path, "/");
 }
 
+std::optional<Person> read_person(const std::string& reply) {
+    const json content = json::parse(reply, nullptr, false);
+    if (!content.is_object()) return std::nullopt;
+    Person result{text_of(content, "name"), true};
+    if (result.name.empty() || result.name.size() > 100) return std::nullopt;
+    const auto auth = content.find("auth");
+    if (auth == content.end() || !auth->is_object()) return result;
+    const auto token = auth->find("accessToken");
+    if (token == auth->end() || !token->is_object()) return result;
+    const std::string role = text_of(*token, "role");
+    result.can_write = role != "read" && role != "fineGrained";  // The rights of the second kind were chosen one by one
+    return result;
+}
+
+bool is_same_server(const std::string& address, const std::string& other) {
+    const auto one = origin_of(address), two = origin_of(other);
+    return one && two && one->origin() == two->origin();
+}
+
 std::optional<std::string> next_address(const std::string& current, const std::string& location) {
-    const auto origin_of = [](const std::string& url) -> std::optional<ServerUrl> {
-        const size_t scheme = url.find("://");
-        if (scheme == std::string::npos) return std::nullopt;
-        std::string ignored;
-        return parse_server_url(url.substr(0, url.find_first_of("/?#", scheme + 3)), ignored);
-    };
     const auto from = origin_of(current);
     if (!from || location.empty()) return std::nullopt;
     if (location.front() == '/' && location.compare(0, 2, "//") != 0) return from->origin() + location;

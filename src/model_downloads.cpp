@@ -91,12 +91,23 @@ private:
     sha256_t state_{};
 };
 
+/// Why Hugging Face does not send a file of a model with conditions
+std::string refusal(int status, const std::string& repository) {
+    const std::string page = "https://huggingface.co/" + repository;
+    if (status == 0) return "The makers of this model want you to accept their conditions first. Do that on " + page +
+                            ". Then an admin has to save a Hugging Face token under Server Settings";
+    if (status == 401) return "Hugging Face does not accept the saved token any more. An admin can save a new one under Server Settings";
+    return "The Hugging Face account of this server may not download this model. Accept the conditions on " + page +
+           " with that account. Some makers look at each request, which can take days. A token with chosen rights also needs the right to read public gated repositories";
+}
+
 }  // namespace
 
 struct ModelDownloads::Entry {
     std::string id;
     std::string repository;
     std::string commit;
+    bool gated = false;                ///< Needs the token
     std::vector<hub::File> files;
     fs::path folder;
     State state = State::Waiting;
@@ -118,7 +129,8 @@ struct ModelDownloads::Entry {
     }
 };
 
-ModelDownloads::ModelDownloads(fs::path saved, std::string address) : saved_(std::move(saved)), address_(std::move(address)) { read(); }
+ModelDownloads::ModelDownloads(fs::path saved, std::string address, hub::Account& account)
+    : saved_(std::move(saved)), address_(std::move(address)), account_(account) { read(); }
 
 ModelDownloads::~ModelDownloads() { stop(); }
 
@@ -186,15 +198,57 @@ ModelDownloads::Failure ModelDownloads::look(const std::string& repository, hub:
     return {};
 }
 
+ModelDownloads::Failure ModelDownloads::save_token(const std::string& token) {
+    if (!hub::is_token(token)) return {400, "This is not a Hugging Face token. It looks like hf_..., without spaces"};
+    if (!hub::is_safe_for_tokens(address_)) return {409, "The token would be sent without encryption. SNAPLLM_HUGGING_FACE_URL has to begin with https://"};
+    OutgoingPosts::Options options;
+    options.method = "GET";
+    options.content_type.clear();
+    options.keep_bytes = kMaxReplyBytes;
+    options.longest = std::chrono::seconds(20);
+    options.silent = std::chrono::seconds(10);
+    const auto reply = questions_->post(address_ + "/api/whoami-v2", {{"Accept", "application/json"}, {"Authorization", "Bearer " + token}}, "", options);
+    if (reply.status == 0) return {502, reply.problem};
+    if (reply.status == 401 || reply.status == 403) return {400, "Hugging Face does not know this token. Was it copied completely, or deleted there?"};
+    if (reply.status == 429) return {503, "Hugging Face gets too many requests. Try again in a few minutes"};
+    hub::Account::Shown shown;
+    if (reply.status != 404) {                             // Copies of Hugging Face may not know who it is
+        const auto person = reply.status == 200 && reply.complete ? hub::read_person(reply.body) : std::nullopt;
+        if (!person) return {502, "The answer of Hugging Face could not be read"};
+        shown = {person->name, person->can_write};
+    }
+    const std::string problem = account_.save(token, shown);
+    return problem.empty() ? Failure{} : Failure{500, problem};
+}
+
+ModelDownloads::Failure ModelDownloads::check_access(const hub::Repository& repository, const hub::File& file) {
+    const std::string token = account_.token();
+    if (token.empty()) return {400, refusal(0, repository.id)};
+    OutgoingPosts::Options options;
+    options.method = "GET";
+    options.content_type.clear();
+    options.longest_address = kMaxAddressBytes;
+    options.longest = std::chrono::seconds(20);
+    options.silent = std::chrono::seconds(10);
+    // Where the file is does not matter here, so a redirect is enough
+    const auto reply = questions_->post(address_ + hub::file_path(repository.id, repository.commit, file.path),
+                                        {{"Range", "bytes=0-0"}, {"Authorization", "Bearer " + token}}, "", options);
+    if (reply.status == 0) return {502, reply.problem};
+    if (reply.status == 401 || reply.status == 403) return {409, refusal(reply.status, repository.id)};
+    if (reply.status == 429) return {503, "Hugging Face gets too many requests. Try again in a few minutes"};
+    if (reply.status >= 400) return {502, reply.server + " answered with status " + std::to_string(reply.status)};
+    return {};
+}
+
 ModelDownloads::Failure ModelDownloads::add(const std::string& repository, const std::string& file, const fs::path& folder, Shown& added) {
     hub::Repository found;
     if (auto failure = look(repository, found); failure.status != 0) return failure;
-    if (found.gated) {
-        return {400, "The makers of this model want you to accept their conditions first. Do that on https://huggingface.co/" + found.id +
-                     ", download the file there, and move it into the models folder"};
-    }
     const auto choice = std::find_if(found.choices.begin(), found.choices.end(), [&](const auto& one) { return one.path() == file; });
     if (choice == found.choices.end()) return {404, "There is no GGUF file '" + file.substr(0, 200) + "' with a checksum in " + found.id};
+
+    if (found.gated) {
+        if (auto failure = check_access(found, choice->files.front()); failure.status != 0) return failure;
+    }
 
     std::error_code error;
     fs::create_directories(folder, error);
@@ -204,6 +258,7 @@ ModelDownloads::Failure ModelDownloads::add(const std::string& repository, const
     entry->id = "download_" + security::generate_api_key().substr(0, 16);
     entry->repository = found.id;
     entry->commit = found.commit;
+    entry->gated = found.gated;
     entry->files = choice->files;
     entry->folder = folder;
     uint64_t missing = 0;
@@ -449,9 +504,14 @@ std::string ModelDownloads::receive(Entry& entry, const hub::File& file, const f
         OutgoingPosts::Headers headers{{"Accept-Encoding", "identity"}};
         if (start > 0) headers.emplace_back("Range", "bytes=" + std::to_string(start) + "-");
         std::string url = address_ + hub::file_path(entry.repository, entry.commit, file.path);
+        const std::string token = entry.gated ? account_.token() : "";
+        if (entry.gated && token.empty()) return refusal(0, entry.repository);
         OutgoingPosts::Reply reply;
         for (int step = 0; step <= kMaxRedirects; ++step) {
-            reply = entry.posts->post(url, headers, "", options);
+            auto sent = headers;
+            // The servers that have the files get a signed address instead
+            if (!token.empty() && hub::is_same_server(address_, url)) sent.emplace_back("Authorization", "Bearer " + token);
+            reply = entry.posts->post(url, sent, "", options);
             if (reply.status < 300 || reply.status > 308 || reply.status == 304) break;
             const auto next = hub::next_address(url, reply.location);
             if (!next) return "Hugging Face wanted to send the file from a server that is not its own";
@@ -465,6 +525,7 @@ std::string ModelDownloads::receive(Entry& entry, const hub::File& file, const f
             fs::remove(part, error);
             return "The file is larger than announced";
         }
+        if (entry.gated && (reply.status == 401 || reply.status == 403) && hub::is_same_server(address_, url)) return refusal(reply.status, entry.repository);
         if (reply.status == 401 || reply.status == 403 || reply.status == 404 || reply.status == 410) {
             return reply.server + " does not offer this file any more (status " + std::to_string(reply.status) + ")";
         }
@@ -486,7 +547,7 @@ void ModelDownloads::save() const {
         if (entry->state == State::Done) continue;
         json files = json::array();
         for (const auto& file : entry->files) files.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
-        list.push_back({{"id", entry->id}, {"repository", entry->repository}, {"commit", entry->commit}, {"files", std::move(files)},
+        list.push_back({{"id", entry->id}, {"repository", entry->repository}, {"commit", entry->commit}, {"gated", entry->gated}, {"files", std::move(files)},
                         {"folder", entry->folder.u8string()}, {"problem", entry->problem}});
     }
     if (!security::write_private_file(saved_, dump({{"version", 1}, {"downloads", std::move(list)}}))) {
@@ -505,6 +566,7 @@ void ModelDownloads::read() {
             entry->id = item.at("id").get<std::string>();
             entry->repository = item.at("repository").get<std::string>();
             entry->commit = item.at("commit").get<std::string>();
+            entry->gated = item.value("gated", false);
             entry->folder = fs::u8path(item.at("folder").get<std::string>());
             entry->problem = item.at("problem").get<std::string>();
             entry->state = entry->problem.empty() ? State::Waiting : State::Failed;

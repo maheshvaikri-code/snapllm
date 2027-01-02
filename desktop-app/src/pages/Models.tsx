@@ -197,7 +197,7 @@ export default function Models() {
         )}
       </section>
 
-      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} onClose={() => setSearching(false)} />}
+      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} account={hub.account} onClose={() => setSearching(false)} />}
       {loading !== null && (
         <LoadModelDialog initialPath={loading} files={scan?.models ?? []} onClose={() => setLoading(null)} />
       )}
