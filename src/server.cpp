@@ -511,6 +511,32 @@ static std::string dump_response(const json& payload) {
     return payload.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
+/// The folders in which nothing can be saved, for example because they belong to another user
+static json folders_without_access(const fs::path& settings, const fs::path& data) {
+    json result = json::array();
+#ifdef _WIN32
+    const json user = nullptr;
+#else
+    const json user = geteuid();
+#endif
+    for (const auto& [what, folder] : {std::pair{"settings", settings}, std::pair{"data", data}}) {
+        std::error_code ignored;
+        fs::create_directories(folder, ignored);
+        const fs::path probe = folder / (".write_test_" + security::generate_api_key().substr(0, 16));
+        std::ofstream output(probe, std::ios::binary);
+        const bool written = output && output.put('x') && output.flush();
+        output.close();
+        fs::remove(probe, ignored);
+        if (written) continue;
+        std::cerr << "[Server] Warning: cannot write to " << folder.string() << ", so "
+                  << (std::string(what) == "settings" ? "keys and settings" : "documents, contexts and batches") << " will not be kept.";
+        if (!user.is_null()) std::cerr << " SnapLLM runs as user " << user << ", who needs the right to write there.";
+        std::cerr << std::endl;
+        result.push_back({{"what", what}, {"path", folder.string()}, {"user", user}});
+    }
+    return result;
+}
+
 static bool write_config_file(const std::string& path, const json& payload, std::string& error) {
     static std::mutex config_write_mutex;
     std::lock_guard<std::mutex> write_lock(config_write_mutex);
@@ -746,6 +772,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
         std::error_code ignored;
         fs::create_directories(config_.default_models_path, ignored);
     }
+    cannot_write_ = folders_without_access(fs::path(config_.config_path).parent_path(), config_.workspace_root);
     // Ensure workspace directories exist
     try {
         for (const auto& dir : workspace_paths_.get_required_directories()) {
@@ -2782,6 +2809,7 @@ void SnapLLMServer::setup_routes() {
                     : config_.api_key_from_environment ? "environment" : "generated"}
             }},
             {"https", https_json()},
+            {"cannot_write", cannot_write_},
             {"scheduler", {
                 {"max_active_inferences", gate.limit},
                 {"active_inferences", gate.active},

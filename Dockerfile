@@ -72,8 +72,9 @@ ENV SNAPLLM_CORS_ORIGINS=http://localhost:6930,http://127.0.0.1:6930
 
 WORKDIR /app
 
+# docker-compose.yml and the documentation rely on the number 999
 RUN groupadd --system snapllm \
-    && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
+    && useradd --system --uid 999 --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
     && mkdir -p /workspace /models /app/.config/snapllm \
     && chown -R snapllm:snapllm /app /workspace /models
 

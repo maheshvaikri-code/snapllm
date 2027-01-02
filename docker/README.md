@@ -249,6 +249,7 @@ With `-e SNAPLLM_SHARE_LOCAL_KEY=1`, the web UI gets a generated key by itself. 
 | The page does not open | `docker ps` shows whether SnapLLM runs, and `docker logs snapllm` says why not |
 | 401, or the page asks for a key | Enter the key from step 2 under **Server Settings** |
 | A model does not load, or the container stops | Choose a smaller model, or give Docker more memory in the settings of Docker Desktop |
+| Keys, settings or documents are lost after an update | Use the volumes from step 1. If you use folders instead, on Linux make SnapLLM their owner: `sudo chown -R 999 /path/to/folder` |
 | The GPU is not used | Check `docker run --rm --gpus all ubuntu nvidia-smi`. If this fails, set up the NVIDIA Container Toolkit first |
 | Port 6930 is in use | Write `-p 127.0.0.1:8080:6930 -e SNAPLLM_CORS_ORIGINS=http://localhost:8080`, and open port 8080 |
 

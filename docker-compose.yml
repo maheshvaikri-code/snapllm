@@ -1,4 +1,22 @@
 services:
+  # On Linux, ./workspace and ./config belong to you or to root, and SnapLLM (user 999) could
+  # not save anything there. This runs for a moment before it, and hands it these two folders.
+  snapllm-folders:
+    image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    # Some kinds of folders have no owners. SnapLLM itself tells if it cannot write
+    command: ["sh", "-c", "chown -Rh 999 /workspace /config || true"]
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+    volumes:
+      - ./workspace:/workspace
+      - ./config:/config
   snapllm:
     image: maheshvaikri/snapllm:1.19.0
     build:
@@ -29,6 +47,9 @@ services:
       # SNAPLLM_TLS_KEY: "/tls/privkey.pem"
       SNAPLLM_MODELS_PATH: "/models"
       SNAPLLM_WORKSPACE_ROOT: "/workspace"
+    depends_on:
+      snapllm-folders:
+        condition: service_completed_successfully
     init: true
     read_only: true
     security_opt:

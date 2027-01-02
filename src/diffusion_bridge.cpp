@@ -43,8 +43,9 @@ static void sd_log_bridge(sd_log_level_t level, const char* text, void* /*data*/
 DiffusionBridge::DiffusionBridge(const std::string& workspace_root)
     : workspace_root_(workspace_root) {
 
-    // Create workspace directory
-    std::filesystem::create_directories(workspace_root_);
+    // Without the folder, pictures are still made. The server tells if it cannot write
+    std::error_code ignored;
+    std::filesystem::create_directories(workspace_root_, ignored);
 
     // Set up callbacks
     sd_set_log_callback(sd_log_bridge, nullptr);

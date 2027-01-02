@@ -9,6 +9,7 @@ import { Toaster } from 'react-hot-toast';
 import { useAppStore, useModelStore, useMetricsStore } from '../../store';
 import { useModels, useHealth } from '../../hooks/useApi';
 import { canOpen, useMe, useSignInNeeded } from '../../lib/roles';
+import FolderAccess from '../FolderAccess';
 import RoleGate from '../RoleGate';
 import SignIn from '../SignIn';
 import { Sidebar } from './Sidebar';
@@ -156,6 +157,7 @@ export const Layout: React.FC = () => {
 
         {/* Page Content */}
         <main id="content" tabIndex={-1} className="page focus-visible:ring-0">
+          {!provider && <FolderAccess />}
           {provider ? <SignIn provider={provider} /> : allowed ? <Outlet /> : pathname === '/' ? <Navigate to="/chat" replace /> : me && <RoleGate me={me} />}
         </main>
       </div>

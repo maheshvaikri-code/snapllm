@@ -283,7 +283,8 @@ NVIDIA GPU, add the CUDA profile explicitly:
 docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
 ```
 
-The image runs as an unprivileged user. Compose mounts `./models` read-only and
+The image runs as an unprivileged user (number 999). On Linux, Compose makes this user
+the owner of `./workspace` and `./config`, so that it can save there. Compose mounts `./models` read-only and
 `./workspace` read/write, drops Linux capabilities, and uses a read-only root
 filesystem. API-supplied model and workspace paths are canonicalized and must
 remain under their configured roots. To expose the published port beyond the

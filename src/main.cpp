@@ -599,8 +599,7 @@ static bool lock_settings(security::FileLock& lock, const std::string& config_pa
                      "of its own with SNAPLLM_CONFIG_PATH=/other/folder/config.json\n";
         return false;
     }
-    if (state == State::Failed) std::cerr << "[Server] Warning: cannot write to " << folder.string() << ", so changes will not be kept\n";
-    return true;
+    return true;  // The server tells if it cannot write there
 }
 
 int main(int argc, char** argv) {
