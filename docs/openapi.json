@@ -8069,6 +8069,19 @@
               "problem": {"type": ["string", "null"], "description": "Why changed files are not used"}
             }
           },
+          "cannot_write": {
+            "type": "array",
+            "description": "Folders in which the server could not write when it started, so nothing there is kept",
+            "items": {
+              "type": "object",
+              "required": ["what", "path", "user"],
+              "properties": {
+                "what": {"enum": ["settings", "data"]},
+                "path": {"type": "string", "description": "As the server sees it, which in Docker is inside the container"},
+                "user": {"type": ["integer", "null"], "description": "Number of the user who needs the right to write. Null on Windows"}
+              }
+            }
+          },
           "launch_managed_fields": {
             "type": "array",
             "description": "Set by the command that starts the server",

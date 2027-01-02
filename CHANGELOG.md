@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Docker Compose on Linux:** SnapLLM could not save its key, settings, documents and contexts, because the folders `./workspace` and
+  `./config` belonged to somebody else. Compose now hands them to the user of the container (number 999) before SnapLLM starts. Your own
+  account can then only read the folder `workspace`, and change it with `sudo`.
+- If SnapLLM cannot write to its folders, every page of the web UI and the log say so, with the folder and the user who needs the right.
+  `GET /api/v1/config` has it as `cannot_write`.
+- SnapLLM no longer crashes when it stops and could not write to its workspace.
+
 ## 1.19.0
 
 **The most important changes**

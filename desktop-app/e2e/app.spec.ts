@@ -1030,6 +1030,23 @@ test('settings show whether connections are encrypted', async ({ page }) => {
   await expect(page.getByText('The certificate has expired')).toBeVisible();
 });
 
+test('every page tells if the server cannot save anything', async ({ page }) => {
+  let folders = [{ what: 'settings', path: '/app/.config/snapllm', user: 999 }, { what: 'data', path: '/workspace', user: 999 }];
+  await page.route('**/health', (route) => route.fulfill({ json: { status: 'ok', version: '1.19.0' } }));
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { status: 'success', port: 6930, cannot_write: folders } }));
+  for (const path of ['/', '/settings']) {
+    await page.goto(path);
+    await expect(page.getByText('SnapLLM cannot save everything')).toBeVisible();
+    await expect(page.getByText('Keys and settings are lost when SnapLLM stops. SnapLLM cannot write to /app/.config/snapllm.')).toBeVisible();
+    await expect(page.getByText('Allow user 999 to write there, then restart SnapLLM.')).toBeVisible();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/folders${path === '/' ? '' : '-settings'}.png` });
+  }
+  folders = [];
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Server Settings' }).first()).toBeVisible();
+  await expect(page.getByText('SnapLLM cannot save everything')).toHaveCount(0);
+});
+
 test('settings create and restore a backup', async ({ page }) => {
   const reply = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

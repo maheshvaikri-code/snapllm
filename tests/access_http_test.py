@@ -6023,6 +6023,33 @@ def check_start_safety(binary, home):
           (started.stdout[-300:], ended.stdout[-300:]))
 
 
+def check_folder_access(binary, home):
+    """Without the right to write, the server works, tells it, and ends normally."""
+    if os.name == "nt" or os.geteuid() == 0:
+        return                         # Folders are not protected this way
+    folder = home / "folder-access"
+    settings, data = folder / "settings", folder / "workspace"
+    for path in (settings, data):
+        path.mkdir(parents=True)
+    more = {"SNAPLLM_CONFIG_PATH": str(settings / "config.json")}
+    for expected in ({"settings", "data"}, {"data"}, set()):
+        settings.chmod(0o500 if "settings" in expected else 0o700)
+        data.chmod(0o500 if "data" in expected else 0o700)
+        server = Server(binary, folder, data, ADMIN, settings=more)
+        try:
+            status, config, _ = server.call("GET", "/api/v1/config", key=ADMIN)
+            found = {entry["what"]: entry for entry in config["cannot_write"]}
+            check(status == 200 and set(found) == expected, "folders without access", (expected, found))
+            check(all(entry["user"] == os.geteuid() for entry in found.values()), "the user who needs the right", found)
+            check("data" not in found or found["data"]["path"] == str(data), "the folder is named", found)
+        finally:
+            server.process.terminate()
+            ended = server.process.wait(timeout=30)
+            server.stop()
+        check(ended == 0, "a server without access ends normally", (expected, ended))
+    check(not list(settings.glob(".write_test*")) and not list(data.glob(".write_test*")), "nothing is left of the check")
+
+
 def check_log_floods(binary, home, model):
     """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
     folder = home / "floods"
@@ -6198,6 +6225,7 @@ def main():
             check_model_downloads(binary, home)
             if os.name != "nt":
                 check_start_safety(binary, home)
+                check_folder_access(binary, home)
             check_first_start(binary, home)
             check_alerts(binary, home)
             check_traces(binary, home)

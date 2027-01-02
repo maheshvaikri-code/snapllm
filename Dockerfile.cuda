@@ -38,7 +38,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates libgomp1 libssl3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-RUN groupadd --system snapllm && useradd --system --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
+# docker-compose.yml and the documentation rely on the number 999
+RUN groupadd --system snapllm && useradd --system --uid 999 --gid snapllm --home-dir /app --shell /usr/sbin/nologin snapllm \
     && mkdir -p /workspace /models /app/.config/snapllm && chown -R snapllm:snapllm /app /workspace /models
 COPY --from=build /src/build/bin/snapllm /usr/local/bin/snapllm
 COPY --from=ui /src/desktop-app/dist /usr/local/ui

@@ -2201,11 +2201,14 @@ To write a token, a computer reads the whole model once. So the speed is about t
 #### Downloads in Docker
 
 Compose mounts the models folder read-only, so the web UI shows links instead. To allow downloads, start with `SNAPLLM_MODELS_ACCESS=rw`.
-The user of the container must be allowed to write into the folder:
+On Linux, the user of the container (number 999) must be allowed to write into the folder. This makes that user its owner:
 
 ```bash
-docker compose run --rm --no-deps snapllm id    # Shows the number of this user
+sudo chown 999 models
 ```
+
+Compose does this by itself for `./workspace` and `./config`, in the service `snapllm-folders`. It never changes your models folder. If SnapLLM
+cannot write to its workspace or settings, the web UI shows a warning on every page, and `GET /api/v1/config` has the folders in `cannot_write`.
 
 ### Load Model
 

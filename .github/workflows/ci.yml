@@ -606,3 +606,29 @@ jobs:
           for _ in $(seq 1 30); do curl -fsS http://localhost:6930/health && break; sleep 1; done
           docker exec snapllm test -s /app/.config/snapllm/api_key
           docker compose down --volumes
+      # Its folders belong to the user of this computer, or to root if Docker creates them
+      - name: Try the Compose file of the source code
+        run: |
+          docker tag snapllm:ci "$(docker compose config --images snapllm | grep '^maheshvaikri/snapllm:')"
+          mkdir -m 700 workspace && test -O config
+          key=""
+          for start in first second third; do
+            if [ "$start" = third ]; then sudo chown -R root workspace config; fi
+            docker compose up -d --no-build snapllm
+            for _ in $(seq 1 30); do curl -fsS http://localhost:6930/health && break; sleep 1; done
+            now="$(docker compose exec -T snapllm cat /app/.config/snapllm/api_key)"
+            test "${#now}" -ge 32
+            echo "::add-mask::$now"
+            if [ "$start" != first ] && [ "$now" != "$key" ]; then echo "The key was lost with the container"; exit 1; fi
+            key="$now"
+            curl -fsS http://localhost:6930/api/v1/config -H "Authorization: Bearer $key" | jq -e '.cannot_write == []'
+            docker compose exec -T snapllm sh -c 'test "$(id -u)" = 999 && touch /workspace/test && rm /workspace/test'
+            docker compose down
+          done
+          # Without this right, SnapLLM works and says so
+          docker run -d --name snapllm --tmpfs /workspace:mode=555 snapllm:ci
+          for _ in $(seq 1 30); do docker exec snapllm wget -qO- http://127.0.0.1:6930/health && break; sleep 1; done
+          docker logs snapllm 2>&1 | grep 'cannot write to /workspace.*user 999'
+          docker stop snapllm
+          test "$(docker inspect snapllm --format '{{.State.ExitCode}}')" = 0
+          docker rm snapllm

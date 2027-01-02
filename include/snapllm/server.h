@@ -236,6 +236,7 @@ private:
     ServerConfig config_;
     // Values in the config file; they differ from config_ until a restart.
     ServerConfig saved_config_;
+    nlohmann::json cannot_write_;  // Folders in which nothing can be saved, found at the start
     mutable std::shared_mutex config_mutex_;
     std::mutex config_update_mutex_;
     std::string instance_id_;

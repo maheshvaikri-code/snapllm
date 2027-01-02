@@ -856,6 +856,9 @@ NVIDIA GPU, add the CUDA profile explicitly:
 docker compose -f docker-compose.yml -f docker-compose.cuda.yml up --build
 ```
 
+Settings and documents are in `./config` and `./workspace`. On Linux, Compose makes the user of the container (number 999) their owner,
+so you need `sudo` to change them yourself. Your models folder is never changed.
+
 ### Docker Hub image
 
 To run SnapLLM without its source code, use the image from [Docker Hub](https://hub.docker.com/r/maheshvaikri/snapllm):

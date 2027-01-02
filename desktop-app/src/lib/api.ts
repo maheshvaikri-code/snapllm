@@ -1457,6 +1457,8 @@ export interface ConfigResponse extends ConfigValues {
   auth?: { required: boolean; source: 'none' | 'environment' | 'generated' };
   /** The certificate of the server, or null if it answers http:// */
   https?: { starts_at: number; ends_at: number; names: string[]; problem: string | null } | null;
+  /** Folders in which the server cannot save anything. `user` is the number of its account, or null on Windows */
+  cannot_write?: Array<{ what: 'settings' | 'data'; path: string; user: number | null }>;
 }
 
 export interface ServerRestartResponse {
