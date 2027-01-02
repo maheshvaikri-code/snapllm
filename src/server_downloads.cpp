@@ -69,6 +69,12 @@ json fit_json(const advice::Fit& fit) {
     return result;
 }
 
+json account_json(const hub::Account* account) {
+    const auto shown = account ? account->shown() : std::nullopt;
+    if (!shown) return nullptr;
+    return {{"name", shown->name.empty() ? json() : json(shown->name)}, {"can_write", shown->can_write}};
+}
+
 const char* error_type(int status) {
     switch (status) {
         case 400: return "invalid_request_error";
@@ -94,7 +100,8 @@ void SnapLLMServer::start_downloads(const std::filesystem::path& folder) {
         }
         address = url->text();
     }
-    downloads_ = std::make_unique<ModelDownloads>(folder / "model_downloads.json", address);
+    hub_account_ = std::make_unique<hub::Account>(folder / "hugging_face.json", address, *secrets_);
+    downloads_ = std::make_unique<ModelDownloads>(folder / "model_downloads.json", address, *hub_account_);
     downloads_->start();
 }
 
@@ -109,7 +116,8 @@ void SnapLLMServer::handle_downloads_get(const httplib::Request&, httplib::Respo
     json list = json::array();
     if (downloads_) for (const auto& shown : downloads_->list()) list.push_back(download_json(shown));
     send_json(res, dump({{"status", "success"}, {"available", problem.empty()}, {"problem", problem.empty() ? json() : json(problem)},
-                         {"folder", folder.string()}, {"free_bytes", error ? json() : json(disk.available)}, {"downloads", std::move(list)}}));
+                         {"folder", folder.string()}, {"free_bytes", error ? json() : json(disk.available)},
+                         {"account", account_json(hub_account_.get())}, {"downloads", std::move(list)}}));
 }
 
 void SnapLLMServer::handle_downloads_search(const httplib::Request& req, httplib::Response& res) {
@@ -210,6 +218,25 @@ void SnapLLMServer::handle_download_start(const httplib::Request& req, httplib::
         return send_error(res, failure.message, error_type(failure.status), failure.status);
     }
     send_json(res, dump({{"status", "success"}, {"download", download_json(added)}}), 202);
+}
+
+void SnapLLMServer::handle_hub_token_save(const httplib::Request& req, httplib::Response& res) {
+    if (!downloads_) return send_error(res, kOff, "conflict", 409);
+    const json body = json::parse(req.body, nullptr, false);
+    // The message never repeats what was sent, since it may be a token in the wrong place
+    if (!body.is_object() || body.size() != 1 || !body.contains("token") || !body["token"].is_string()) {
+        return send_error(res, "The request needs 'token' as a string, and nothing else");
+    }
+    if (const auto failure = downloads_->save_token(body["token"].get<std::string>()); failure.status != 0) {
+        return send_error(res, failure.message, error_type(failure.status), failure.status);
+    }
+    send_json(res, dump({{"status", "success"}, {"account", account_json(hub_account_.get())}}));
+}
+
+void SnapLLMServer::handle_hub_token_delete(const httplib::Request&, httplib::Response& res) {
+    if (!downloads_) return send_error(res, kOff, "conflict", 409);
+    if (const std::string problem = hub_account_->remove(); !problem.empty()) return send_error(res, problem, "server_error", 500);
+    send_json(res, dump({{"status", "success"}, {"account", nullptr}}));
 }
 
 void SnapLLMServer::handle_download_delete(const httplib::Request&, httplib::Response& res, const std::string& id) {

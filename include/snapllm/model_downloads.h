@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "hub_account.h"
 #include "model_hub.h"
 #include "outgoing_posts.h"
 
@@ -41,7 +42,7 @@ public:
     };
 
     /// `address` is Hugging Face or a copy of it in the own network.
-    ModelDownloads(std::filesystem::path saved, std::string address);
+    ModelDownloads(std::filesystem::path saved, std::string address, hub::Account& account);
     ~ModelDownloads();
     void start();
     /// Ends requests, so that `stop` is quick. Files that are not complete stay, to go on later.
@@ -52,6 +53,8 @@ public:
     Failure look(const std::string& repository, hub::Repository& result);
     /// Looks the file up again, so that size and checksum do not come from the client.
     Failure add(const std::string& repository, const std::string& file, const std::filesystem::path& folder, Shown& added);
+    /// Asks Hugging Face whose token it is, and keeps it for models with conditions.
+    Failure save_token(const std::string& token);
     /// Cancels a download and deletes what it has so far. One that is done is only taken off the list.
     bool remove(const std::string& id, Shown& removed);
     std::vector<Shown> list() const;
@@ -63,6 +66,8 @@ private:
     struct Entry;
 
     Failure ask(const std::string& path, std::string& reply);
+    /// Whether the account may have a file of a model with conditions.
+    Failure check_access(const hub::Repository& repository, const hub::File& file);
     void work();
     std::string load(Entry& entry);
     std::string load_file(Entry& entry, const hub::File& file);
@@ -77,6 +82,7 @@ private:
 
     const std::filesystem::path saved_;
     const std::string address_;
+    hub::Account& account_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<std::shared_ptr<Entry>> entries_;

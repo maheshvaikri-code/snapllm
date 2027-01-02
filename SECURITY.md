@@ -34,6 +34,8 @@ SnapLLM is local-first and listens on loopback by default.
 - **Model downloads:** admins and operators can download models from Hugging Face. Files are checked against its checksums, and nothing
   comes from other servers. Turn it off with `SNAPLLM_MODEL_DOWNLOADS=off`. A model file is data that a large library reads, so use
   models of makers you trust.
+- **Hugging Face token:** optional, for models with conditions. Only admins can save it. It is encrypted, never shown or logged, and sent only
+  to Hugging Face for files of such models. Use a token of the type "Read". Operators can download every model that this account may have.
 - **Shared computers:** signing out deletes the chats, pictures and agents that the web UI keeps in the browser.
 - Connections are not encrypted unless you give SnapLLM a certificate with `--tls-cert` and `--tls-key`
   (TLS 1.2 or later), or use a reverse proxy with HTTPS. Only its owner should be able to read the key file.

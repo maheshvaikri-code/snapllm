@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Models with conditions:** SnapLLM can now also download models such as Gemma and Llama, whose makers want you to accept conditions on
+  Hugging Face first. An admin saves a Hugging Face token once. It is encrypted, and only sent to Hugging Face for these models.
 - **Docker Compose on Linux:** SnapLLM could not save its key, settings, documents and contexts, because the folders `./workspace` and
   `./config` belonged to somebody else. Compose now hands them to the user of the container (number 999) before SnapLLM starts. Your own
   account can then only read the folder `workspace`, and change it with `sudo`.

@@ -64,6 +64,15 @@ std::string search_path(const std::string& query);
 std::string repository_path(const std::string& id);
 std::string file_path(const std::string& repository, const std::string& commit, const std::string& path);
 
+struct Person {
+    std::string name;
+    bool can_write = false;            ///< Or nobody knows what the token allows
+};
+/// Whose token it is. Empty if the reply cannot be used.
+std::optional<Person> read_person(const std::string& reply);
+/// Whether both are on the same server, with the same port and protocol.
+bool is_same_server(const std::string& address, const std::string& other);
+
 /// Hugging Face sends large files from other servers. Returns the address to go on with, or nothing
 /// if it is neither on the same server nor on one of Hugging Face.
 std::optional<std::string> next_address(const std::string& current, const std::string& location);

@@ -5743,10 +5743,14 @@ def check_slow_servers(binary, home):
         other.server_close()
 
 
+HUB_TOKEN = "hf_" + "r" * 30
+
+
 class ModelHub:
     """Hugging Face, as far as downloads need it, with files that are wrong in several ways."""
     def __init__(self):
         self.requests, self.broken, self.go_on, self.sending = [], set(), threading.Event(), threading.Event()
+        self.token_works, self.accepted, self.files_from = True, False, ""
         noise = b"GGUF" + bytes(range(256)) * 12000
         self.files = {"good.gguf": noise, "slow.gguf": noise + b"slow", "sum.gguf": noise + b"x", "page.gguf": b"<html>" * 2000,
                       "far.gguf": noise + b"far", "long.gguf": noise + b"long", "whole.gguf": noise + b"whole",
@@ -5771,6 +5775,9 @@ class ModelHub:
                 if url.path == "/api/models":
                     names = ["org/tiny", "../../etc/passwd", "org/a b", "evil"]
                     return self.reply(200, json.dumps([{"id": n, "downloads": 5, "tags": ["gguf", "license:mit"]} for n in names]).encode())
+                if url.path == "/api/whoami-v2":
+                    name = {"Bearer hf_" + "w" * 30: "write", "Bearer " + HUB_TOKEN: "read"}.get(self.headers["Authorization"])
+                    return self.reply(200, json.dumps({"name": "ana", "auth": {"accessToken": {"role": name}}}).encode()) if name else self.reply(401)
                 if url.path in ("/api/models/org/tiny", "/api/models/org/gated", "/api/models/org/future"):
                     def entry(name, content, **more):
                         digest = hashlib.sha256(content).hexdigest() if name != "sum.gguf" else "0" * 64
@@ -5783,6 +5790,12 @@ class ModelHub:
                     return self.reply(200, json.dumps({"id": url.path[12:], "sha": "c" * 40, "tags": ["license:mit"], "siblings": files,
                                                        "gguf": {"architecture": "llama9" if "future" in url.path else "llama"},
                                                        "gated": "manual" if "gated" in url.path else False}).encode())
+                if url.path.startswith("/org/gated/"):     # With conditions. They send the same files
+                    if self.headers["Authorization"] not in ("Bearer hf_" + "w" * 30, "Bearer " + HUB_TOKEN) or not hub.token_works:
+                        return self.reply(401)
+                    if not hub.accepted:
+                        return self.reply(403)
+                    return self.reply(302, Location=hub.files_from + "/cdn/" + url.path.split("/")[-1])
                 start = "/org/tiny/resolve/" + "c" * 40 + "/"
                 if url.path.startswith(start):
                     name = url.path[len(start):]
@@ -6050,6 +6063,118 @@ def check_folder_access(binary, home):
     check(not list(settings.glob(".write_test*")) and not list(data.glob(".write_test*")), "nothing is left of the check")
 
 
+def check_hub_token(binary, home):
+    """The token stays secret, and goes only to Hugging Face, only for models with conditions."""
+    folder = home / "hub-token"
+    models = folder / "models"
+    models.mkdir(parents=True)
+    hub = ModelHub()
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json"), "SNAPLLM_MODELS_PATH": str(models), "SNAPLLM_HUGGING_FACE_URL": hub.url}
+    place = "/api/v1/model-downloads"
+    path = place + "/token"
+    write_token = "hf_" + "w" * 30
+
+    def begin():
+        return Server(binary, folder, folder / "workspace", ADMIN, settings=settings)
+
+    def start(file, repository="org/gated"):
+        status, reply, _ = server.call("POST", place, {"repository": repository, "file": file}, operator)
+        return status, "" if status == 202 else reply["error"]["message"]
+
+    def finish(file):
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            found = next((d for d in server.call("GET", place, key=ADMIN)[1]["downloads"] if d["file"] == file), None)
+            if found and found["state"] in ("done", "failed"):
+                return found
+            time.sleep(0.05)
+        return found
+
+    def account():
+        return server.call("GET", place, key=operator)[1]["account"]
+
+    def with_token():
+        return [path for path, headers in hub.requests if "Authorization" in headers]
+
+    server = begin()
+    try:
+        operator = server.call("POST", "/api/v1/keys", {"name": "operator", "role": "operator"}, ADMIN)[1]["api_key"]
+        check(account() is None, "no token yet")
+        for key, status in ((None, 401), (operator, 403)):
+            check(server.call("POST", path, {"token": HUB_TOKEN}, key)[0] == status and server.call("DELETE", path, key=key)[0] == status, "only admins", status)
+        status, message = start("good.gguf")
+        check(status == 400 and "admin has to save" in message, "without a token", message)
+        for body in ([], {}, {"token": 5}, {"token": "hf_ab cd efgh"}, {"token": "hf_abcd\r\nX: y"}, {"token": "short"}, {"token": HUB_TOKEN, "x": 1}, {HUB_TOKEN: 1}):
+            status, reply, _ = server.call("POST", path, body, ADMIN)
+            check(status == 400 and "rrrr" not in str(reply) and "abcd" not in str(reply), "a wrong request", reply)
+        check(not with_token(), "nothing was sent")
+        status, reply, _ = server.call("POST", path, {"token": "hf_" + "x" * 30}, ADMIN)
+        check(status == 400 and "does not know this token" in reply["error"]["message"] and account() is None, "a wrong token", reply)
+        check(server.call("POST", path, {"token": write_token}, ADMIN)[1]["account"] == {"name": "ana", "can_write": True}, "one that can do too much")
+        status, reply, _ = server.call("POST", path, {"token": HUB_TOKEN}, ADMIN)
+        check(status == 200 and reply["account"] == {"name": "ana", "can_write": False} == account(), "saved", reply)
+
+        # It is used only where it is needed
+        hub.requests.clear()
+        server.call("GET", place + "/search?query=x", key=operator)
+        reply = server.call("GET", place + "/files?repository=org/gated", key=operator)[1]
+        check(reply["needs_consent"] and len(reply["files"]) > 3, "files of a model with conditions", reply)
+        check(start("good.gguf", "org/tiny")[0] == 202 and finish("good.gguf")["state"] == "done", "a model without conditions")
+        check(not with_token(), "is loaded without the token", with_token())
+        status, message = start("whole.gguf")
+        check(status == 409 and "Accept the conditions on https://huggingface.co/org/gated" in message, "conditions that were not accepted", message)
+        hub.accepted = True
+        check(start("whole.gguf")[0] == 202 and finish("whole.gguf")["state"] == "done" and
+              (models / "whole.gguf").read_bytes() == hub.files["whole.gguf"], "a model with conditions")
+        # The servers with the files have the same address here, as a copy of Hugging Face would
+        check(all(one.startswith(("/org/gated/", "/cdn/whole.gguf")) for one in with_token()) and with_token(), "only for this model", with_token())
+        other = ModelHub()                                 # The same computer, but another port: no such place is allowed
+        try:
+            hub.files_from = other.url
+            check(start("slow.gguf")[0] == 202 and "not its own" in finish("slow.gguf")["problem"] and not other.requests, "nothing goes elsewhere", other.requests)
+        finally:
+            other.stop()
+        hub.files_from = ""
+
+        # What is on the disk and in the logs
+        server.stop()
+        for file in folder.rglob("*"):
+            if file.is_file() and file.parent != models:
+                text = file.read_bytes()
+                check(HUB_TOKEN.encode() not in text and write_token.encode() not in text, "the token is in no file", file.name)
+        if os.name != "nt":
+            check((folder / "hugging_face.json").stat().st_mode & 0o77 == 0, "a private file")
+        server = begin()
+        check(account() == {"name": "ana", "can_write": False}, "after a restart", account())
+        log = [(e["action"], e["target"], e["status"]) for e in server.call("GET", "/api/v1/audit?limit=200", key=ADMIN)[1]["entries"]]
+        check(("hugging_face_token.save", "", 200) in log, "audit log", log[:12])
+
+        hub.token_works = False
+        status, message = start("slow.gguf")
+        check(status == 409 and "not accept the saved token any more" in message, "a token that was deleted there", message)
+        hub.token_works = True
+
+        # Another address must not get it
+        server.stop()
+        hub.requests.clear()
+        settings["SNAPLLM_HUGGING_FACE_URL"] = hub.url.replace("127.0.0.1", "localhost")
+        server = begin()
+        check(account() is None and start("slow.gguf")[0] == 400 and not with_token(), "not for another address", with_token())
+        server.stop()
+        settings["SNAPLLM_HUGGING_FACE_URL"] = "http://192.0.2.1:9"
+        server = begin()
+        status, reply, _ = server.call("POST", path, {"token": HUB_TOKEN}, ADMIN)
+        check(status == 409 and "without encryption" in reply["error"]["message"], "not without encryption", reply)
+        server.stop()
+        settings["SNAPLLM_HUGGING_FACE_URL"] = hub.url
+        server = begin()
+        check(account() is not None and server.call("DELETE", path, key=ADMIN)[0] == 200 and account() is None, "deleted")
+        check(not (folder / "hugging_face.json").exists() and server.call("DELETE", path, key=ADMIN)[0] == 200, "also its file")
+    finally:
+        server.stop()
+        hub.stop()
+
+
 def check_log_floods(binary, home, model):
     """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
     folder = home / "floods"
@@ -6223,6 +6348,7 @@ def main():
             check_hostile_requests(binary, home, model)
             check_slow_servers(binary, home)
             check_model_downloads(binary, home)
+            check_hub_token(binary, home)
             if os.name != "nt":
                 check_start_safety(binary, home)
                 check_folder_access(binary, home)

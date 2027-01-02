@@ -1354,6 +1354,60 @@
         }
       }
     },
+    "/api/v1/model-downloads/token": {
+      "post": {
+        "tags": ["Models"],
+        "operationId": "saveHuggingFaceToken",
+        "summary": "Save a Hugging Face token, for models with conditions",
+        "description": "Asks Hugging Face whose token it is, and keeps it encrypted. It is only sent to Hugging Face, and only for files of models whose makers want people to accept conditions. Everybody who may download models can then download those that this account may have.",
+        "x-roles": ["admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["token"],
+                "properties": {"token": {"type": "string", "minLength": 8, "maxLength": 500, "description": "Such as `hf_...`. One that can only read is enough"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"type": "object", "required": ["status", "account"], "properties": {"status": {"const": "success"}, "account": {"$ref": "#/components/schemas/HuggingFaceAccount"}}}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "502": {"$ref": "#/components/responses/502"},
+          "503": {"$ref": "#/components/responses/503"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      },
+      "delete": {
+        "tags": ["Models"],
+        "operationId": "deleteHuggingFaceToken",
+        "summary": "Delete the Hugging Face token",
+        "x-roles": ["admin"],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {"application/json": {"schema": {"type": "object", "required": ["status", "account"], "properties": {"status": {"const": "success"}, "account": {"type": "null"}}}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "429": {"$ref": "#/components/responses/429"},
+          "default": {"$ref": "#/components/responses/500"}
+        }
+      }
+    },
     "/api/v1/model-downloads/{id}": {
       "delete": {
         "tags": ["Models"],
@@ -6075,14 +6129,26 @@
       },
       "ModelDownloads": {
         "type": "object",
-        "required": ["status", "available", "problem", "folder", "free_bytes", "downloads"],
+        "required": ["status", "available", "problem", "folder", "free_bytes", "account", "downloads"],
         "properties": {
           "status": {"const": "success"},
           "available": {"type": "boolean"},
           "problem": {"type": ["string", "null"], "description": "Why no downloads are possible"},
           "folder": {"type": "string", "description": "The models folder"},
           "free_bytes": {"type": ["integer", "null"], "description": "Free on its disk"},
+          "account": {
+            "description": "Of Hugging Face, or null if no token is saved",
+            "oneOf": [{"$ref": "#/components/schemas/HuggingFaceAccount"}, {"type": "null"}]
+          },
           "downloads": {"type": "array", "items": {"$ref": "#/components/schemas/ModelDownload"}}
+        }
+      },
+      "HuggingFaceAccount": {
+        "type": "object",
+        "required": ["name", "can_write"],
+        "properties": {
+          "name": {"type": ["string", "null"], "description": "Null if the server did not tell"},
+          "can_write": {"type": "boolean", "description": "The token allows more than SnapLLM needs"}
         }
       },
       "FoundModels": {

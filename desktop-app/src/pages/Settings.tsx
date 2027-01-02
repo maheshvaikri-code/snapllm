@@ -38,6 +38,8 @@ import {
 } from '../lib/api';
 import { daemonCommand, waitForServer } from '../lib/daemon';
 import BackupCard from '../components/BackupCard';
+import HuggingFaceToken from '../components/HuggingFaceToken';
+import { useDownloads } from '../hooks/useDownloads';
 import SavedAnswers from '../components/SavedAnswers';
 import { Alert, Badge, Button, Card, Input, Select, Toggle } from '../components/ui';
 
@@ -358,6 +360,7 @@ export default function SettingsPage() {
 
   // React Query keeps the last good response after a failed poll.
   const isConnected = config?.status === 'success' && !configError;
+  const { data: downloads } = useDownloads(isConnected);
   const authRequired = isAuthenticationError(configError);
   const features = config?.features || {};
   const managedFields = config?.launch_managed_fields ?? [];
@@ -1025,6 +1028,16 @@ export default function SettingsPage() {
             canRestart={canRestart}
             onRestart={restartNow}
           />
+
+          {isConnected && downloads?.available && (
+            <Card className="space-y-4">
+              <div>
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-white">Hugging Face</h2>
+                <p className="text-sm text-surface-500">Most models need no account. For some, such as Gemma and Llama, you accept conditions on Hugging Face first.</p>
+              </div>
+              <HuggingFaceToken account={downloads.account} />
+            </Card>
+          )}
 
           <Card className="space-y-4">
             <div className="flex items-center justify-between">

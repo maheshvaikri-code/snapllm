@@ -38,6 +38,7 @@ set(SNAPLLM_SOURCES
     audit_format.cpp            # What its entries look like for other programs
     audit_forwarder.cpp         # Sends them, for example to Splunk
     model_hub.cpp               # Models on Hugging Face
+    hub_account.cpp             # The token of an account there
     model_advice.cpp            # Which models this computer can run
     computer.cpp                # Its memory, and how fast it is
     model_downloads.cpp         # Downloads them into the models folder

@@ -284,6 +284,7 @@ private:
     ReplyCache replies_;
     std::unique_ptr<alerts::Alerts> alerts_;  // Its thread uses the ones above
     std::unique_ptr<traces::Exporter> traces_;
+    std::unique_ptr<hub::Account> hub_account_;
     std::unique_ptr<ModelDownloads> downloads_;              // None if they are turned off
     std::mutex audit_forwarding_changes_;
     std::unique_ptr<audit_forward::Forwarder> audit_forwarder_;  // Its thread uses the logs and the names of keys
@@ -589,6 +590,8 @@ private:
     advice::Computer computer_for_models();
     void learn_speed(const std::string& model, double tokens_per_second);
     advice::SpeedHistory speed_history_;
+    void handle_hub_token_save(const httplib::Request& req, httplib::Response& res);
+    void handle_hub_token_delete(const httplib::Request& req, httplib::Response& res);
     void handle_download_start(const httplib::Request& req, httplib::Response& res);
     void handle_download_delete(const httplib::Request& req, httplib::Response& res, const std::string& id);
     void start_audit_forwarding(const std::filesystem::path& folder);

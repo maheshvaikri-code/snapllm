@@ -58,6 +58,8 @@ const ACTIONS: Record<string, string> = {
   'model.load': 'Loaded a model',
   'model.download': 'Started a model download',
   'model.download_remove': 'Removed a model download',
+  'hugging_face_token.save': 'Saved a Hugging Face token',
+  'hugging_face_token.delete': 'Deleted the Hugging Face token',
   'model.switch': 'Selected a model',
   'model.unload': 'Unloaded a model',
   'context.create': 'Added a context',

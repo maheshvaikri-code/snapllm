@@ -112,7 +112,7 @@ until an admin allows them.
 | **For everybody** | The web UI works with the keyboard and names its controls for screen readers. Each page is checked against WCAG 2.2 AA automatically |
 | **Easy first start** | One click downloads a model that fits your computer, another one loads it |
 | **Models for your computer** | SnapLLM looks at your graphics card, memory and disk, and suggests models with the speed to expect. The same advice is next to each file from Hugging Face. [Details](DEVELOPER_GUIDE.md#models-for-this-computer) |
-| **Model downloads** | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. [Details](DEVELOPER_GUIDE.md#downloading-models) |
+| **Model downloads** | Find models on Hugging Face in the web UI. They go on after a restart, and each file is checked. With a Hugging Face token, also models with conditions, such as Gemma and Llama. [Details](DEVELOPER_GUIDE.md#downloading-models) |
 | **Ask your documents** | Add PDF, Word, web and text files in the web UI. Answers show the passages and pages they are based on. [Details](DEVELOPER_GUIDE.md#document-search) |
 | **Several models loaded** | Each request names its model. Changing between loaded models does not reload them |
 | **Several chats at once** | Chats with the same model are computed together, 4 by default |
@@ -1047,6 +1047,7 @@ npx openapi-typescript http://localhost:6930/api/v1/openapi.json -o snapllm.ts
 | POST | `/api/v1/models/scan` | Scan folder for models |
 | GET, POST | `/api/v1/model-downloads` | [Downloads of models](DEVELOPER_GUIDE.md#downloading-models), or start one; `/search` and `/files` find them |
 | DELETE | `/api/v1/model-downloads/{id}` | Cancel a download |
+| POST, DELETE | `/api/v1/model-downloads/token` | A Hugging Face token for [models with conditions](DEVELOPER_GUIDE.md#models-with-conditions) |
 
 #### Routes
 
