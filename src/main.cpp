@@ -6,6 +6,7 @@
 #include "snapllm/vpid_workspace.h"
 #include "snapllm/dequant_cache.h"
 #include "snapllm/model_manager.h"
+#include "snapllm/model_hub.h"
 #include "snapllm/server.h"
 #include "snapllm/daemon_manager.h"
 #include "snapllm/listening_port.h"
@@ -433,6 +434,9 @@ void print_usage() {
     std::cout << "  --vram-budget MB          VRAM budget in MB (default: 0, as much as the GPU has free)\n";
     std::cout << "\nServer Mode (OpenAI-compatible HTTP API):\n";
     std::cout << "  --server                  Start HTTP server mode\n";
+    std::cout << "  -hf, --hf-model MODEL     Also download a model from Hugging Face and load it, such as Qwen/Qwen3-4B-GGUF:Q4_K_M\n";
+    std::cout << "                            Without :Q4_K_M, the file that fits this computer best\n";
+    std::cout << "  SNAPLLM_HF_MODEL          The same\n";
     std::cout << "  --daemon                  Start the local API as a user-level background process\n";
     std::cout << "  --daemon-stop             Stop the user-level background process\n";
     std::cout << "  --daemon-status           Show daemon status\n";
@@ -696,6 +700,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (value) *file = value;
+    }
+    std::string hub_model;             // On Hugging Face
+    if (const char* model = std::getenv("SNAPLLM_HF_MODEL"); model && *model && argc > 1) {
+        const auto is_server = [](const char* arg) { return std::string(arg).rfind("--server", 0) == 0 || std::string(arg) == "--daemon-child" || std::string(arg) == "--daemon"; };
+        if (std::any_of(argv + 1, argv + argc, is_server)) hub_model = model;
     }
     std::string deployment_workspace_root;
     std::string deployment_models_path;
@@ -1006,6 +1015,13 @@ int main(int argc, char** argv) {
         else if (arg == "--server") {
             server_mode = true;
         }
+        else if (arg == "-hf" || arg == "--hf-model") {
+            if (i + 1 >= argc) {
+                std::cerr << arg << " needs a model, such as Qwen/Qwen3-4B-GGUF:Q4_K_M\n";
+                return 1;
+            }
+            hub_model = argv[++i];
+        }
         else if (arg == "--daemon") {
             daemon_mode = true;
             server_mode = true;
@@ -1106,6 +1122,15 @@ int main(int argc, char** argv) {
             max_tokens = std::stoi(argv[++i]);
         }
 #endif
+    }
+
+    if (!hub_model.empty() && !hub::read_wanted(hub_model)) {
+        std::cerr << "'" << hub_model << "' is not a model on Hugging Face. Write it like Qwen/Qwen3-4B-GGUF:Q4_K_M\n";
+        return 1;
+    }
+    if (!hub_model.empty() && !server_mode && !daemon_status_mode && !daemon_stop_mode) {
+        std::cerr << "-hf starts a server with a model. Add --server or --daemon\n";
+        return 1;
     }
 
     if (daemon_status_mode) {
@@ -1269,6 +1294,7 @@ int main(int argc, char** argv) {
         config.deployment_workspace_root = deployment_workspace_root;
         config.deployment_models_path = deployment_models_path;
         config.launch_managed_fields = launch_managed_fields;
+        config.hub_model = hub_model;
 #ifndef _WIN32
         config.restart_supported = true;
 #endif

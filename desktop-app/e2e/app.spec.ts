@@ -1524,6 +1524,16 @@ test('a model is downloaded with one click, or found by its name', async ({ page
   await page.getByRole('button', { name: 'Cancel mmproj-Looker.gguf' }).click();
   await expect(page.getByText('mmproj-Looker.gguf')).toHaveCount(0);
 
+  // A link from elsewhere opens the files, and downloads nothing by itself
+  const before = started.length;
+  await page.goto('/models?get=org/Looker-GGUF');
+  await expect(dialog.getByRole('button', { name: 'Download Looker-Q4_K_M.gguf' })).toBeVisible();
+  expect(started.length).toBe(before);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/\/models$/);
+  await page.goto('/models?get=https://evil.example/a');
+  await expect(dialog.getByLabel('Search')).toBeVisible();
+
   await page.goto('/settings');
   await expect(page.getByText('A token of the account ana is saved.')).toBeVisible();
   await page.getByRole('button', { name: 'Delete token' }).click();

@@ -40,6 +40,17 @@ struct Repository {
     std::vector<Choice> choices;       ///< From small to large
 };
 
+/// A model as people write it: "Qwen/Qwen3-4B-GGUF:Q4_K_M", also with "hf.co/" or "https://huggingface.co/" before it
+struct Wanted {
+    std::string repository;
+    std::string tag;                   ///< A kind such as "Q4_K_M", or the name of a file. May be empty
+
+    std::string text() const { return tag.empty() ? repository : repository + ":" + tag; }
+};
+std::optional<Wanted> read_wanted(std::string text);
+/// The file that a tag means. Nothing if there is none, or if it is not clear.
+std::optional<size_t> find_choice(const std::vector<Choice>& choices, const std::string& tag);
+
 struct Found {
     std::string id;
     std::string license;

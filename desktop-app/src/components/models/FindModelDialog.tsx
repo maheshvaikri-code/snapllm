@@ -13,15 +13,17 @@ import ModelChoices from './ModelChoices';
 interface Props {
   freeBytes: number | null;
   account: HubAccount | null;
+  /** To show the files of this model at once */
+  initialRepository?: string;
   onClose: () => void;
 }
 
-export default function FindModelDialog({ freeBytes, account, onClose }: Props) {
+export default function FindModelDialog({ freeBytes, account, initialRepository = '', onClose }: Props) {
   const queryClient = useQueryClient();
   const isAdmin = useMe()?.role === 'admin';
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
-  const [repository, setRepository] = useState('');
+  const [repository, setRepository] = useState(initialRepository);
   const [withSecond, setWithSecond] = useState(true);
 
   const found = useQuery({

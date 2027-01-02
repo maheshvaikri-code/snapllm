@@ -699,6 +699,7 @@ bin\snapllm.exe --load-model test "C:\Models\test.gguf" --stats
 | `SNAPLLM_TRUSTED_PROXIES` | Addresses of your reverse proxies, whose `X-Forwarded-For` is believed | Unset |
 | `SNAPLLM_TLS_CERT`, `SNAPLLM_TLS_KEY` | Certificate and private key, to answer [`https://`](DEVELOPER_GUIDE.md#https) | Unset |
 | `SNAPLLM_MODEL_DOWNLOADS` | `off`: SnapLLM downloads no models | on |
+| `SNAPLLM_HF_MODEL` | A model from Hugging Face to download and load at the start, such as `Qwen/Qwen3-4B-GGUF:Q4_K_M` | - |
 | `SNAPLLM_HUGGING_FACE_URL` | A copy of Hugging Face in your network | `https://huggingface.co` |
 | `CUDA_VISIBLE_DEVICES` | GPU selection | 0 |
 

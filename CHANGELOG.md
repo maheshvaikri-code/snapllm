@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **One command for a model:** `snapllm --server -hf Qwen/Qwen3-4B-GGUF:Q4_K_M` starts SnapLLM, downloads the model from Hugging Face and
+  loads it. In Docker, set `SNAPLLM_HF_MODEL`. Links such as `/models?get=Qwen/Qwen3-4B-GGUF` open a model in the web UI.
 - **Models with conditions:** SnapLLM can now also download models such as Gemma and Llama, whose makers want you to accept conditions on
   Hugging Face first. An admin saves a Hugging Face token once. It is encrypted, and only sent to Hugging Face for these models.
 - **Docker Compose on Linux:** SnapLLM could not save its key, settings, documents and contexts, because the folders `./workspace` and

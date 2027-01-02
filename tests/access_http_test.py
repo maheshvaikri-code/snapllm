@@ -6175,6 +6175,52 @@ def check_hub_token(binary, home):
         hub.stop()
 
 
+def check_hub_model(binary, home, model):
+    """With -hf, the server gets a model by itself, and needs no internet for it later."""
+    folder = home / "hub-model"
+    models = folder / "models"
+    models.mkdir(parents=True)
+    hub = ModelHub()
+    hub.files = {"Tiny-Q4_0.gguf": b"GGUF" + b"x" * 5000, "Tiny-F32.gguf": pathlib.Path(model).read_bytes()}
+    settings = {"SNAPLLM_CONFIG_PATH": str(folder / "config.json"), "SNAPLLM_MODELS_PATH": str(models), "SNAPLLM_HUGGING_FACE_URL": hub.url}
+    log = folder / "server.log"
+
+    def run(wanted, expected, more=None, options=None):
+        begin = log.stat().st_size if log.exists() else 0
+        server = Server(binary, folder, folder / "workspace", ADMIN, settings={**settings, **(more or {})},
+                        options=("-hf", wanted) if options is None else options)
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                text = log.read_bytes()[begin:].decode(errors="replace")
+                if expected in text:
+                    break
+                time.sleep(0.05)
+            check(expected in text, "the log says what happened", (wanted, expected, text[-600:]))
+            return [m["id"] for m in server.call("GET", "/v1/models", key=ADMIN)[1]["data"]]
+        finally:
+            server.stop()
+
+    try:
+        for options in (("--server", "-hf", "nothing"), ("--server", "-hf", "https://evil.example/a/b"), ("-hf", "org/tiny"), ("--server", "-hf")):
+            ended = subprocess.run([binary, *options], env={**os.environ, "HOME": str(folder), **settings}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            check(ended.returncode == 1 and (b"-hf" in ended.stdout or b"Hugging Face" in ended.stdout), "a wrong option", (options, ended.stdout[-300:]))
+        check(run("org/tiny:Q5_K_M", "not clear which file") == [] and not list(models.iterdir()), "a kind that does not exist")
+        check(run("org/other:F32", "no public model") == [], "a model that does not exist")
+        check(run("org/gated:F32", "accept their conditions") == [], "a model with conditions")
+        check(run("org/tiny:Q4_0", "is not available") == [], "a file that cannot be loaded")
+        check(run("https://huggingface.co/org/tiny:F32", "Ready. Its name is tiny-f32") == ["tiny-f32"], "downloaded and loaded")
+        check((models / "Tiny-F32.gguf").read_bytes() == hub.files["Tiny-F32.gguf"], "the whole file")
+        before = len(hub.requests)
+        check(run("", "Ready. Its name is tiny-f32", {"SNAPLLM_HF_MODEL": "org/tiny:F32"}, ()) == ["tiny-f32"] and len(hub.requests) == before,
+              "the variable, and no internet the second time", hub.requests[before:])
+        (models / "Tiny-F32.gguf").unlink()
+        check(run("org/tiny:F32", "Ready. Its name is tiny-f32") == ["tiny-f32"] and len(hub.requests) > before, "a file that was deleted comes again")
+        check(run("org/tiny:F32", "Downloads are turned off", {"SNAPLLM_MODEL_DOWNLOADS": "off", "SNAPLLM_MODELS_PATH": str(folder)}) == [], "downloads that are off")
+    finally:
+        hub.stop()
+
+
 def check_log_floods(binary, home, model):
     """Nobody can write entries in the name of somebody else, or push out the entries about changes."""
     folder = home / "floods"
@@ -6345,6 +6391,8 @@ def main():
             check_key_sharing(binary, home)
             check_upgrades(binary, home)
             check_log_floods(binary, home, model)
+            if model:
+                check_hub_model(binary, home, model)
             check_hostile_requests(binary, home, model)
             check_slow_servers(binary, home)
             check_model_downloads(binary, home)

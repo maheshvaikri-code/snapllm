@@ -6,13 +6,17 @@
 #include "snapllm/gpu_offload.h"
 #include "snapllm/log_line.h"
 #include "snapllm/remote_address.h"
+#include "snapllm/server_security.h"
 
 #include "llama-arch.h"
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <thread>
 
 namespace snapllm {
 namespace {
@@ -218,6 +222,102 @@ void SnapLLMServer::handle_download_start(const httplib::Request& req, httplib::
         return send_error(res, failure.message, error_type(failure.status), failure.status);
     }
     send_json(res, dump({{"status", "success"}, {"download", download_json(added)}}), 202);
+}
+
+bool SnapLLMServer::wait_for_hub_model(int milliseconds) {
+    for (int waited = 0; waited < milliseconds && !stopping_hub_model_; waited += 50) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return !stopping_hub_model_;
+}
+
+void SnapLLMServer::provide_hub_model() {
+    const auto problem = [&](const std::string& message) {
+        if (!stopping_hub_model_) LogLine(std::cerr) << "[Model] " << config_.hub_model << " is not available: " << message << std::endl;
+    };
+    try {
+        const auto wanted = hub::read_wanted(config_.hub_model);   // Checked at the start
+        const auto folder = models_folder();
+        // After a restart, neither the internet nor another look at all of the file is needed
+        const auto memo = std::filesystem::path(config_.config_path).parent_path() / "hub_models.json";
+        json known = json::object();
+        if (std::ifstream input(memo, std::ios::binary); input) known = json::parse(input, nullptr, false);
+        if (!known.is_object()) known = json::object();
+        std::error_code error;
+        std::filesystem::path path;
+        if (const auto entry = known.find(wanted->text()); entry != known.end() && entry->is_object() && entry->contains("path") && (*entry)["path"].is_string() &&
+                                                           entry->contains("size") && (*entry)["size"].is_number_unsigned()) {
+            const auto before = std::filesystem::u8path((*entry)["path"].get<std::string>());
+            const auto size = std::filesystem::file_size(before, error);
+            if (!error && size == (*entry)["size"].get<uint64_t>() && before.parent_path() == folder) path = before;
+        }
+        if (path.empty()) {
+            if (!downloads_) return problem(kOff);
+            hub::Repository found;
+            if (const auto failure = downloads_->look(wanted->repository, found); failure.status != 0) return problem(failure.message);
+            std::optional<size_t> choice;
+            std::vector<advice::Offer> offers;
+            const advice::Computer computer = computer_for_models();
+            std::string names;
+            for (const auto& one : found.choices) {
+                if (one.projector) break;  // They come last
+                offers.push_back({one.path(), one.size(), advice::judge(computer, one.size(), advice::share_read(found.id))});
+                if (offers.size() <= 30) names += "\n  " + one.path();
+            }
+            if (offers.empty()) return problem("it has no GGUF files that SnapLLM can download");
+            choice = wanted->tag.empty() ? advice::best_of(offers, free_space(folder)) : hub::find_choice(found.choices, wanted->tag);
+            if (!choice) {
+                return problem((wanted->tag.empty() ? "no file runs well on this computer. To use one anyway, write its name after a colon:"
+                                                    : "it is not clear which file is meant. Write its name after the colon:") + names);
+            }
+            const std::string file = found.choices[*choice].path();
+            const auto in_list = [&](bool open) -> std::optional<ModelDownloads::Shown> {
+                for (const auto& one : downloads_->list()) {
+                    if (one.repository == found.id && one.file == file && (!open || (one.state != State::Done && one.state != State::Failed))) return one;
+                }
+                return std::nullopt;
+            };
+            auto shown = in_list(true);    // Goes on since the last start
+            if (!shown) {
+                ModelDownloads::Shown added;
+                if (const auto failure = downloads_->add(found.id, file, folder, added); failure.status != 0) return problem(failure.message);
+                shown = added;
+            }
+            LogLine() << "[Model] Downloading " << file << " (" << shown->size / 1000000 << " MB) into " << folder.string() << std::endl;
+            uint64_t told = 0;
+            while (shown->state != State::Done) {
+                if (!wait_for_hub_model(500)) return;
+                shown = in_list(false);
+                if (!shown) return problem("its download was cancelled");
+                if (shown->state == State::Failed) return problem(shown->problem);
+                const uint64_t percent = shown->size > 0 ? shown->received * 100 / shown->size : 0;
+                if (percent >= told + 10) {
+                    told = percent / 10 * 10;
+                    LogLine() << "[Model] " << told << "% downloaded" << std::endl;
+                }
+            }
+            path = std::filesystem::path(shown->path);
+            const auto size = std::filesystem::file_size(path, error);
+            if (!error) {
+                known[wanted->text()] = {{"path", path.u8string()}, {"size", size}};
+                security::write_private_file(memo, dump(known));
+            }
+        }
+        if (stopping_hub_model_) return;
+
+        // As in the web UI, where people then look for it
+        std::string name = path.stem().string();
+        for (char& c : name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : '-';
+        httplib::Request request;
+        httplib::Response response;
+        request.body = dump({{"model_id", name}, {"file_path", path.u8string()}});
+        handle_load_model(request, response);
+        if (response.status != 201) {
+            const json reply = json::parse(response.body, nullptr, false);
+            return problem(reply.is_object() && reply.contains("error") ? reply["error"].value("message", "it could not be loaded") : "it could not be loaded");
+        }
+        LogLine() << "[Model] Ready. Its name is " << name << std::endl;
+    } catch (const std::exception& error) {
+        problem(error.what());
+    }
 }
 
 void SnapLLMServer::handle_hub_token_save(const httplib::Request& req, httplib::Response& res) {

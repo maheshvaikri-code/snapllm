@@ -865,6 +865,7 @@ SnapLLMServer::SnapLLMServer(const ServerConfig& config)
 SnapLLMServer::~SnapLLMServer() {
     if (restart_thread_.joinable()) restart_thread_.join();
     stop();
+    if (hub_model_thread_.joinable()) hub_model_thread_.join();
     batches_->stop();
     if (downloads_) downloads_->stop();
     alerts_->stop();
@@ -1648,6 +1649,7 @@ bool SnapLLMServer::start() {
     bool result = bound;
     if (result) {
         start_batches();
+        if (!config_.hub_model.empty()) hub_model_thread_ = std::thread([this] { provide_hub_model(); });
         result = svr_->listen_after_bind();
     }
     running_ = false;
@@ -1670,6 +1672,7 @@ void SnapLLMServer::stop() {
     tools_->cancel();
     sign_on_->cancel();
     batches_->cancel_running();
+    stopping_hub_model_ = true;
     if (downloads_) downloads_->cancel();
     svr_->stop();                      // Does nothing if it is not listening
 }
