@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AlertTriangle, Download, FolderOpen, Play, Plus, Power, RefreshCw } from 'lucide-react';
@@ -42,7 +42,10 @@ export default function Models() {
   const [search, setSearch] = useState('');
   // The file chosen for loading; an empty text opens the dialog without one
   const [loading, setLoading] = useState<string | null>(null);
-  const [searching, setSearching] = useState(false);
+  // A link such as /models?get=Qwen/Qwen3-4B-GGUF shows the files of this model. Nothing is downloaded before a click
+  const [params, setParams] = useSearchParams();
+  const linked = params.get('get') ?? '';
+  const [searching, setSearching] = useState(linked !== '');
   const { data: hub } = useDownloads();
 
   const { data, isLoading, error, refetch } = useModels({ retry: false } as Parameters<typeof useModels>[0]);
@@ -197,7 +200,8 @@ export default function Models() {
         )}
       </section>
 
-      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} account={hub.account} onClose={() => setSearching(false)} />}
+      {searching && hub && <FindModelDialog freeBytes={hub.free_bytes} account={hub.account} initialRepository={/^[\w.-]+\/[\w.-]+$/.test(linked) ? linked : ''}
+        onClose={() => { setSearching(false); setParams({}, { replace: true }); }} />}
       {loading !== null && (
         <LoadModelDialog initialPath={loading} files={scan?.models ?? []} onClose={() => setLoading(null)} />
       )}

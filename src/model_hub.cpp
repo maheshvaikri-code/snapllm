@@ -135,6 +135,35 @@ bool is_file_name(const std::string& text) {
     return !(stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && stem[3] >= '0' && stem[3] <= '9');
 }
 
+std::optional<Wanted> read_wanted(std::string text) {
+    for (const char* start : {"https://", "huggingface.co/", "hf.co/"}) {
+        if (text.rfind(start, 0) == 0) text.erase(0, std::string(start).size());
+    }
+    const size_t colon = text.find(':');
+    Wanted result{text.substr(0, colon), colon == std::string::npos ? "" : text.substr(colon + 1)};
+    const bool usable = is_repository_name(result.repository) && (colon == std::string::npos || is_path(result.tag));
+    return usable ? std::optional(result) : std::nullopt;
+}
+
+std::optional<size_t> find_choice(const std::vector<Choice>& choices, const std::string& tag) {
+    const std::string wanted = lower(tag);
+    if (wanted.empty()) return std::nullopt;
+    std::vector<size_t> exact, similar;
+    for (size_t i = 0; i < choices.size(); ++i) {
+        const std::string path = lower(choices[i].path());
+        const std::string name = part_of(path.substr(path.rfind('/') + 1)).series;
+        const std::string stem = ends_with(name, ".gguf") ? name.substr(0, name.size() - 5) : name;
+        if (path == wanted || lower(choices[i].files.front().name()) == wanted) return i;
+        if (choices[i].projector || !ends_with(stem, wanted)) continue;
+        // "q4_0" is not the end of "iq4_0", and "ud-q4_k_m" is another kind than "q4_k_m"
+        const std::string before = stem.substr(0, stem.size() - wanted.size());
+        if (!before.empty() && (is_letter_or_digit(before.back()) || before.back() == '_')) continue;
+        (ends_with(before, "-ud-") ? similar : exact).push_back(i);
+    }
+    const auto& found = exact.empty() ? similar : exact;
+    return found.size() == 1 ? std::optional(found.front()) : std::nullopt;
+}
+
 bool is_checksum(const std::string& text) { return is_hex(text, 64); }
 bool is_commit(const std::string& text) { return is_hex(text, 40); }
 

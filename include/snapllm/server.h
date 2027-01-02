@@ -152,6 +152,7 @@ struct ServerConfig {
     bool api_key_from_environment = false;   ///< Key is owned by SNAPLLM_API_KEY; do not rotate it
     std::string deployment_workspace_root = ""; ///< SNAPLLM_WORKSPACE_ROOT, when set
     std::string deployment_models_path = "";    ///< SNAPLLM_MODELS_PATH, when set
+    std::string hub_model;                   ///< "owner/name:kind" on Hugging Face, to download and load at the start
     std::vector<std::string> launch_managed_fields; ///< Settings fixed by command-line options
     bool restart_supported = false;          ///< Owner restarts the process after start() returns
 };
@@ -590,6 +591,12 @@ private:
     advice::Computer computer_for_models();
     void learn_speed(const std::string& model, double tokens_per_second);
     advice::SpeedHistory speed_history_;
+    /// Downloads and loads the model that the server was started with.
+    void provide_hub_model();
+    /// Waits for a while. Returns false if the server stops.
+    bool wait_for_hub_model(int milliseconds);
+    std::thread hub_model_thread_;
+    std::atomic<bool> stopping_hub_model_{false};
     void handle_hub_token_save(const httplib::Request& req, httplib::Response& res);
     void handle_hub_token_delete(const httplib::Request& req, httplib::Response& res);
     void handle_download_start(const httplib::Request& req, httplib::Response& res);

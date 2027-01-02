@@ -59,6 +59,22 @@ void test_person() {
     for (const char* bad : {"", "[]", "{}", "{\"name\": 5}", "{\"name\": \"\"}"}) assert(!hub::read_person(bad));
 }
 
+void test_wanted() {
+    for (const char* good : {"a/b:Q4_K_M", "hf.co/a/b:Q4_K_M", "huggingface.co/a/b:Q4_K_M", "https://huggingface.co/a/b:Q4_K_M"}) assert(hub::read_wanted(good)->text() == "a/b:Q4_K_M");
+    assert(hub::read_wanted("a/b")->tag.empty() && hub::read_wanted("a/b:Q4/x.gguf")->tag == "Q4/x.gguf");
+    for (const char* bad : {"", "a", "a/b:", "a/b/c", "a/b:../x", "a/b:x y\n", "http://a/b", "https://evil.example/a/b", "a/b:c:d", "{{x}}/b"}) assert(!hub::read_wanted(bad));
+
+    std::vector<hub::Choice> choices;
+    for (const char* name : {"M-IQ4_0.gguf", "M-Q4_0.gguf", "M-UD-Q4_K_M.gguf", "M-Q4_K_M.gguf", "M-UD-Q2_K_XL.gguf", "big/M-Q8_0-00001-of-00002.gguf", "x/M-F16.gguf", "y/N-F16.gguf", "Q3_K.gguf"}) {
+        choices.push_back({{{name, 5, ""}}, false});
+    }
+    choices.push_back({{{"mmproj-BF16.gguf", 5, ""}}, true});
+    const auto find = [&](const char* tag) { const auto i = hub::find_choice(choices, tag); return i ? static_cast<int>(*i) : -1; };
+    assert(find("Q4_0") == 1 && find("IQ4_0") == 0 && find("q4_k_m") == 3 && find("UD-Q4_K_M") == 2 && find("Q2_K_XL") == 4 && find("Q3_K") == 8);
+    assert(find("Q8_0") == 5 && find("M-Q8_0-00001-of-00002.gguf") == 5 && find("big/M-Q8_0-00001-of-00002.gguf") == 5);
+    assert(find("F16") == -1 && find("y/N-F16.gguf") == 7 && find("BF16") == -1 && find("K_M") == -1 && find("Q9") == -1 && find("") == -1);
+}
+
 void test_paths() {
     assert(hub::search_path("a&b=c d") == "/api/models?filter=gguf&sort=downloads&direction=-1&limit=20&search=a%26b%3Dc%20d");
     assert(hub::file_path("a/b", "c0", "Q4/x (1).gguf") == "/a/b/resolve/c0/Q4/x%20%281%29.gguf");
@@ -99,6 +115,7 @@ int main() {
     test_addresses();
     test_same_server();
     test_person();
+    test_wanted();
     test_paths();
     test_replies();
     std::cout << "model_hub_test passed\n";

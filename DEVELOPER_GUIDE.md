@@ -2169,6 +2169,34 @@ curl -H "$H" -X DELETE $A/download_...                        # Cancel
 `SNAPLLM_MODEL_DOWNLOADS=off` turns this off. `SNAPLLM_HUGGING_FACE_URL=https://models.example.com` uses a copy of Hugging Face in your
 network instead; large files may then come from there or from Hugging Face. Starts and cancellations are in the [audit log](#audit-log).
 
+#### Start With a Model
+
+One command starts SnapLLM, downloads a model from Hugging Face, and loads it:
+
+```bash
+snapllm --server -hf Qwen/Qwen3-4B-GGUF:Q4_K_M
+```
+
+With Docker:
+
+```bash
+docker run -d --name snapllm -p 127.0.0.1:6930:6930 \
+  -v snapllm-models:/models -v snapllm-data:/workspace -v snapllm-config:/app/.config/snapllm \
+  -e SNAPLLM_HF_MODEL=Qwen/Qwen3-4B-GGUF:Q4_K_M \
+  maheshvaikri/snapllm:latest
+```
+
+- **After the colon** comes the kind of file, such as `Q4_K_M`, or the name of a file. Without it, SnapLLM takes the file that fits this
+  computer best. `hf.co/` or `https://huggingface.co/` before the name is fine too.
+- **The server answers at once.** The log and the Models page show the progress, and the log tells the name of the model when it is ready.
+- **The next start** uses the file that is there, without the internet.
+- **If something goes wrong,** such as a wrong name or too little space, the server goes on without the model, and the log says why.
+- Pictures and speech need a second file. Load such models in the web UI.
+- `--hf-model` is the same as `-hf`. It also works with `--daemon`.
+
+A link such as `http://localhost:6930/models?get=Qwen/Qwen3-4B-GGUF` opens the files of a model in the web UI. Nothing is downloaded before
+somebody clicks.
+
 #### Models With Conditions
 
 The makers of some models, such as Gemma and Llama, want you to accept conditions on Hugging Face first. To download these:
