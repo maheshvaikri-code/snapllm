@@ -36,8 +36,8 @@ Qwen3-ASR, Qwen3-TTS and Soprano for speech.
 
 | Tag | For | Processor |
 |---|---|---|
-| `1.19.0`, `latest` | Any computer, without a GPU | Intel/AMD (`amd64`) and ARM (`arm64`) |
-| `1.19.0-cuda`, `cuda` | NVIDIA GPUs | Intel/AMD (`amd64`) |
+| `1.20.0`, `latest` | Any computer, without a GPU | Intel/AMD (`amd64`) and ARM (`arm64`) |
+| `1.20.0-cuda`, `cuda` | NVIDIA GPUs | Intel/AMD (`amd64`) |
 
 The ARM image needs ARMv8.2 with dot product support, such as AWS Graviton2 or later, or Raspberry Pi 5.
 
@@ -45,14 +45,14 @@ The ARM image needs ARMv8.2 with dot product support, such as AWS Graviton2 or l
 
 | Your hardware | Best choice | In Docker |
 |---|---|---|
-| **NVIDIA** (GTX 10 or later) | CUDA | `1.19.0-cuda`, see [With an NVIDIA GPU](#with-an-nvidia-gpu) |
+| **NVIDIA** (GTX 10 or later) | CUDA | `1.20.0-cuda`, see [With an NVIDIA GPU](#with-an-nvidia-gpu) |
 | **AMD** on Linux | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases), without Docker | Build the ROCm image, see [With an AMD GPU](#with-an-amd-gpu) |
 | **AMD** on Windows | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases) | CPU only |
 | **Intel** Arc and graphics in the processor | Vulkan [download](https://github.com/maheshvaikri-code/snapllm/releases) | CPU only |
 | **Apple Silicon** | Mac [download](https://github.com/maheshvaikri-code/snapllm/releases), with Metal | CPU only, because Docker on a Mac cannot use the GPU |
-| **No graphics card** | The normal image | `1.19.0` |
+| **No graphics card** | The normal image | `1.20.0` |
 
-CUDA, Vulkan and ROCm are made and checked on GitHub, which has no such graphics cards. SnapLLM 1.19.0 was not tried on real cards of
+CUDA, Vulkan and ROCm are made and checked on GitHub, which has no such graphics cards. SnapLLM 1.20.0 was not tried on real cards of
 AMD and Intel, and its NVIDIA image not yet either. [Tell us](https://github.com/maheshvaikri-code/snapllm/issues) how it runs on yours.
 
 Use a version number instead of `latest`, so that SnapLLM only changes when you want it.
@@ -67,7 +67,7 @@ docker run -d --name snapllm --restart unless-stopped \
   -v snapllm-models:/models \
   -v snapllm-data:/workspace \
   -v snapllm-config:/app/.config/snapllm \
-  maheshvaikri/snapllm:1.19.0
+  maheshvaikri/snapllm:1.20.0
 ```
 
 **2. Show your API key.** SnapLLM made it at the first start. Treat it like a password.
@@ -81,6 +81,17 @@ computer. Click **Download**, then **Load and chat**.
 
 The page forgets the key when you reload it. See [Skip entering the key](#skip-entering-the-key) for your own computer.
 
+### Start with a model
+
+SnapLLM can also download and load a model by itself. Add this line to the command of step 1, before the last one:
+
+```bash
+  -e SNAPLLM_HF_MODEL=Qwen/Qwen3-4B-GGUF:Q4_K_M \
+```
+
+It is the name of a model on [Hugging Face](https://huggingface.co/models?search=gguf) and the kind of file. Without `:Q4_K_M`, SnapLLM
+takes the file that fits your computer best. `docker logs -f snapllm` shows the progress.
+
 ## With an NVIDIA GPU
 
 You need the NVIDIA driver and the
@@ -93,7 +104,7 @@ docker run -d --name snapllm --restart unless-stopped --gpus all \
   -v snapllm-models:/models \
   -v snapllm-data:/workspace \
   -v snapllm-config:/app/.config/snapllm \
-  maheshvaikri/snapllm:1.19.0-cuda
+  maheshvaikri/snapllm:1.20.0-cuda
 ```
 
 The **Metrics** page shows whether SnapLLM found the GPU, and what to do if not.
@@ -103,7 +114,7 @@ The **Metrics** page shows whether SnapLLM found the GPU, and what to do if not.
 There is no finished image for AMD. On Linux with the `amdgpu` driver, build one with ROCm from the source code, and start it:
 
 ```bash
-docker build -t snapllm:1.19.0-rocm -f Dockerfile.rocm https://github.com/maheshvaikri-code/snapllm.git#v1.19.0
+docker build -t snapllm:1.20.0-rocm -f Dockerfile.rocm https://github.com/maheshvaikri-code/snapllm.git#v1.20.0
 ```
 
 ```bash
@@ -114,7 +125,7 @@ docker run -d --name snapllm --restart unless-stopped \
   -v snapllm-models:/models \
   -v snapllm-data:/workspace \
   -v snapllm-config:/app/.config/snapllm \
-  snapllm:1.19.0-rocm
+  snapllm:1.20.0-rocm
 ```
 
 It is built for Radeon RX 6800/6900 (`gfx1030`), RX 7000, RX 9000 and the graphics of Ryzen AI 300 processors. The
@@ -128,7 +139,7 @@ Save this as `compose.yaml`, and run `docker compose up -d`:
 ```yaml
 services:
   snapllm:
-    image: maheshvaikri/snapllm:1.19.0    # NVIDIA: 1.19.0-cuda, and remove the # before gpus
+    image: maheshvaikri/snapllm:1.20.0    # NVIDIA: 1.20.0-cuda, and remove the # before gpus
     # gpus: all
     container_name: snapllm
     restart: unless-stopped
@@ -259,7 +270,7 @@ SnapLLM runs as a user without special rights. Images since 1.19.0 have a list o
 they were built:
 
 ```bash
-gh attestation verify oci://docker.io/maheshvaikri/snapllm:1.19.0 --repo maheshvaikri-code/snapllm
+gh attestation verify oci://docker.io/maheshvaikri/snapllm:1.20.0 --repo maheshvaikri-code/snapllm
 ```
 
 Do not use the images 1.17.41 to 1.18.0: they can

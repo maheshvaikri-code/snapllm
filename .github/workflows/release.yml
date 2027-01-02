@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of the release, such as v1.19.0
+        description: Tag of the release, such as v1.20.0
         type: string
         required: true
       run:

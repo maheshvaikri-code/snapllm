@@ -4,7 +4,7 @@
 
 api.info
 name SnapLLM
-version 1.19.0
+version 1.20.0
 base_url http://localhost:6930
 description "Local multi-model LLM inference with resident model selection"
 
@@ -30,7 +30,7 @@ path method description
 
 endpoint.health.response
 status ok
-version "1.19.0"
+version "1.20.0"
 timestamp "2026-01-19T12:00:00Z"
 models_loaded 3
 current_model medicine

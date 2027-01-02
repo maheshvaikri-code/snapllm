@@ -870,7 +870,7 @@ docker run -d --name snapllm --restart unless-stopped \
   -v snapllm-models:/models \
   -v snapllm-data:/workspace \
   -v snapllm-config:/app/.config/snapllm \
-  maheshvaikri/snapllm:1.19.0
+  maheshvaikri/snapllm:1.20.0
 docker exec snapllm cat /app/.config/snapllm/api_key   # The key for the web UI
 ```
 

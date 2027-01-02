@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version of the source code, such as 1.19.0
+        description: Version of the source code, such as 1.20.0
         type: string
         required: true
       label:

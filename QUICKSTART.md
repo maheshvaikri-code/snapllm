@@ -206,7 +206,7 @@ build_gpu\bin\snapllm.exe --server --port 6930
 You should see:
 ```
 ================================================================
-  SnapLLM HTTP Server v1.19.0
+  SnapLLM HTTP Server v1.20.0
 ================================================================
   Listening on: http://127.0.0.1:6930
   Workspace:    C:\Users\YourName\SnapLLM_Workspace  (Windows)
@@ -233,7 +233,7 @@ curl http://localhost:6930/health
 
 Response:
 ```json
-{"status": "ok", "version": "1.19.0"}
+{"status": "ok", "version": "1.20.0"}
 ```
 
 ---
